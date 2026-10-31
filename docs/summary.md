@@ -61,7 +61,7 @@ Train the z0 generator first using its direct module entry point.
 
 - `process_etopo.py` samples random LAEA-projected patches from an ETOPO2022 VRT, downsamples them into zoom levels `z0` through `z10`, writes binary shard files, and logs preview images to TensorBoard.
 - `analyze_patches.py` scans physical z0-z10 shards and derived z11-z20 patches, producing per-level and pooled statistics, histogram PNGs, a PDF report, and patch-mean PDF tensors. It also estimates normalization constants for review while all normalization uses existing constants. Its shared patch-mean helpers are reused by generated input-map analysis and training.
-- Whole-dataset charts are named `physical_dataset_*` (pooled selected physical levels) and `z10_source_dataset_*` (the separate full z10 scan). Histogram axes follow each plotted population; residual and patch-standard-deviation charts show percentages per bin, while patch means/PDFs and sampled patch ranges show density on linear axes.
+- Each analyzed level produces one `zN_analysis.png` containing its applicable charts, each with linear and log views. Aggregate statistics remain in the PDF report. Signed log axes use symlog; empty frequency bins and bins touching zero on positive log axes are omitted, with omitted observations noted.
 - `shuffle_shards.py` and `fixup_zero_samples.py` are maintenance utilities for generated shards.
 
 To reshuffle only z0 through z4, preview with
@@ -184,23 +184,40 @@ This writes shard files under `data/datasets/etopo2022/15s/` and logs previews u
 python -m terrain_higan.etopo.analyze_patches
 ```
 
-This reads `<data>/datasets/etopo2022/15s/` by default and writes `patch_analysis-old.pdf`, individual chart PNGs, and `z{level}_patch_mean_pdf.pt` under `<data>/analysis/`. Pooled physical statistics exclude synthetic levels; a full z10 source summary and sampled normalization estimates are reported separately. Candidate constants are printed for review and never applied automatically.
+This reads `<data>/datasets/etopo2022/15s/` by default and writes
+`patch_analysis.pdf`, one `zN_analysis.png` per analyzed level, and
+`zN_patch_mean_pdf.pt` under `<data>/analysis/`. Each PNG combines the applicable
+histograms and charts for that level, with adjacent linear and log views. The PDF
+retains aggregate and per-level statistics as well as these chart pages. Pooled
+physical statistics exclude synthetic levels. Candidate constants are printed for
+review and never applied automatically.
 
-Downsampling metrics include each target patch's population standard deviation
-after 2x2 average pooling and its ratio to the original patch's standard deviation.
-z0 uses its existing 3x3-to-1x1 pooling convention. Downsampled standard deviations
-include flat patches; ratios exclude original flat patches, whose denominator is
-zero, and retain zero when pooling removes all variation. Standard deviations use
-normalized elevation units; ratios are unitless. The PDF and `*_downsampling.png`
-charts show the distributions and a full-scan two-dimensional histogram relating
-original and downsampled standard deviations, with bounded memory use.
-`patch_std_comparison_log.png` overlays mean original and downsampled standard
-deviations across z-levels on a logarithmic vertical axis. The same comparison is
-included in `trends_log.png`. Per-level `zN_nonflat_patch_stds_histogram.png` charts
-and the first panel of `zN_downsampling.png` overlay both distributions on shared
-logarithmic axes and common bins. These comparisons use the same original
-non-flat patches for both series. Downsampled zeros are included in the means,
-omitted from log axes, and noted on the charts.
+The source-deviation histogram measures `source - mean(source)`, with the mean
+computed separately for each patch and flat patches included. The source is the
+target itself at physical z0-z10 and the previous synthetic level at z11-z20.
+Training residuals measure `target - upsample(pool(source))`. z0 shows source
+deviations once, since its training residuals are identical; upscaler calibration
+and downsampling detail charts are omitted there. Reconstruction residuals are
+no longer collected.
+
+The z1-z20 figures also show critic-input histograms from the full scan:
+`asinh((target - mean(target)) / patch_deviation_divisor[z])`. These use the
+critic's normalization helper on full-resolution targets, include flat patches,
+and have adjacent linear and log views. Synthetic levels use their target
+patches rather than their previous-level sources. Divisor fitting remains based
+on pooled patches.
+
+Downsampling charts compare original and pooled standard deviations for the same
+non-flat patches, show retained standard-deviation ratios, and relate original
+to pooled std in a two-dimensional histogram. Standard deviations use normalized
+elevation; ratios are unitless. Ratios exclude flat originals and retain zero
+when pooling removes all variation. z0 pools all nine pixels to one value.
+
+Log views mask empty frequency bins; positive log axes omit bins touching zero
+and annotate omitted counts without renormalizing the remaining observations.
+Signed quantities use symmetric log axes to retain negative values and zero.
+Obsolete individual chart PNGs for the analyzed levels and old aggregate PNGs
+are removed when the report is written.
 
 Use `--base-dir` and `--output-dir` for other locations, `--z-levels 0 1` for selected physical levels, and `--device cpu --sample-size 1000 --batch-size 256` for a small CPU run. Selecting z10 also analyzes synthetic z11-z20. `--normalization-sample-count` and `--seed` control the independent z10 random-pixel estimate.
 

@@ -1,4 +1,4 @@
-"""Scan ETOPO patches, calibrate candidate constants, and write charts and reports."""
+"""Scan ETOPO patches, calibrate constants, and export reports and patch probes."""
 from __future__ import annotations
 
 import argparse
@@ -20,6 +20,7 @@ from terrain_higan.etopo.normalization import (
     UPSCALE_STATS,
     denormalize_elevation,
     normalize_elevation,
+    normalize_patch_deviations,
     scale_patch_deviations,
 )
 from terrain_higan.models.zn_training_constants import PATCH_SIZES
@@ -31,10 +32,13 @@ DEFAULT_BATCH_SIZE = 16_384
 DEFAULT_SAMPLE_COUNT = 64_000
 DEFAULT_SEED = 20260719
 DEFAULT_GRID_SIZE = 4096
+DEFAULT_HYPERPLANE_COUNT = 16
+HYPERPLANE_FIT_ATTEMPTS = 8
 HISTOGRAM_CHUNK_VALUES = 4_194_304
 DIVISOR_SEARCH_STEPS = 24
 TARGET_TRANSFORMED_STDDEV = 1.0
 ELEVATION_BINS = np.linspace(-8, 8, 257)
+CRITIC_INPUT_BINS = np.linspace(-16, 16, 513)
 PATCH_STD_BINS = np.geomspace(1e-8, 1e3, 141)
 DOWNSAMPLED_PATCH_STD_BINS = np.concatenate(([0.0], PATCH_STD_BINS))
 STD_RATIO_BINS = np.linspace(0, 1, 101)
@@ -144,8 +148,9 @@ class PatchStats:
     patch_std_relationship: np.ndarray = field(default_factory=lambda: np.zeros(
         (len(PATCH_STD_BINS) - 1, len(DOWNSAMPLED_PATCH_STD_BINS) - 1), dtype=np.int64,
     ))
-    reconstruction_residuals: Distribution = field(default_factory=lambda: Distribution.empty(RESIDUAL_BINS))
+    source_deviations: Distribution = field(default_factory=lambda: Distribution.empty(RESIDUAL_BINS))
     training_residuals: Distribution = field(default_factory=lambda: Distribution.empty(RESIDUAL_BINS))
+    critic_inputs: Distribution = field(default_factory=lambda: Distribution.empty(CRITIC_INPUT_BINS))
 
     def merge(self, other: PatchStats) -> None:
         self.patch_count += other.patch_count
@@ -155,7 +160,7 @@ class PatchStats:
         for name in (
             "elevation", "patch_means", "nonflat_patch_stds",
             "downsampled_patch_stds", "nonflat_downsampled_patch_stds", "downsampled_to_original_std_ratios",
-            "reconstruction_residuals", "training_residuals",
+            "source_deviations", "training_residuals", "critic_inputs",
         ):
             getattr(self, name).merge(getattr(other, name))
 
@@ -169,11 +174,11 @@ class PatchMeanAnalysis:
 @dataclass
 class CalibrationStats:
     residual_divisor_estimate: float | None
-    downscale_patch_divisor_estimate: float | None
+    patch_deviation_divisor_estimate: float | None
     existing_residual_divisor: float
-    existing_downscale_patch_divisor: float
+    existing_patch_deviation_divisor: float
     residual_value_count: int
-    downscale_value_count: int
+    patch_deviation_value_count: int
     maximum_absolute_residual: float
     existing_normalized_residuals: Distribution | None
     candidate_normalized_residuals: Distribution | None
@@ -187,6 +192,7 @@ class SampleStats:
     patch_ranges: Distribution
     range_percentiles: dict[str, float]
     calibration: CalibrationStats | None
+    hyperplanes: dict | None = None
 
 
 @dataclass
@@ -343,7 +349,8 @@ def _upscale_deltas(
 
 
 def _update_patch_stats(
-    stats: PatchStats, patches: torch.Tensor, *, source_patches: torch.Tensor | None = None,
+    stats: PatchStats, patches: torch.Tensor, *, z_level: int,
+    source_patches: torch.Tensor | None = None,
     raw_patches: torch.Tensor | None = None,
 ) -> None:
     stats.patch_count += len(patches)
@@ -371,9 +378,12 @@ def _update_patch_stats(
         stats.patch_std_relationship += torch.bincount(
             indices, minlength=stats.patch_std_relationship.size,
         ).reshape(stats.patch_std_relationship.shape).cpu().numpy()
-        stats.reconstruction_residuals.update(_pooled_upsample(varied) - varied)
     source = patches if source_patches is None else source_patches
+    stats.source_deviations.update(source - source.mean(dim=(1, 2, 3), keepdim=True))
     stats.training_residuals.update(patches - _pooled_upsample(source))
+    if z_level:
+        critic_inputs, _ = normalize_patch_deviations(patches, z_level)
+        stats.critic_inputs.update(critic_inputs)
 
 
 @torch.inference_mode()
@@ -390,7 +400,7 @@ def analyze_patch_batches(
             raise ValueError("Source and target batch counts differ")
         if source is not None and source.shape != patches.shape:
             raise ValueError("Source and target batches must have the same shape")
-        _update_patch_stats(stats.dataset, patches, source_patches=source)
+        _update_patch_stats(stats.dataset, patches, z_level=z_level, source_patches=source)
     if sources is not None and next(sources, None) is not None:
         raise ValueError("Source and target batch counts differ")
     return stats
@@ -456,6 +466,126 @@ def _find_divisor(values: torch.Tensor) -> float | None:
     return (lower + upper) / 2
 
 
+def evaluate_patch_hyperplanes(patches: torch.Tensor, hyperplanes: dict) -> torch.Tensor:
+    """Evaluate exported probes on universally normalized B1HW patches.
+
+    Load with torch.load(path, weights_only=True). Raw meters must first be
+    normalized using the export's elevation_mean_m and elevation_std_m.
+    For each patch, x = flatten(asinh((patch - mean(patch)) / divisor)); then
+    scores = (x @ directions.T - projection_means) / projection_stds.
+    This returns [batch, hyperplane_count] and retains gradients for later losses.
+    Calibration is fixed, not recomputed from the evaluation batch.
+    """
+    divisor = hyperplanes["patch_deviation_divisor"]
+    deviations = patches - patches.mean(dim=(2, 3), keepdim=True)
+    inputs = torch.asinh(deviations / divisor).flatten(1)
+    directions = hyperplanes["directions"].to(inputs)
+    means = hyperplanes["projection_means"].to(inputs)
+    stds = hyperplanes["projection_stds"].to(inputs)
+    return (inputs @ directions.T - means) / stds
+
+
+@torch.inference_mode()
+def fit_patch_hyperplanes(
+    patches: torch.Tensor, z_level: int, *, count: int = DEFAULT_HYPERPLANE_COUNT,
+    seed: int = DEFAULT_SEED, batch_size: int = DEFAULT_BATCH_SIZE,
+) -> dict:
+    """Calibrate random projections of already-normalized, unweighted targets.
+
+    z0 fits its own full-resolution asinh divisor; other levels retain the
+    critic's existing divisor. Export tensors are on CPU and use float32,
+    while projection moments are accumulated in float64 with parallel variance
+    updates. Only a batch of transformed patches and projections is held at once.
+    """
+    if count <= 0 or batch_size <= 0:
+        raise ValueError("Hyperplane count and batch size must be positive")
+    if len(patches) < 2:
+        raise ValueError(f"z{z_level}: hyperplane fitting needs at least two patches")
+    flattened = patches.flatten(1)
+    if not torch.any(flattened.amax(1) != flattened.amin(1)).item():
+        raise ValueError(f"z{z_level}: hyperplane calibration patches have no spatial variation")
+    divisor = UPSCALE_STATS[z_level].patch_deviation_divisor
+    if z_level == 0:
+        deviations = patches - patches.mean(dim=(2, 3), keepdim=True)
+        divisor = _find_divisor(deviations.flatten())
+        del deviations
+    if divisor is None or not math.isfinite(divisor) or divisor <= 0:
+        raise ValueError(f"z{z_level}: cannot fit a positive patch-deviation divisor from this sample")
+
+    # A local CPU RNG makes directions independent of global training/sampling RNGs
+    # and repeatable regardless of which other levels are selected for analysis.
+    plane_seed = seed + z_level
+    rng = torch.Generator(device="cpu").manual_seed(plane_seed)
+    pixels = math.prod(patches.shape[1:])
+    directions = torch.empty(count, pixels, device=patches.device, dtype=torch.float32)
+    pending = torch.arange(count, device=patches.device)
+    for _ in range(HYPERPLANE_FIT_ATTEMPTS):
+        draws = torch.randn(len(pending), pixels, generator=rng, device="cpu")
+        draws /= torch.linalg.vector_norm(draws, dim=1, keepdim=True)
+        directions[pending] = draws.to(directions.device)
+        means = torch.zeros(count, device=patches.device, dtype=torch.float64)
+        m2 = torch.zeros_like(means)
+        fitted_count = 0
+        for batch in patches.split(batch_size):
+            if z_level:
+                inputs, _ = normalize_patch_deviations(batch, z_level)
+            else:
+                inputs = torch.asinh((batch - batch.mean(dim=(2, 3), keepdim=True)) / divisor)
+            projections = inputs.flatten(1) @ directions.to(inputs).T
+            variance, batch_mean = torch.var_mean(projections.double(), dim=0, correction=0)
+            total = fitted_count + len(batch)
+            delta = batch_mean - means
+            m2 += variance * len(batch) + delta.square() * (fitted_count * len(batch) / total)
+            means += delta * (len(batch) / total)
+            fitted_count = total
+        stds = (m2 / fitted_count).sqrt()
+        # Check the actual exported dtype too: zero scales cannot produce unit std.
+        usable = torch.isfinite(means.float()) & torch.isfinite(stds.float()) & (stds.float() > 0)
+        pending = torch.nonzero(~usable).flatten()
+        if not len(pending):
+            break
+    else:
+        raise ValueError(
+            f"z{z_level}: cannot fit {count} nonzero-variance hyperplanes after "
+            f"{HYPERPLANE_FIT_ATTEMPTS} attempts; calibration patches may have no spatial variation"
+        )
+
+    hyperplanes = {
+        "format_version": 1,
+        "z_level": z_level,
+        "patch_shape": list(patches.shape[1:]),
+        "hyperplane_count": count,
+        "directions": directions.cpu(),
+        "projection_means": means.float().cpu(),
+        "projection_stds": stds.float().cpu(),
+        "preprocessing": "asinh_patch_deviations",
+        "input_units": "universal_normalized_elevation",
+        "elevation_mean_m": ELEVATION_MEAN_M,
+        "elevation_std_m": ELEVATION_STD_M,
+        "patch_deviation_divisor": divisor,
+        "divisor_source": "fitted_full_resolution_sample" if z_level == 0 else "existing_upscale_stats",
+        "seed": seed,
+        "direction_seed": plane_seed,
+        "sample_count": fitted_count,
+        "sampling": "first N patches in sorted shard order; unweighted; flat patches included",
+    }
+    score_means = (means - means.float().double()) / stds.float().double()
+    score_stds = stds / stds.float().double()
+    print(
+        f"  z{z_level} hyperplanes: {count}; fit patches: {fitted_count:,}; divisor: {divisor:.9g}; "
+        f"normalized mean max abs: {score_means.abs().max().item():.3g}; "
+        f"std range: {score_stds.min().item():.6g}-{score_stds.max().item():.6g}",
+        flush=True,
+    )
+    return hyperplanes
+
+
+def save_patch_hyperplanes(hyperplanes: dict, path: Path) -> None:
+    """Save CPU tensors and primitive metadata for weights-only loading."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    torch.save(hyperplanes, path)
+
+
 @torch.inference_mode()
 def _analyze_sample(
     patches: torch.Tensor, z_level: int, *, source_patches: torch.Tensor | None = None,
@@ -469,9 +599,9 @@ def _analyze_sample(
         downscaled = F.avg_pool2d(patches, 2)
         centered = downscaled - downscaled.mean(dim=(1, 2, 3), keepdim=True)
         nonflat = downscaled.flatten(1).amax(1) != downscaled.flatten(1).amin(1)
-        downscale_values = centered[nonflat].flatten()
+        patch_deviations = centered[nonflat].flatten()
         estimate = _find_divisor(residuals) if torch.any(ranges > 0).item() else None
-        downscale_estimate = _find_divisor(downscale_values)
+        patch_deviation_estimate = _find_divisor(patch_deviations)
         current = UPSCALE_STATS[z_level]
         existing = _sample_distribution(torch.asinh(residuals / current.residual_divisor))
         candidate = _sample_distribution(torch.asinh(residuals / estimate)) if estimate else None
@@ -479,8 +609,8 @@ def _analyze_sample(
         if candidate and candidate.moments.stddev:
             ratio = max(abs(candidate.moments.minimum), abs(candidate.moments.maximum)) / candidate.moments.stddev
         calibration = CalibrationStats(
-            estimate, downscale_estimate, current.residual_divisor, current.downscale_patch_divisor,
-            residuals.numel(), downscale_values.numel(), residuals.abs().max().item(),
+            estimate, patch_deviation_estimate, current.residual_divisor, current.patch_deviation_divisor,
+            residuals.numel(), patch_deviations.numel(), residuals.abs().max().item(),
             existing, candidate, ratio,
         )
     return SampleStats(
@@ -494,11 +624,14 @@ def analyze_patches(
     *, base_dir: Path = DEFAULT_ETOPO_BASE_DIR, output_dir: Path = DEFAULT_OUTPUT_DIR,
     sample_size: int = DEFAULT_SAMPLE_SIZE, batch_size: int = DEFAULT_BATCH_SIZE,
     normalization_sample_count: int = DEFAULT_SAMPLE_COUNT, seed: int = DEFAULT_SEED,
+    hyperplane_count: int = DEFAULT_HYPERPLANE_COUNT,
     device: torch.device | str = "cuda", z_levels: Iterable[int] | None = None,
 ) -> AnalysisResults:
     """Scan all selected physical levels and synthesize z11-z20 from selected z10."""
     if min(sample_size, batch_size, normalization_sample_count) <= 0:
         raise ValueError("Sample sizes and batch size must be positive")
+    if hyperplane_count <= 0:
+        raise ValueError("Hyperplane count must be positive")
     base_dir, output_dir = Path(base_dir), Path(output_dir)
     available = [z for z in range(11) if (base_dir / f"z{z}").is_dir()]
     selected = available if z_levels is None else sorted(set(z_levels))
@@ -532,7 +665,7 @@ def analyze_patches(
             for scale, level in zip(scales, group):
                 target = patches if scale == 1 else scale_patch_deviations(patches, scale)
                 _update_patch_stats(
-                    level.dataset, target, source_patches=source,
+                    level.dataset, target, z_level=level.z_level, source_patches=source,
                     raw_patches=device_raw if scale == 1 else None,
                 )
                 source = target
@@ -549,6 +682,9 @@ def analyze_patches(
         for scale, level in zip(scales, group):
             target = sample if scale == 1 else scale_patch_deviations(sample, scale)
             level.sample = _analyze_sample(target, level.z_level, source_patches=source_sample)
+            level.sample.hyperplanes = fit_patch_hyperplanes(
+                target, level.z_level, count=hyperplane_count, seed=seed, batch_size=batch_size,
+            )
             print(
                 f"  z{level.z_level}: {level.dataset.patch_count:,} patches; "
                 f"{level.dataset.flat_patch_count:,} flat; {level.sample.sample_count:,} fit samples",
@@ -568,6 +704,8 @@ def analyze_patches(
         "base_dir": str(base_dir), "physical_levels": selected, "omitted_physical_levels": omitted,
         "device": str(device), "batch_size": batch_size,
         "sample_size_requested": sample_size, "fit_sampling": "first N patches in sorted shard order",
+        "hyperplane_count": hyperplane_count,
+        "hyperplane_normalization": "asinh patch deviations; fitted z0 divisor, existing z1-z20 divisors; standardized projections",
         "normalization_sample_count_requested": normalization_sample_count,
         "normalization_sample_count_used": estimate_count, "seed": seed,
         "normalization_sampling": "one random pixel per distinct randomly selected z10 patch",
@@ -578,13 +716,16 @@ def analyze_patches(
         "nonflat_downsampled_patch_stds": "std(pool(target)); original non-flat patches only; used for overlaid comparisons",
         "downsampled_to_original_std_ratios": "std(pool(target)) / std(target); original non-flat patches only; zero pooled std included",
         "physical_total_population": "selected physical shards; pixel-weighted elevation and patch-weighted patch metrics",
-        "reconstruction_residuals": "upsample(pool(target)) - target; non-flat patches only; z0 pools all nine pixels",
+        "source_deviations": "source - mean(source); all patches; mean over each source patch",
+        "critic_inputs": "asinh((target - mean(target)) / patch_deviation_divisor[z]); full-resolution targets, including flat patches; z1-z20 only",
         "training_residuals": "target - upsample(pool(source)); all patches; source is target for physical levels and previous synthetic level otherwise",
         "histogram_edge_policy": "out-of-range values accumulate in edge bins; counts recorded separately",
     }, levels, physical_total, z10_source, estimate)
     output_dir.mkdir(parents=True, exist_ok=True)
     for level in levels:
         save_patch_mean_pdf(level.sample.patch_means.pdf, output_dir / f"z{level.z_level}_patch_mean_pdf.pt")
+        save_patch_hyperplanes(level.sample.hyperplanes, output_dir / f"z{level.z_level}_patch_hyperplanes.pt")
+    print(f"Wrote patch hyperplane exports to {output_dir}", flush=True)
     write_analysis_report(results, output_dir)
     _print_constants(results)
     return results
@@ -599,6 +740,7 @@ def _pyplot():
 
 def _draw_distribution(
     axis, distribution: Distribution, *, label: str, color: str = "#206e82", percent: bool = False,
+    log_scale: bool = False, positive: bool = False,
 ) -> None:
     histogram = distribution.histogram
     count = histogram.counts.sum()
@@ -611,7 +753,16 @@ def _draw_distribution(
     counts = histogram.counts[start:stop]
     # Log-spaced bins near zero have tiny widths; show their mass, not a density spike.
     heights = 100 * counts / count if percent else counts / (count * np.diff(edges))
-    axis.stairs(heights, edges, alpha=0.65, color=color, label=label)
+    if log_scale:
+        heights = np.where(counts > 0, heights, np.nan)
+        if positive:
+            omitted = counts[edges[:-1] <= 0].sum()
+            heights = np.where(edges[:-1] > 0, heights, np.nan)
+            if omitted:
+                axis.text(0.03, 0.03, f"{label}: {omitted:,} observations in bins touching zero omitted",
+                          transform=axis.transAxes, fontsize=7)
+    axis.stairs(heights, edges, baseline=None if log_scale else 0,
+                alpha=0.65, color=color, label=label)
     axis.set_ylabel("Observations per bin (%)" if percent else "Density")
     axis.grid(alpha=0.2)
 
@@ -621,8 +772,19 @@ def _set_distribution_scale(axis, distribution: Distribution, xscale: str) -> No
     histogram = distribution.histogram
     occupied = np.flatnonzero(histogram.counts)
     if not len(occupied):
+        axis.set_xscale(xscale)
+        if xscale != "linear":
+            axis.set_yscale("log")
+            axis.set_ylim(0.1, 100)
         return
     low, high = histogram.edges[occupied[0]], histogram.edges[occupied[-1] + 1]
+    if xscale == "log":
+        positive = occupied[histogram.edges[occupied] > 0]
+        if not len(positive):
+            axis.set(xscale="log", yscale="log", xlim=(1e-8, 1), ylim=(0.1, 100))
+            axis.text(0.5, 0.5, "No positive bins", transform=axis.transAxes, ha="center")
+            return
+        low = histogram.edges[positive[0]]
     if xscale == "symlog":
         extent = max(abs(low), abs(high))
         linthresh = max(distribution.moments.stddev / 10, extent * 1e-4)
@@ -656,97 +818,55 @@ def save_patch_mean_chart(analysis: PatchMeanAnalysis, path: Path, *, title: str
     plt.close(figure)
 
 
-def write_patch_std_comparison(axis, stats: PatchStats) -> None:
-    count = stats.nonflat_patch_stds.moments.count
-    axis.set(title="Original and downsampled patch std", xlabel="Std in normalized elevation",
-             ylabel="Non-flat patches per bin (%)", xscale="log", yscale="log")
-    if not count:
-        axis.text(0.5, 0.5, "No non-flat patches", ha="center", va="center", transform=axis.transAxes)
-        return
-    original_counts = stats.nonflat_patch_stds.histogram.counts
-    downsampled_counts = stats.nonflat_downsampled_patch_stds.histogram.counts[1:]
-    occupied = np.flatnonzero(original_counts + downsampled_counts)
-    start, stop = occupied[0], occupied[-1] + 1
-    edges = PATCH_STD_BINS[start:stop + 1]
-    for counts, label, color, linestyle in (
-        (original_counts, "Original", "#206e82", "-"),
-        (downsampled_counts, "Downsampled", "#b34f43", "--"),
+def write_patch_std_comparison(axis, stats: PatchStats, *, log_scale: bool = True) -> None:
+    """Compare the same original non-flat population before and after pooling."""
+    for distribution, label, color in (
+        (stats.nonflat_patch_stds, "Original", "#206e82"),
+        (stats.nonflat_downsampled_patch_stds, "Downsampled", "#b34f43"),
     ):
-        axis.stairs(100 * counts[start:stop] / count, edges, color=color, linestyle=linestyle, label=label)
-    axis.set_xlim(edges[0], edges[-1])
-    plotted_counts = np.concatenate((original_counts[start:stop], downsampled_counts[start:stop]))
-    positive_percentages = 100 * plotted_counts[plotted_counts > 0] / count
-    axis.set_ylim(positive_percentages.min() / 2, min(105, positive_percentages.max() * 2))
-    below_range = stats.nonflat_downsampled_patch_stds.histogram.counts[0]
-    if below_range:
-        axis.text(0.03, 0.03, f"Downsampled std < {PATCH_STD_BINS[0]:g}: {100 * below_range / count:.3g}%",
-                  transform=axis.transAxes, fontsize=9)
-    axis.grid(alpha=0.2)
-    axis.legend()
-
-
-def write_patch_std_trends(axis, levels: list[LevelStats], *, log_scale: bool) -> None:
-    z_levels = [level.z_level for level in levels]
-    omitted_zero = False
-    for attr, label, color, linestyle in (
-        ("nonflat_patch_stds", "Non-flat patch std", "#206e82", "-"),
-        ("nonflat_downsampled_patch_stds", "Downsampled patch std", "#b34f43", "--"),
-    ):
-        values = [getattr(level.dataset, attr).moments.mean for level in levels]
+        _draw_distribution(axis, distribution, label=label, color=color, percent=True,
+                           log_scale=log_scale, positive=True)
+    _set_distribution_scale(axis, stats.nonflat_patch_stds, "log" if log_scale else "linear")
+    bounds = []
+    for distribution in (stats.nonflat_patch_stds, stats.nonflat_downsampled_patch_stds):
+        histogram = distribution.histogram
+        occupied = np.flatnonzero(histogram.counts)
         if log_scale:
-            omitted_zero |= any(value == 0 for value in values)
-            values = [value if value is not None and value > 0 else None for value in values]
-        axis.plot(z_levels, values, marker="o", color=color, linestyle=linestyle, label=label)
-    axis.set(title="Original vs downsampled patch std", xlabel="z-level", xticks=z_levels,
-             ylabel="Mean per-patch std (normalized elevation)", yscale="log" if log_scale else "linear")
-    if omitted_zero:
-        axis.text(0.5, 0.03, "Zero std omitted on log axis", transform=axis.transAxes, ha="center", fontsize=9)
-    axis.grid(alpha=0.2)
-    axis.legend()
+            occupied = occupied[histogram.edges[occupied] > 0]
+        if len(occupied):
+            bounds.append((histogram.edges[occupied[0]], histogram.edges[occupied[-1] + 1]))
+    if bounds:
+        axis.set_xlim(min(low for low, _ in bounds), max(high for _, high in bounds))
+    axis.set(title="Original and downsampled patch std", xlabel="Std in normalized elevation")
+    axis.legend(fontsize=8)
 
 
-def write_downsampling_chart(stats: PatchStats, *, title: str):
-    from matplotlib.colors import LogNorm
-    from matplotlib.ticker import NullFormatter
-    plt = _pyplot()
-    figure, axes = plt.subplots(1, 3, figsize=(15, 5))
-    write_patch_std_comparison(axes[0], stats)
-    _draw_distribution(axes[1], stats.downsampled_to_original_std_ratios, label="Original non-flat patches", percent=True)
-    _set_distribution_scale(axes[1], stats.downsampled_to_original_std_ratios, "linear")
-    axes[1].set(title="Std retained after downsampling", xlabel="Downsampled std / original std")
-    axes[1].set_xlim(0, 1)
-    occupied = np.argwhere(stats.patch_std_relationship)
+def _draw_std_relationship(axis, stats: PatchStats, *, log_scale: bool) -> None:
+    from matplotlib.colors import LogNorm, Normalize
+    counts = stats.patch_std_relationship.copy()
+    if log_scale:
+        omitted = counts[:, 0].sum()
+        counts[:, 0] = 0
+        if omitted:
+            axis.text(0.03, 0.03, f"{omitted:,} patches in bins touching zero omitted",
+                      transform=axis.transAxes, fontsize=7)
+    occupied = np.argwhere(counts)
     if len(occupied):
         first, last = occupied.min(axis=0), occupied.max(axis=0) + 1
-        original_edges = PATCH_STD_BINS[first[0]:last[0] + 1]
-        downsampled_edges = DOWNSAMPLED_PATCH_STD_BINS[first[1]:last[1] + 1]
-        counts = stats.patch_std_relationship[first[0]:last[0], first[1]:last[1]]
-        image = axes[2].pcolormesh(
-            original_edges, downsampled_edges, np.ma.masked_equal(counts.T, 0),
-            norm=LogNorm(vmin=1, vmax=max(2, counts.max())), cmap="viridis", rasterized=True,
-        )
-        figure.colorbar(image, ax=axes[2], label="Patches per bin")
-        axes[2].plot(original_edges, original_edges, linestyle="--", color="#b34f43", label="Equal std")
-        axes[2].set_xscale("log")
-        axes[2].set_yscale("symlog", linthresh=PATCH_STD_BINS[0])
-        axes[2].set_xlim(original_edges[0], original_edges[-1])
-        upper = max(original_edges[-1], downsampled_edges[-1])
-        axes[2].set_ylim(downsampled_edges[0], upper)
-        original_ticks = np.geomspace(original_edges[0], original_edges[-1], 3)
-        downsampled_ticks = np.geomspace(max(downsampled_edges[0], PATCH_STD_BINS[0]), upper, 3)
-        if downsampled_edges[0] == 0:
-            downsampled_ticks = np.concatenate(([0], downsampled_ticks))
-        axes[2].set_xticks(original_ticks, labels=[f"{value:.3g}" for value in original_ticks])
-        axes[2].set_yticks(downsampled_ticks, labels=[f"{value:.3g}" for value in downsampled_ticks])
-        axes[2].xaxis.set_minor_formatter(NullFormatter())
-        axes[2].yaxis.set_minor_formatter(NullFormatter())
-        axes[2].legend()
+        x = PATCH_STD_BINS[first[0]:last[0] + 1]
+        y = DOWNSAMPLED_PATCH_STD_BINS[first[1]:last[1] + 1]
+        values = counts[first[0]:last[0], first[1]:last[1]].T
+        norm = LogNorm(vmin=1, vmax=max(2, values.max())) if log_scale else Normalize(vmin=0, vmax=values.max())
+        mesh = axis.pcolormesh(x, y, np.ma.masked_equal(values, 0), norm=norm, cmap="viridis", rasterized=True)
+        axis.figure.colorbar(mesh, ax=axis, label="Patches per bin")
+        axis.plot(x, x, "--", color="#b34f43")
+        axis.set(xscale="log" if log_scale else "linear", yscale="log" if log_scale else "linear",
+                 xlim=(x[0], x[-1]), ylim=(y[0], max(y[-1], x[-1])))
     else:
-        axes[2].text(0.5, 0.5, "No non-flat patches", ha="center", va="center", transform=axes[2].transAxes)
-    axes[2].set(title="Original vs downsampled std (non-flat)", xlabel="Original std", ylabel="Downsampled std")
-    figure.suptitle(title)
-    figure.tight_layout()
-    return figure
+        axis.text(0.5, 0.5, "No non-flat patches in plotted bins", transform=axis.transAxes, ha="center")
+        if log_scale:
+            axis.set(xscale="log", yscale="log", xlim=(1e-8, 1), ylim=(1e-8, 1))
+    axis.set(title="Original vs downsampled std (non-flat)", xlabel="Original std", ylabel="Downsampled std")
 
 
 def _format(value) -> str:
@@ -776,15 +896,87 @@ def _table_page(title: str, headers: list[str], rows: list[list[str]], notes: st
     return figure
 
 
+def write_level_charts(level: LevelStats):
+    """One z-level figure, with adjacent linear/log views of each applicable chart."""
+    plt = _pyplot()
+    stats, sample = level.dataset, level.sample
+    charts = ["elevation", "means", "source", "std", "ranges"]
+    if level.z_level:
+        charts += ["critic", "training", "retention", "relationship", "calibration"]
+    figure, axes = plt.subplots(math.ceil(len(charts) / 2), 4,
+                                figsize=(24, 4 * math.ceil(len(charts) / 2)), squeeze=False)
+    for index, chart in enumerate(charts):
+        for log_scale in (False, True):
+            axis = axes.flat[2 * index + int(log_scale)]
+            positive = chart in ("std", "ranges", "retention")
+            distribution = None
+            if chart == "std" and level.z_level:
+                write_patch_std_comparison(axis, stats, log_scale=log_scale)
+            elif chart == "relationship":
+                _draw_std_relationship(axis, stats, log_scale=log_scale)
+            else:
+                distribution, title, xlabel = {
+                    "elevation": (stats.elevation, "Target elevations (full scan)", "Normalized elevation"),
+                    "means": (sample.patch_means.distribution, "Target patch means (sampled)", "Mean normalized elevation"),
+                    "source": (stats.source_deviations, "Source minus source patch mean (full scan)", "Normalized elevation deviation"),
+                    "critic": (stats.critic_inputs, "Asinh critic inputs (full scan)", "asinh((target - mean(target)) / patch_deviation_divisor)"),
+                    "std": (stats.nonflat_patch_stds, "Non-flat target patch std (full scan)", "Std in normalized elevation"),
+                    "ranges": (sample.patch_ranges, "Target patch ranges (sampled)", "max(patch) - min(patch)"),
+                    "training": (stats.training_residuals, "Training residuals (full scan)", "target - upsample(pool(source))"),
+                    "retention": (stats.downsampled_to_original_std_ratios, "Std retained after downsampling (non-flat)", "Downsampled std / original std"),
+                    "calibration": (sample.calibration.existing_normalized_residuals if sample.calibration else None,
+                                    "Asinh training residuals (sampled)", "asinh(residual / divisor)"),
+                }[chart]
+                _draw_distribution(axis, distribution, label="Existing divisor" if chart == "calibration" else "Observed",
+                                   percent=chart not in ("means", "ranges", "calibration"),
+                                   log_scale=log_scale, positive=positive)
+                if chart == "means":
+                    grid, density = sample.patch_means.pdf.numpy()
+                    axis.plot(grid, np.where(density > 0, density, np.nan) if log_scale else density,
+                              color="#b34f43", label="Smoothed PDF")
+                elif chart == "ranges":
+                    for percentile, value in sample.range_percentiles.items():
+                        if not log_scale or value > 0:
+                            axis.axvline(value, linestyle=":", label=f"{percentile}: {value:.4g}")
+                elif chart == "calibration" and sample.calibration.candidate_normalized_residuals:
+                    _draw_distribution(axis, sample.calibration.candidate_normalized_residuals,
+                                       label="Candidate divisor (review)", color="#b34f43", log_scale=log_scale)
+                _set_distribution_scale(axis, distribution, ("log" if positive else "symlog") if log_scale else "linear")
+                if chart == "means":
+                    low, high = axis.get_xlim()
+                    axis.set_xlim(min(low, grid[0]), max(high, grid[-1]))
+                elif chart == "calibration" and sample.calibration.candidate_normalized_residuals:
+                    low, high = axis.get_xlim()
+                    _set_distribution_scale(axis, sample.calibration.candidate_normalized_residuals,
+                                            "symlog" if log_scale else "linear")
+                    candidate_low, candidate_high = axis.get_xlim()
+                    axis.set_xlim(min(low, candidate_low), max(high, candidate_high))
+                axis.set(title=title, xlabel=xlabel)
+                if distribution.moments.count:
+                    axis.legend(fontsize=7)
+            axis.set_title(axis.get_title() + (" — log" if log_scale else " — linear"), fontsize=10)
+            axis.tick_params(labelsize=8)
+    for axis in list(axes.flat)[2 * len(charts):]:
+        axis.set_visible(False)
+    source = f"z{level.z_level - 1}" if level.z_level > SYNTHETIC_SOURCE_Z_LEVEL else "target itself"
+    figure.suptitle(
+        f"z{level.z_level}: {level.patch_size}x{level.patch_size}; {stats.patch_count:,} patches "
+        f"({stats.flat_patch_count:,} flat); source: {source}\n"
+        "Normalized elevation; full-scan edge bins include out-of-range values. "
+        "Log views omit empty frequency bins; signed axes use symlog.", fontsize=14,
+    )
+    figure.tight_layout(rect=(0, 0, 1, 0.95))
+    return figure
+
+
 def write_analysis_report(results: AnalysisResults, output_dir: Path) -> None:
-    """Render per-level PNG charts and a multipage report from the same figures."""
+    """Write exactly one chart PNG per selected level and a PDF containing those pages."""
     from matplotlib.backends.backend_pdf import PdfPages
     plt = _pyplot()
     output_dir.mkdir(parents=True, exist_ok=True)
     with PdfPages(output_dir / "patch_analysis.pdf") as pdf:
         def save(figure, name):
             pdf.savefig(figure)
-            figure.savefig(output_dir / f"{name}.png", dpi=140)
             plt.close(figure)
 
         summaries = [("physical_dataset", "Pooled physical z0-z10", results.physical_total)]
@@ -818,7 +1010,7 @@ def write_analysis_report(results: AnalysisResults, output_dir: Path) -> None:
                 ("nonflat_patch_stds", "Patch std (non-flat patches)"),
                 ("downsampled_patch_stds", "Downsampled patch std (all patches)"),
                 ("downsampled_to_original_std_ratios", "Downsampled / original std (non-flat)"),
-                ("reconstruction_residuals", "Reconstruction residuals (non-flat)"),
+                ("source_deviations", "Source minus patch mean (all patches)"),
                 ("training_residuals", "Training residuals (all patches)"),
             )
             rows = []
@@ -831,27 +1023,8 @@ def write_analysis_report(results: AnalysisResults, output_dir: Path) -> None:
                 "Metric (normalized elevation; ratios unitless)", "Observations", "Min", "Mean", "Std", "Max",
             ], rows, f"Patches: {stats.patch_count:,}; flat: {stats.flat_patch_count:,}. "
                 "Each metric is weighted by its observation count.\n"
-                "Recon = upsample(pool(target)) - target; Train = target - upsample(pool(source))."),
+                "Source deviation = source - mean(source); Train = target - upsample(pool(source))."),
                  f"{name}_metrics")
-            figure, axes = plt.subplots(2, 4, figsize=(18, 8.5))
-            for axis, (attr, title) in zip(axes.flat, metrics):
-                if attr == "nonflat_patch_stds":
-                    write_patch_std_comparison(axis, stats)
-                    continue
-                distribution = getattr(stats, attr)
-                xscale = "log" if attr == "nonflat_patch_stds" else (
-                    "symlog" if "residuals" in attr or attr == "downsampled_patch_stds" else "linear"
-                )
-                _draw_distribution(axis, distribution, label="Full scan", percent=xscale != "linear")
-                axis.set(title=title, xlabel="Std ratio" if attr == "downsampled_to_original_std_ratios" else "Normalized elevation")
-                _set_distribution_scale(axis, distribution, xscale)
-                if distribution.moments.count:
-                    axis.legend()
-            axes.flat[-1].axis("off")
-            figure.suptitle(f"{label}: full-dataset histograms (edge bins include out-of-range values)")
-            figure.tight_layout()
-            save(figure, f"{name}_histograms")
-            save(write_downsampling_chart(stats, title=f"{label}: downsampling variability"), f"{name}_downsampling")
         levels = results.levels
         for start in range(0, len(levels), 11):
             group = levels[start:start + 11]
@@ -873,15 +1046,15 @@ def write_analysis_report(results: AnalysisResults, output_dir: Path) -> None:
             for label, level in zip(labels, group):
                 stats = level.dataset
                 std = stats.nonflat_patch_stds.moments
-                reconstruction = stats.reconstruction_residuals.moments
+                source = stats.source_deviations.moments
                 training = stats.training_residuals.moments
                 rows.append([label, f"{std.count:,}", *[_format(value) for value in (
-                    std.minimum, std.mean, std.maximum, reconstruction.minimum,
-                    reconstruction.maximum, training.minimum, training.maximum,
+                    std.minimum, std.mean, std.maximum, source.minimum,
+                    source.maximum, training.minimum, training.maximum,
                 )]])
             save(_table_page("Patch variability and residual extrema (normalized elevation)", [
-                "Level", "Non-flat patches", "Std min", "Std mean", "Std max", "Recon min", "Recon max", "Train min", "Train max",
-            ], rows, "Recon = upsample(pool(target)) - target; non-flat patches only.\n"
+                "Level", "Non-flat patches", "Std min", "Std mean", "Std max", "Source dev min", "Source dev max", "Train min", "Train max",
+            ], rows, "Source deviation = source - mean(source); all patches.\n"
                 "Train = target - upsample(pool(source)); all patches. Synthetic source is previous level. z0 pools 3x3 to 1x1."),
                  f"level_variability_{start}")
             rows = []
@@ -906,95 +1079,39 @@ def write_analysis_report(results: AnalysisResults, output_dir: Path) -> None:
                 rows.append([label, f"{sample.sample_count:,}", *[_format(value) for value in (
                     c.existing_residual_divisor if c else 0.0,
                     c.residual_divisor_estimate if c else None,
-                    c.existing_downscale_patch_divisor if c else 0.0,
-                    c.downscale_patch_divisor_estimate if c else None,
+                    c.existing_patch_deviation_divisor if c else 0.0,
+                    c.patch_deviation_divisor_estimate if c else None,
                     c.candidate_normalized_residuals.moments.stddev if c and c.candidate_normalized_residuals else None,
                     c.candidate_maximum_to_stddev_ratio if c else None,
                 )]])
             save(_table_page("Sampled divisor estimates for review", [
-                "Level", "Fit patches", "Existing residual", "Estimate residual", "Existing downscale", "Estimate downscale", "Candidate std", "Max / std",
+                "Level", "Fit patches", "Existing residual", "Estimate residual", "Existing patch dev.", "Estimate patch dev.", "Candidate std", "Max / std",
             ], rows, "Existing constants remain active. Candidate diagnostics use fitted divisors only for review.\n"
-                "Downscale fits exclude spatially constant pooled patches; residual fits include flat patches. N/A = no valid fit."),
+                "Patch deviation fits use pooled patches, excluding spatially constant ones; residual fits include flat patches. N/A = no valid fit."),
                  f"calibration_{start}")
-        for log_scale in (False, True):
-            figure, axes = plt.subplots(2, 2, figsize=(13, 9))
-            z = [level.z_level for level in levels]
-            write_patch_std_trends(axes[0, 0], levels, log_scale=log_scale)
-            for name, color in (("minimum", "#43835d"), ("maximum", "#b34f43")):
-                axes[0, 1].plot(z, [getattr(level.dataset.training_residuals.moments, name) for level in levels],
-                                marker="o", color=color, label=name)
-            axes[1, 0].plot(z, [level.dataset.patch_count for level in levels], marker="o", label="All patches")
-            axes[1, 0].plot(z, [level.dataset.flat_patch_count for level in levels], marker="o", label="Flat patches")
-            axes[1, 1].plot(z, [level.sample.patch_ranges.moments.mean for level in levels], marker="o", label="Mean range")
-            for axis, title in zip(axes.flat, ("Original vs downsampled patch std", "Training residual extrema", "Patch counts", "Sampled patch ranges")):
-                axis.set(title=title, xlabel="z-level", xticks=z)
-                axis.grid(alpha=0.2)
-                axis.legend()
-                if log_scale and axis is not axes[0, 0]:
-                    axis.set_yscale("symlog", linthresh=1 if axis is axes[1, 0] else 1e-4)
-            figure.suptitle("Cross-level trends: " + ("log scales" if log_scale else "linear"))
-            figure.tight_layout()
-            save(figure, "trends_log" if log_scale else "trends_linear")
-        figure, axis = plt.subplots(figsize=(10, 6))
-        write_patch_std_trends(axis, levels, log_scale=True)
-        figure.tight_layout()
-        save(figure, "patch_std_comparison_log")
-        for level in levels:
-            label = f"z{level.z_level}"
-            sample = level.sample
-            save(write_downsampling_chart(level.dataset, title=f"{label}: full-scan downsampling variability"),
-                 f"{label}_downsampling")
-            figure, axis = plt.subplots(figsize=(10, 6))
-            write_patch_mean_chart(axis, sample.patch_means, title=f"{label} patch means ({sample.sample_count:,} sampled patches)")
-            figure.tight_layout()
-            save(figure, f"{label}_patch_mean_histogram")
-            figure, axis = plt.subplots(figsize=(10, 6))
-            _draw_distribution(axis, sample.patch_ranges, label="Patch ranges")
-            for percentile, value in sample.range_percentiles.items():
-                axis.axvline(value, linestyle=":", label=f"{percentile}: {value:.5g}")
-            axis.set(title=f"{label} sampled patch value ranges", xlabel="max(patch) - min(patch)")
-            _set_distribution_scale(axis, sample.patch_ranges, "linear")
-            axis.set_xlim(left=max(0, axis.get_xlim()[0]))
-            axis.legend()
-            figure.tight_layout()
-            save(figure, f"{label}_patch_value_range_histogram")
-            c = sample.calibration
-            if c:
-                figure, axis = plt.subplots(figsize=(10, 6))
-                _draw_distribution(axis, c.existing_normalized_residuals, label=f"Existing divisor: {c.existing_residual_divisor:.6g}")
-                if c.candidate_normalized_residuals:
-                    _draw_distribution(axis, c.candidate_normalized_residuals, color="#b34f43",
-                                       label=f"Candidate divisor (review): {c.residual_divisor_estimate:.6g}")
-                axis.set(title=f"{label} sampled asinh training residuals", xlabel="asinh(residual / divisor)")
-                axis.legend()
-                figure.tight_layout(pad=2)
-                save(figure, f"{label}_upscale_delta_histogram")
-            for attr, title, xscale in (
-                ("nonflat_patch_stds", "Non-flat patch standard deviations", "log"),
-                ("reconstruction_residuals", "Reconstruction residuals (non-flat patches)", "symlog"),
-                ("training_residuals", "Training residuals (all patches)", "symlog"),
-            ):
-                distribution = getattr(level.dataset, attr)
-                figure, axis = plt.subplots(figsize=(10, 6))
-                if attr == "nonflat_patch_stds":
-                    write_patch_std_comparison(axis, level.dataset)
-                    axis.set_title(f"{label}: original and downsampled patch std")
-                    figure.tight_layout()
-                    save(figure, f"{label}_{attr}_histogram")
-                    continue
-                _draw_distribution(axis, distribution, label=f"{distribution.moments.count:,} observations", percent=True)
-                axis.set(title=f"{label} {title}", xlabel="Normalized elevation")
-                _set_distribution_scale(axis, distribution, xscale)
-                moments = distribution.moments
-                if moments.count:
-                    axis.legend()
-                axis.text(0.02, 0.97, "Full scan; out-of-range values included in edge bins", transform=axis.transAxes, va="top", fontsize=8)
-                figure.tight_layout()
-                save(figure, f"{label}_{attr}_histogram")
+        for level in results.levels:
+            figure = write_level_charts(level)
+            pdf.savefig(figure)
+            figure.savefig(output_dir / f"z{level.z_level}_analysis.png", dpi=120)
+            plt.close(figure)
+    # Remove only the obsolete report files this script used to own.
+    obsolete = ["dataset_summary.png", "trends_log.png", "trends_linear.png", "patch_std_comparison_log.png"]
+    for population in ("physical_dataset", "z10_source_dataset"):
+        obsolete += [f"{population}_{kind}.png" for kind in ("metrics", "histograms", "downsampling")]
+    for start in (0, 11):
+        obsolete += [f"{kind}_{start}.png" for kind in (
+            "level_elevation_elevation", "level_elevation_elevation_m", "level_variability", "level_downsampling", "calibration",
+        )]
     for index in (0, 1):
-        for kind in ("metrics", "histograms"):
-            (output_dir / f"dataset_{kind}_{index}.png").unlink(missing_ok=True)
-    print(f"Wrote {output_dir / 'patch_analysis.pdf'} and PNG charts", flush=True)
+        obsolete += [f"dataset_{kind}_{index}.png" for kind in ("metrics", "histograms")]
+    for level in results.levels:
+        obsolete += [f"z{level.z_level}_{kind}.png" for kind in (
+            "downsampling", "patch_mean_histogram", "patch_value_range_histogram", "upscale_delta_histogram",
+            "nonflat_patch_stds_histogram", "reconstruction_residuals_histogram", "training_residuals_histogram",
+        )]
+    for name in obsolete:
+        (output_dir / name).unlink(missing_ok=True)
+    print(f"Wrote {output_dir / 'patch_analysis.pdf'} and one PNG per z-level", flush=True)
 
 
 def _print_constants(results: AnalysisResults) -> None:
@@ -1006,19 +1123,24 @@ def _print_constants(results: AnalysisResults) -> None:
     else:
         print("Universal normalization estimate unavailable: z10 was not selected")
     print("UPSCALE_STAT_ROWS = [")
-    print("    [0.0, 0.0, 0, None, None, None, None],  # z0 sentinel")
     by_level = {level.z_level: level for level in results.levels}
-    for z in range(1, len(UPSCALE_STATS)):
+    for z in range(len(UPSCALE_STATS)):
         level = by_level.get(z)
         if level is None:
             stats = UPSCALE_STATS[z]
             row = [getattr(stats, item.name) for item in fields(stats) if item.name != "z_level"]
             note = "existing row; not analyzed"
         else:
-            c = level.sample.calibration
             values = level.dataset.elevation.moments
             residuals = level.dataset.training_residuals.moments
-            row = [c.residual_divisor_estimate, c.downscale_patch_divisor_estimate,
+            if z == 0:
+                # z0 residuals and patch deviations are both patch - mean(patch).
+                residual_divisor = patch_divisor = level.sample.hyperplanes["patch_deviation_divisor"]
+            else:
+                c = level.sample.calibration
+                residual_divisor = c.residual_divisor_estimate
+                patch_divisor = c.patch_deviation_divisor_estimate
+            row = [residual_divisor, patch_divisor,
                    level.dataset.patch_count, values.minimum, values.maximum, residuals.minimum, residuals.maximum]
             note = level.source
         print(f"    {row!r},  # z{z}: {note}")
@@ -1030,6 +1152,8 @@ def main() -> None:
     parser.add_argument("--base-dir", type=Path, default=DEFAULT_ETOPO_BASE_DIR)
     parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT_DIR)
     parser.add_argument("--sample-size", type=int, default=DEFAULT_SAMPLE_SIZE)
+    parser.add_argument("--hyperplane-count", type=int, default=DEFAULT_HYPERPLANE_COUNT,
+                        help="Number of calibrated random patch projections to export per level")
     parser.add_argument("--batch-size", type=int, default=DEFAULT_BATCH_SIZE)
     parser.add_argument("--normalization-sample-count", type=int, default=DEFAULT_SAMPLE_COUNT)
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED)

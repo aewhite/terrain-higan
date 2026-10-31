@@ -9,7 +9,7 @@ from terrain_higan.etopo.normalization import (
     UPSCALE_STATS,
     apply_sin_cos_filters_at_frequencies,
     denormalize_residuals,
-    normalize_downscaled_patches,
+    normalize_patch_deviations,
 )
 from terrain_higan.models import deep_conv2d
 from terrain_higan.models.context_aware_conv2d import ContextAwareConv2d
@@ -119,7 +119,7 @@ class ZnUpscalerCritic(nn.Module):
         self._z_level = z_level
 
     def forward(self, patches: torch.Tensor) -> torch.Tensor:
-        normalized_patches, patch_means = normalize_downscaled_patches(
+        normalized_patches, patch_means = normalize_patch_deviations(
             patches,
             self._z_level,
         )

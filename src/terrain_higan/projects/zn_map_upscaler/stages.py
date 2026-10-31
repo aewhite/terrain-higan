@@ -18,7 +18,7 @@ from terrain_higan.etopo.normalization import (
     UPSCALE_STATS,
     apply_sin_cos_filters_at_frequencies,
     denormalize_elevation,
-    normalize_downscaled_patches,
+    normalize_patch_deviations,
     normalize_residuals,
     scale_patch_deviations,
 )
@@ -961,7 +961,7 @@ def _make_normalized_patch_logging_image_grid(
         upscale_factor: int,
 ) -> torch.Tensor:
     patches = patches[:max_images].detach()
-    normalized_patches, _ = normalize_downscaled_patches(patches, z_level)
+    normalized_patches, _ = normalize_patch_deviations(patches, z_level)
     height = _display_height(patches)
     normalized_values = torch.clamp(
         (normalized_patches + NORMALIZED_PATCH_LIMIT) / (2.0 * NORMALIZED_PATCH_LIMIT),
