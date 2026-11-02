@@ -70,8 +70,7 @@ class ZnUpscalerLossTrendTest(unittest.TestCase):
         loop, trend = self.run_losses(losses + [(3.0, -1.0)] * 4)
         self.assertEqual(loop.context.step_number, 12)
         self.assertFalse(trend.should_continue(loop.context))
-        self.assertFalse(trend._critic_sum.requires_grad)
-        self.assertFalse(trend._generator_sum.requires_grad)
+        self.assertTrue(all(not total.requires_grad for total in trend._sums.values()))
 
     def test_warmup_partial_windows_and_hard_cap(self):
         for step_count in (1, 4, 7):

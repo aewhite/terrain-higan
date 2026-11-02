@@ -2,6 +2,8 @@ import argparse
 
 import torch
 
+from terrain_higan.projects.patch_generator_etopo.config import PatchGeneratorConfig
+from terrain_higan.projects.patch_generator_etopo.train import train_patch_generator
 from terrain_higan.projects.z0_generator.train import train_z0_generator
 from terrain_higan.projects.zn_map_upscaler.config import ZnUpscalerConfig
 from terrain_higan.projects.zn_map_upscaler.train import train_zn_map_upscaler
@@ -20,16 +22,21 @@ def setup_pytorch():
 
 
 def main(argv: list[str] | None = None):
-    parser = argparse.ArgumentParser(description="Train the map-upscaler chain")
+    parser = argparse.ArgumentParser(description="Train patch generators and the map-upscaler chain")
     parser.add_argument("--tensorboard-host")
     parser.add_argument("--tensorboard-port", type=int)
     args = parser.parse_args(argv)
     setup_pytorch()
     tensorboard_helpers.start_tensorboard_detached(host=args.tensorboard_host, port=args.tensorboard_port)
-    # train_zn_map_upscaler(ZnUpscalerConfig(z_level=1, profile=True, profile_only=True))
+
+    for z in range(21):
+        train_patch_generator(PatchGeneratorConfig(z_level=z))
+
     # train_z0_generator()
-    for z in range(1, 21):
-        train_zn_map_upscaler(ZnUpscalerConfig(z_level=z))
+
+
+    # for z in range(1, 21):
+    #     train_zn_map_upscaler(ZnUpscalerConfig(z_level=z))
 
 if __name__ == "__main__":
     main()

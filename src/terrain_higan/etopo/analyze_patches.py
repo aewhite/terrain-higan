@@ -23,6 +23,7 @@ from terrain_higan.etopo.normalization import (
     normalize_patch_deviations,
     scale_patch_deviations,
 )
+from terrain_higan.etopo.sampling import evaluate_patch_mean_pdf
 from terrain_higan.models.zn_training_constants import PATCH_SIZES
 from terrain_higan.paths import DEFAULT_DATA_DIR
 
@@ -246,17 +247,6 @@ def fit_patch_mean_pdf(
     ).flatten()
     density /= density.sum() * grid_step
     return torch.stack((grid, density))
-
-
-def evaluate_patch_mean_pdf(pdf: torch.Tensor, patch_means: torch.Tensor) -> torch.Tensor:
-    """Interpolate PDF values, extending the endpoint densities as open tails."""
-    grid, density = pdf
-    grid_step = grid[1] - grid[0]
-    positions = ((patch_means - grid[0]) / grid_step).clamp(0, grid.numel() - 1)
-    lower_indices = positions.floor().long().clamp(0, grid.numel() - 2)
-    upper_indices = lower_indices + 1
-    interpolation = positions - lower_indices
-    return density[lower_indices] * (1.0 - interpolation) + density[upper_indices] * interpolation
 
 
 def evaluate_patch_pdf(pdf: torch.Tensor, patches: torch.Tensor) -> torch.Tensor:

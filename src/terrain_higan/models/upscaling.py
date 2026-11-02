@@ -4,7 +4,7 @@ import torch
 import torch.nn.functional as F
 
 
-UPSCALER_LAYER_SPECS = "{0}/3 {1}/3/2 shuffle/2 {2}/3 {3}/3"
+UPSCALER_LAYER_SPECS = "{0}/3 c{1}/k3/d2 shuffle/2 {2}/3 {3}/3"
 # Current spec: twice the coarse shrink (2 + 4), plus fine shrink (2 + 2).
 UPSCALER_SHRINK = 16
 

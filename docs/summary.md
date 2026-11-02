@@ -96,6 +96,23 @@ Training is organized as explicit stage pipelines.
 
 ## Active Project Packages
 
+### `terrain_higan.projects.patch_generator_etopo`
+
+Independent elevation-conditioned patch generators for z0-z20. Flat normal noise
+and a target mean feed an MLP, a dense spatial reshape, and two valid convolutions.
+The generator enforces the target mean in universal normalized elevation units
+and returns both elevation-space patches and canonical asinh inputs during
+training, plus the removed mean for a drift penalty. A conditional critic,
+sorted hyperplane-score distribution loss, and divisor-scaled drift loss
+train against approximately elevation-balanced real patches. z11-z20 use scaled
+z10 targets. After at least 50,000 steps, adjacent 10,000-step loss windows keep
+training while generator adversarial or hyperplane loss falls, or critic loss
+rises, up to a 250,000-step cap. Both patch training and upscaling use the shared
+`terrain_higan.training.loss_trend.LossTrendStage` for these decisions.
+Each level requires its analysis PDF and hyperplane export, including
+the fitted z0 divisor. See the [project README](../src/terrain_higan/projects/patch_generator_etopo/README.md)
+for training, checkpoint inference, and PT2/ONNX export details.
+
 ### `terrain_higan.projects.z0_generator`
 
 This is the coarse generator required before training the upscaler chain.
@@ -122,8 +139,10 @@ training entry point. See the workflow below for loading and profiling details.
 
 `ZnUpscalerModel` uses a single sequential network on nine coarse channels:
 parent elevation, four sine/cosine features, and four noise channels. Its layer
-spec is `128/3 64/3/2 shuffle/2 32/3 16/3`, followed by a linear 1×1 residual
-head. Convolutions use `channels/kernel[/dilation]`; `shuffle/factor` inserts
+spec is `128/3 c64/k3/d2 shuffle/2 32/3 16/3`, followed by a linear 1×1 residual
+head. Convolutions accept `cCHANNELS/kKERNEL[/sSTRIDE][/dDILATION]` or positional
+`channels/kernel[/stride[/dilation]]`, with stride and dilation defaulting to 1.
+`shuffle/factor` inserts
 pixel shuffle and updates the following layer's input channel count. All
 convolution strides are 1 and padding is zero. Each output uses only the
 containing parent cell plus four neighbors per axis (9×9), including all four

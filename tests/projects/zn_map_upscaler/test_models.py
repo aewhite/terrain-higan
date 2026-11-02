@@ -12,6 +12,17 @@ from terrain_higan.projects.zn_map_upscaler.models import SIN_COS_FREQUENCIES, Z
 
 
 class ZnUpscalerModelTest(unittest.TestCase):
+    def test_critic_accepts_prefixed_stride_and_dilation(self) -> None:
+        for specs, stride, dilation, count in (
+            ("c8/k3/s2 c4/k1", 2, 1, 9),
+            ("c8/k3/d2 c4/k1", 1, 2, 16),
+        ):
+            with self.subTest(specs=specs):
+                critic = ZnUpscalerCritic(z_level=1, layer_specs=specs)
+                self.assertEqual(critic._first_layer.conv.stride, (stride, stride))
+                self.assertEqual(critic._first_layer.conv.dilation, (dilation, dilation))
+                self.assertEqual(tuple(critic(torch.randn(2, 1, 8, 8)).shape), (2, count))
+
     def test_sinh_input_clipping_keeps_outputs_and_corrective_gradients_finite(self) -> None:
         input_map = torch.zeros(1, 1, 12, 15)
         noise = torch.zeros(1, 4, 12, 15)

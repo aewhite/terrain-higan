@@ -11,7 +11,7 @@ from terrain_higan.etopo.normalization import (
     denormalize_residuals,
     normalize_patch_deviations,
 )
-from terrain_higan.models import deep_conv2d
+from terrain_higan.models import deep_conv2d, parse_conv2d_layer_spec
 from terrain_higan.models.context_aware_conv2d import ContextAwareConv2d
 from terrain_higan.models.responsive_clipper import ResponsiveClipper
 from terrain_higan.models.upscaling import (
@@ -92,15 +92,15 @@ class ZnUpscalerCritic(nn.Module):
         super().__init__()
         parsed_layer_specs = layer_specs.split()
         first_layer_spec, *remaining_layer_specs = parsed_layer_specs
-        first_channels, first_kernel_size = (
-            int(value) for value in first_layer_spec.split("/")
-        )
-        final_channels = int(parsed_layer_specs[-1].split("/")[0])
+        first_channels, first_kernel_size, first_stride, first_dilation = parse_conv2d_layer_spec(first_layer_spec)
+        final_channels = parse_conv2d_layer_spec(parsed_layer_specs[-1])[0]
         self._first_layer = ContextAwareConv2d(
             1,
             first_channels,
             context_channels=1,
             kernel_size=first_kernel_size,
+            stride=first_stride,
+            dilation=first_dilation,
         )
         self._first_layer.conv = spectral_norm(self._first_layer.conv)
         layers: list[nn.Module] = [nn.LeakyReLU()]

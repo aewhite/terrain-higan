@@ -14,6 +14,7 @@ tests/
   models/                        shared upscaling and noise clipping
   packaging/                     standalone inference release staging
   projects/z0_generator/         generator training and export
+  projects/patch_generator_etopo/ conditional patch models, probes, training, export
   projects/zn_map_upscaler/       input maps, training, logging, profiling, export
   training/                      shared losses
   fixtures/                      versioned cross-runtime contract data

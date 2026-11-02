@@ -2,7 +2,6 @@ import math
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from dataclasses import dataclass, field
-from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
@@ -10,7 +9,7 @@ import torch
 import torch.nn.functional as F
 from torch.utils.tensorboard import SummaryWriter
 
-from terrain_higan.etopo.analyze_patches import evaluate_patch_mean_pdf
+from terrain_higan.etopo.sampling import select_pdf_weighted_patches, select_pdf_weighted_values
 from terrain_higan.etopo.normalization import (
     ELEVATION_STD_M,
     SYNTHETIC_SOURCE_Z_LEVEL,
@@ -41,6 +40,7 @@ from terrain_higan.projects.zn_map_upscaler.save import load_zn_map_upscaler
 from terrain_higan.projects.zn_map_upscaler.profiling import profile_range
 from terrain_higan.training import TrainingContext
 from terrain_higan.training.losses import residual_aggregate_loss
+from terrain_higan.training.loss_trend import LossTrendStage
 from terrain_higan.visualization import make_logging_image_grid
 from terrain_higan.visualization.terrain import DEFAULT_MAX_ELEV_M, DEFAULT_MIN_ELEV_M
 
@@ -444,58 +444,14 @@ def residual_block_mean_loss(
     return (patch_means / residual_divisor).square().mean()
 
 
-class ZnUpscalerLossTrendStage:
+class ZnUpscalerLossTrendStage(LossTrendStage):
     """After minimum_steps, continue while either full-window loss mean improves."""
 
     def __init__(self, lookback_steps: int = 10_000, *, minimum_steps: int = 50_000) -> None:
-        if lookback_steps <= 0:
-            raise ValueError("lookback_steps must be positive")
-        if minimum_steps < 0:
-            raise ValueError("minimum_steps must be non-negative")
-        self._lookback_steps = lookback_steps
-        self._minimum_steps = minimum_steps
-        self._window_steps = 0
-        self._critic_sum = None
-        self._generator_sum = None
-        self._previous_means = None
-        self._should_continue = True
-
-    @torch.no_grad()
-    def run(self, context: TrainingContext[ZnUpscalerStepData]) -> None:
-        step_data = context.step_data
-        if self._critic_sum is None:
-            self._critic_sum = step_data.critic_loss.new_zeros((), dtype=torch.float64)
-            self._generator_sum = step_data.generator_adversarial_loss.new_zeros(
-                (), dtype=torch.float64,
-            )
-        self._critic_sum.add_(step_data.critic_loss.detach())
-        self._generator_sum.add_(step_data.generator_adversarial_loss.detach())
-        self._window_steps += 1
-        if self._window_steps < self._lookback_steps:
-            return
-
-        critic_mean, generator_mean = (
-            torch.stack((self._critic_sum, self._generator_sum)) / self._window_steps
-        ).tolist()
-        if self._previous_means is not None and context.step_number >= self._minimum_steps:
-            previous_critic_mean, previous_generator_mean = self._previous_means
-            self._should_continue = (
-                critic_mean > previous_critic_mean
-                or generator_mean < previous_generator_mean
-            )
-        self._previous_means = critic_mean, generator_mean
-        self._critic_sum.zero_()
-        self._generator_sum.zero_()
-        self._window_steps = 0
-        print(
-            f"Step {context.step_number:,}: {self._lookback_steps:,}-step loss means: "
-            f"critic={critic_mean:.6g}, generator_adversarial={generator_mean:.6g}"
+        super().__init__(
+            lookback_steps, minimum_steps=minimum_steps,
+            maximize=("critic_loss",), minimize=("generator_adversarial_loss",),
         )
-        if not self._should_continue:
-            print("Stopping training: neither windowed loss is improving")
-
-    def should_continue(self, context: TrainingContext[ZnUpscalerStepData]) -> bool:
-        return self._should_continue
 
 
 class ZnUpscalerTrainStage:
@@ -870,68 +826,6 @@ def sample_patches_from_regions(
     output_columns = columns + torch.randint(valid_offsets, columns.shape, device=maps.device)
     batch_indices = torch.arange(maps.shape[0], device=maps.device)
     return _extract_patches(maps, batch_indices, output_rows, output_columns, patch_size)
-
-
-def select_pdf_weighted_patches(
-        candidate_patches: torch.Tensor,
-        patch_mean_pdf: torch.Tensor,
-        *,
-        sample_count: int,
-        central_fraction: float,
-        cap_stddevs: float,
-) -> torch.Tensor:
-    with torch.no_grad():
-        patch_means = candidate_patches.mean(dim=(1, 2, 3))
-    return select_pdf_weighted_values(
-        patch_means,
-        patch_mean_pdf,
-        sample_count=sample_count,
-        central_fraction=central_fraction,
-        cap_stddevs=cap_stddevs,
-    )
-
-
-@lru_cache(maxsize=32)
-def _pdf_quantile_probabilities(
-        central_fraction: float,
-        device: torch.device,
-        dtype: torch.dtype,
-) -> torch.Tensor:
-    tail_fraction = (1.0 - central_fraction) / 2.0
-    return torch.tensor((tail_fraction, 1.0 - tail_fraction), device=device, dtype=dtype)
-
-
-def select_pdf_weighted_values(
-        candidate_values: torch.Tensor,
-        patch_mean_pdf: torch.Tensor,
-        *,
-        sample_count: int,
-        central_fraction: float,
-        cap_stddevs: float,
-) -> torch.Tensor:
-    if sample_count > candidate_values.numel():
-        raise ValueError(
-            f"sample_count {sample_count} exceeds candidate count {candidate_values.numel()}"
-        )
-    with torch.no_grad():
-        pdf_values = evaluate_patch_mean_pdf(patch_mean_pdf, candidate_values)
-        inverse_pdf_weights = pdf_values.clamp_min(torch.finfo(pdf_values.dtype).eps).reciprocal()
-        quantile_bounds = torch.quantile(
-            inverse_pdf_weights,
-            _pdf_quantile_probabilities(
-                central_fraction, inverse_pdf_weights.device, inverse_pdf_weights.dtype,
-            ),
-        )
-        central_weights = inverse_pdf_weights[
-            (inverse_pdf_weights >= quantile_bounds[0])
-            & (inverse_pdf_weights <= quantile_bounds[1])
-            ]
-        inverse_pdf_weight_cap = central_weights.mean() + cap_stddevs * central_weights.std(
-            correction=0
-        )
-        inverse_pdf_weights = inverse_pdf_weights.clamp_max(inverse_pdf_weight_cap)
-        indices = torch.multinomial(inverse_pdf_weights, sample_count, replacement=False)
-    return indices
 
 
 def _extract_patches(
