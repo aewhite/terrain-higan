@@ -14,7 +14,7 @@ import torch
 
 from terrain_higan.projects.patch_generator_etopo.config import PatchGeneratorConfig
 from terrain_higan.projects.patch_generator_etopo.export import export_patch_generator
-from terrain_higan.projects.patch_generator_etopo.hyperplanes import PatchHyperplanes
+from terrain_higan.training.patch_hyperplanes import PatchHyperplanes
 from terrain_higan.projects.patch_generator_etopo.models import PatchCritic, PatchGenerator
 from terrain_higan.projects.patch_generator_etopo.stages import (
     LogStage, PatchGeneratorLossTrendStage, PatchGeneratorStepData, SelectPatchesStage, TrainStage,

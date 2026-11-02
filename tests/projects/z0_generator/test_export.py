@@ -8,6 +8,7 @@ import onnx
 import pytest
 import torch
 from safetensors.torch import load_file
+from onnx.reference import ReferenceEvaluator
 
 from terrain_higan.etopo.normalization import ELEVATION_MEAN_M, ELEVATION_STD_M
 from terrain_higan.projects.z0_generator.config import Z0GeneratorConfig
@@ -29,7 +30,7 @@ class Z0GeneratorExportTest(unittest.TestCase):
             model_dir=cls.root / "models",
             run_dir=cls.root / "runs" / "z0_test",
         )
-        cls.generator = Z0Generator(cls.config.generator_output_clip_range)
+        cls.generator = Z0Generator()
         cls.initial_state = {
             name: values.clone() for name, values in cls.generator.state_dict().items()
         }
@@ -72,8 +73,16 @@ class Z0GeneratorExportTest(unittest.TestCase):
         assert len({dimensions[index].dim_param for index in (0, 2, 3)}) == 3
         metadata = json.loads(self.config.metadata_path.read_text())
         assert metadata == {
-            "format_version": 2,
+            "format_version": 3,
             "model_type": "z0_generator",
+            "architecture": {
+                "type": "context_finalization_v1",
+                "context_layer_specs": "c32/k3 c64/k3/d3 c128/k3/d2",
+                "finalization_layer_specs": "c64/k3 c16/k3 c4/k1 c1/k1",
+                "context_crop_per_edge": 6,
+                "receptive_field": 17,
+                "hidden_activation": "leaky_relu",
+            },
             "artifacts": {
                 "state_dict": "generator.safetensors", "pt2": "generator.pt2", "onnx": "generator.onnx",
             },
@@ -87,6 +96,11 @@ class Z0GeneratorExportTest(unittest.TestCase):
                 "units": "normalized",
             },
             "elevation_normalization": {"mean_m": ELEVATION_MEAN_M, "std_m": ELEVATION_STD_M},
+            "reference_source": {
+                "patch_generator": str(self.config.patch_generator_path),
+                "patch_mean_pdf": str(self.config.patch_mean_pdf_path),
+                "hyperplanes": str(self.config.hyperplanes_path),
+            },
             "generator_shrink": 16,
             "torch_version": torch.__version__,
             "onnx_opset_versions": {
@@ -108,8 +122,9 @@ class Z0GeneratorExportTest(unittest.TestCase):
 
     def test_pt2_supports_minimum_and_rectangular_dynamic_shapes(self) -> None:
         program = torch.export.load(self.config.pt2_path)
-        assert all(name.startswith("generator._network.") for name in program.state_dict)
+        assert all(name.startswith(("generator.context_network.", "generator.finalization_network.")) for name in program.state_dict)
         exported_model = program.module()
+        onnx_model = ReferenceEvaluator(str(self.config.onnx_path))
         with torch.inference_mode():
             for shape in ((1, 1, 48, 48), (2, 1, 64, 67), (3, 1, 80, 81)):
                 with self.subTest(shape=shape):
@@ -117,6 +132,8 @@ class Z0GeneratorExportTest(unittest.TestCase):
                     actual = exported_model(noise)
                     assert actual.shape == (shape[0], 1, shape[2] - 16, shape[3] - 16)
                     torch.testing.assert_close(actual, self.generator(noise))
+                    onnx_output = torch.from_numpy(onnx_model.run(None, {"noise": noise.numpy()})[0])
+                    torch.testing.assert_close(onnx_output, actual, rtol=1e-4, atol=2e-6)
 
     def test_failure_cleans_temporary_files_and_keeps_published_model(self) -> None:
         config = Z0GeneratorConfig(model_dir=self.root / "failure", run_dir=Path("z0_failure"))
@@ -143,6 +160,19 @@ class Z0GeneratorExportTest(unittest.TestCase):
         assert latest.readlink() == Path("previous")
         assert not list(config.model_run_dir.glob(".*.tmp"))
         assert all(path.read_bytes() == b"existing artifact" for path in paths)
+
+    def test_exports_ignore_noise_outside_the_17_by_17_window(self) -> None:
+        exported = torch.export.load(self.config.pt2_path).module()
+        onnx_model = ReferenceEvaluator(str(self.config.onnx_path))
+        rng = torch.Generator().manual_seed(53)
+        noise = torch.randn(2, 1, 48, 53, generator=rng)
+        changed = torch.randn(2, 1, 48, 53, generator=rng)
+        changed[0, 0, 7:24, 9:26] = noise[0, 0, 7:24, 9:26]
+        with torch.inference_mode():
+            torch.testing.assert_close(exported(noise)[0, 0, 7, 9], exported(changed)[0, 0, 7, 9], rtol=0, atol=0)
+        baseline = onnx_model.run(None, {"noise": noise.numpy()})[0]
+        perturbed = onnx_model.run(None, {"noise": changed.numpy()})[0]
+        assert baseline[0, 0, 7, 9] == perturbed[0, 0, 7, 9]
 
     def test_probe_checks_artifacts_without_publishing_latest(self) -> None:
         for empty_artifact in (False, True):

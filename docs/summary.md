@@ -100,8 +100,9 @@ Training is organized as explicit stage pipelines.
 
 Independent elevation-conditioned patch generators for z0-z20. Flat normal noise
 and a target mean feed an MLP, a dense spatial reshape, and two valid convolutions.
-The generator enforces the target mean in universal normalized elevation units
-and returns both elevation-space patches and canonical asinh inputs during
+The generator enforces the target mean before a global responsive elevation clip
+(-6,146.4 to 5,075.4 meters); clipping can shift the final mean. It returns both
+bounded elevation-space patches and canonical asinh inputs during
 training, plus the removed mean for a drift penalty. A conditional critic,
 sorted hyperplane-score distribution loss, and divisor-scaled drift loss
 train against approximately elevation-balanced real patches. z11-z20 use scaled
@@ -119,10 +120,17 @@ This is the coarse generator required before training the upscaler chain.
 
 - `config.py` defines `Z0GeneratorConfig`.
 - `models.py` defines:
-  - `Z0Generator`: a convolutional valid-convolution field generator.
-  - `Z0Discriminator`: an MLP discriminator with a score head for `3x3`, `2x2`, or `1x1` patches.
-- `train.py` builds the generator and a `3x3` discriminator on CUDA, loading only real `z0` patches.
-- `stages.py` implements GAN training and TensorBoard logging. The generator combines the real `z0` 3x3 adversarial loss with elevation distribution loss. The critic combines adversarial loss with an output-mean penalty.
+  - `Z0Generator`: context convolutions with channels 32/64/128 and k3 dilations
+    1/3/2, concatenated with center-cropped noise before a 64/16/4/1 finalization
+    network. It retains an exact 17x17 receptive field and 16-pixel shrink.
+  - `PatchCritic` (shared): an elevation-conditioned, spectrally normalized convolutional critic for `3x3` crops.
+- `train.py` builds the field generator and shared critic on CUDA. Reference patches come from a frozen trained z0 patch generator, conditioned on means sampled directly from the analysis PDF; no ETOPO shards are loaded.
+- Z0 trains for at least 20,000 steps, up to a 100,000-step cap. Adjacent
+  10,000-step loss windows continue training if critic total loss rises, generator
+  adversarial loss falls, or elevation loss falls by at least 1% relative to the
+  preceding window (configurable). Completed steps and early-stop
+  status are saved in `training_state.json` with the model artifacts.
+- `stages.py` implements GAN training and TensorBoard logging. The field generator uses a global responsive elevation clip and combines Wasserstein adversarial, calibrated hyperplane-distribution, and pixel-elevation distribution losses. The critic uses Wasserstein loss with per-column score centering and score L1 regularization. See the [z0 README](../src/terrain_higan/projects/z0_generator/README.md) for prerequisites and options.
 - TensorBoard logs score histograms under `scores/critic_real` and `scores/critic_fake`, with separate `_mean` scalar tags. Elevation histograms use `elevations/real` and `elevations/generated`; total-loss histograms over each logging interval use `loss/generator_histogram` and `loss/critic_histogram`, distinct from scalar loss tags. Images use the upscaler names `images/output_maps`, `images/generated_patches`, and `images/real_patches`.
 - Runs are written directly under `runs` in timestamped directories like:
 
@@ -149,6 +157,11 @@ containing parent cell plus four neighbors per axis (9×9), including all four
 packed noise channels in that window. The output remains
 `(2H - 16) × (2W - 16)`, preserving tiled inference. Checkpoint loading supports
 the current layer spec; use Git history for earlier topologies.
+
+Model builders default to LeakyReLU; upscaler generators use it in training and
+eager inference as well. ReLU remains in losses for positive bound violations.
+Changing hidden activations changes predictions from older eager checkpoints;
+existing PT2/ONNX artifacts retain their captured activations until re-exported.
 
 `ZnUpscalerCritic` applies spectral normalization to its feature convolutions,
 including the convolution inside its context-aware first layer. Its final 1×1

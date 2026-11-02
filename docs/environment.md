@@ -66,6 +66,7 @@ it in source syncs. Restart Python processes after editing settings.
 ```sh
 python -m terrain_higan.etopo.process_etopo --workers 2 --prefetch-factor 2
 python -m terrain_higan.etopo.analyze_patches --device cpu --batch-size 256
+python -m terrain_higan.projects.patch_generator_etopo.train --z-level 0 --device cuda:0
 python -m terrain_higan.projects.z0_generator.train --device cuda:0
 python -m terrain_higan.projects.zn_map_upscaler.train --z-level 1 --device cuda:0
 ```
@@ -82,8 +83,14 @@ Dataset maintenance scripts accept `--base-dir` and share the same dataset root.
 
 The training shard reader requires exactly one DataLoader worker and uses CUDA
 prefetching.
-Z0 exposes `--generated-size` to control generated-field/batch memory and
-`--num-steps`. Upscaler training exposes `--input-maps-per-batch`, `--patches-per-batch`,
+Z0 requires a trained z0 patch generator and the analysis-exported mean PDF and
+hyperplanes. It generates reference patches from PDF-sampled means without shard
+loading. See the [z0 training README](../src/terrain_higan/projects/z0_generator/README.md)
+for source-artifact overrides. Z0 exposes `--generated-size`,
+`--generated-images-per-batch`, and `--patches-per-batch` to control field memory
+and crop density, plus `--num-steps`. Defaults use four fields with 256 crops
+each and 1,024 reference patches; each population must have at least 1,024 patches.
+Upscaler training exposes `--input-maps-per-batch`, `--patches-per-batch`,
 `--input-map-loading-workers`, `--input-map-generation-batch-size`, `--num-steps`,
 and profiling options. Map batch counts must satisfy config
 divisibility constraints. `--input-maps-per-batch` controls both predecessor-map

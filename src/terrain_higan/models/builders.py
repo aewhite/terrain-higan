@@ -15,7 +15,7 @@ def _new_activation(activation: ActivationFactory) -> nn.Module:
 
 def deep_linear(
     feature_sizes: Sequence[int],
-    activation: ActivationFactory = nn.ReLU,
+    activation: ActivationFactory = nn.LeakyReLU,
     bias: bool = True,
 ) -> nn.Sequential:
     if len(feature_sizes) < 2:
@@ -62,7 +62,7 @@ def parse_conv2d_layer_spec(layer_spec: str) -> tuple[int, int, int, int]:
 def deep_conv2d(
     input_channels: int,
     layer_specs: str,
-    activation: ActivationFactory = nn.ReLU,
+    activation: ActivationFactory = nn.LeakyReLU,
     *,
     spectral_norm: bool = False,
     **conv2d_kwargs: object,

@@ -11,6 +11,7 @@ ElevationValues = np.ndarray | torch.Tensor | float
 # Measured from 64,000 randomly selected z10 10x10 patches, one random pixel per patch.
 ELEVATION_MEAN_M = -2342.974207789
 ELEVATION_STD_M = 2439.687062251
+GENERATOR_OUTPUT_RANGE_M = (-6146.4, 5075.4)
 
 SYNTHETIC_SOURCE_Z_LEVEL = 10
 # Each scale is relative to z10, not the previous synthetic level.
@@ -38,6 +39,11 @@ def denormalize_elevation(values: ElevationValues) -> ElevationValues:
     """Convert universal normalized elevation values back to raw meters."""
     mean_m, std_m = _parameters()
     return values * std_m + mean_m
+
+
+def generator_output_clip_range() -> tuple[float, float]:
+    lower, upper = GENERATOR_OUTPUT_RANGE_M
+    return float(normalize_elevation(lower)), float(normalize_elevation(upper))
 
 
 def _parameters() -> tuple[float, float]:

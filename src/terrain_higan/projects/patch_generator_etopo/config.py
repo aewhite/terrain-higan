@@ -11,6 +11,7 @@ from pathlib import Path
 
 from terrain_higan.etopo.dataloader import DEFAULT_ETOPO_BASE_DIR
 from terrain_higan.models import parse_conv2d_layer_spec
+from terrain_higan.models.patch_critic import CRITIC_LAYER_SPECS_BY_PATCH_SIZE
 from terrain_higan.models.zn_training_constants import PATCH_SIZES
 from terrain_higan.paths import DEFAULT_DATA_DIR, DEFAULT_MODELS_DIR, DEFAULT_RUNS_DIR
 
@@ -23,13 +24,7 @@ ENCODER_LAYER_SPECS_BY_PATCH_SIZE = {
     10: "c128/k3 c64/k3/s2 c32/k3 c32/k3",
 }
 DEFAULT_GENERATOR_LAYER_SPECS = "c64/k3 c16/k3 c4/k1 c1/k1"
-CRITIC_LAYER_SPECS_BY_PATCH_SIZE = {
-    3: "c128/k3 c64/k1 c16/k1 c4/k1 c1/k1",
-    4: "c128/k3 c64/k2 c16/k1 c4/k1 c1/k1",
-    6: "c128/k3 c64/k2/s2 c16/k2 c4/k1 c1/k1",
-    8: "c128/k3 c64/k2/s2 c16/k3 c4/k1 c1/k1",
-    10: "c128/k3 c64/k2/s2 c16/k3 c4/k2 c1/k1",
-}
+
 
 
 def validate_generator_layout(patch_size: int, encoder_specs: str, generator_specs: str) -> int:

@@ -9,7 +9,7 @@ def test_models_clip_noise_inputs_to_the_supported_range() -> None:
     z0_noise = torch.full((1, 1, 17, 17), 6.0)
     expected_z0_noise = z0_noise.clamp(-5.0, 5.0)
 
-    z0_model = Z0Generator(output_clip_range=(-1.0, 1.0))
+    z0_model = Z0Generator()
     assert torch.equal(z0_model(z0_noise), z0_model(expected_z0_noise))
 
     inference_z0_model = InferenceZ0Generator()

@@ -40,7 +40,7 @@ class ZnUpscalerModel(nn.Module):
         if len(layer_channels) != 4:
             raise ValueError("layer_channels must contain four entries")
         self._network = nn.Sequential(
-            deep_conv2d(_INPUT_CHANNELS, UPSCALER_LAYER_SPECS.format(*layer_channels)),
+            deep_conv2d(_INPUT_CHANNELS, UPSCALER_LAYER_SPECS.format(*layer_channels), activation=nn.LeakyReLU),
             nn.Conv2d(layer_channels[-1], _RESIDUAL_CHANNELS, kernel_size=1),
         )
         stats = UPSCALE_STATS[z_level]

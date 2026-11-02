@@ -49,7 +49,12 @@ initialization; the encoder starts receiving gradients once generator modulation
 weights learn to use it.
 
 Inverse sinh outputs are centered in elevation space before adding the requested
-mean. Target elevations and elevation outputs use universal normalized units,
+mean. The final elevation patch is then responsively clipped to the same global
+-6,146.4 to 5,075.4 meter limits used by z0, across all zoom levels. This final
+clip takes priority over exact mean preservation: clipping pixels can shift the
+returned patch mean, and requested means outside the limits cannot be attained.
+Gradients that move saturated pixels back inside the range still pass.
+Target elevations and elevation outputs use universal normalized units,
 not meters. Noise remains unit Gaussian.
 
 Training uses conditional Wasserstein objectives:
@@ -57,8 +62,8 @@ Training uses conditional Wasserstein objectives:
 `generator_adversarial = -mean(fake_scores)`, plus MSE between independently sorted
 real/generated probe-score columns, and a drift loss on the per-patch mean removed
 after inverse sinh: `mean((drift / patch_deviation_divisor)**2)`. Its configurable
-weight defaults to 1.0. Mean correction still guarantees the requested patch
-mean while this loss penalizes the offset it would otherwise hide.
+weight defaults to 1.0. Mean correction enforces the requested patch mean before
+the final global clip, while this loss penalizes the offset it would otherwise hide.
 Probe calibration is fixed; real minibatch
 scores are not required to have mean zero or std one after elevation reweighting.
 
@@ -189,13 +194,17 @@ with torch.inference_mode():
 and the differentiable mean removed before adding the target. Drift has shape
 `[B,1,1,1]` and uses universal normalized elevation units. The inverse-sinh mean
 correction changes the normalized representation, so asinh is recomputed from
-the final patch to keep the critic and probe inputs consistent.
+the final globally clipped patch to keep the critic and probe inputs consistent.
 
 PT2 and ONNX take `noise: [B, 1, H+4, W+4]` and `target_elevation: [B, 1]` and return
 `elevation_normalized: [B, 1, H, W]`. Spatial sizes and latent width are fixed per
 model; a thin export wrapper keeps these inference files patch-only. Use
 `torch.inference_mode()` with loaded PT2 modules; do not call `.eval()`
 on them.
+
+Existing checkpoints loaded through the Python model now apply the global clip.
+Existing PT2/ONNX files keep their captured behavior; regenerate those exports
+to include the new limits. New JSON metadata records both meter and normalized limits.
 
 Spatial-noise checkpoints and JSON metadata use format version 2. Older dense
 generator checkpoints are incompatible; train a new generator for this architecture.

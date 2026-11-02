@@ -10,7 +10,7 @@ import pytest
 import torch
 
 from terrain_higan.etopo.analyze_patches import evaluate_patch_hyperplanes, fit_patch_hyperplanes
-from terrain_higan.etopo.normalization import SYNTHETIC_STD_SCALES, scale_patch_deviations
+from terrain_higan.etopo.normalization import SYNTHETIC_STD_SCALES, scale_patch_deviations, generator_output_clip_range
 from terrain_higan.models.zn_training_constants import PATCH_SIZES
 from terrain_higan.projects.patch_generator_etopo.config import PatchGeneratorConfig
 from terrain_higan.projects.patch_generator_etopo.export import load_patch_generator, save_generator_checkpoint
@@ -27,7 +27,7 @@ def test_generator_shapes_mean_and_canonical_normalization(z_level):
     feature_shapes = []
     handle = generator.encoder.register_forward_hook(lambda module, args, output: feature_shapes.append(output.shape))
     noise = torch.randn(3, *generator.noise_shape, requires_grad=True)
-    targets = torch.tensor([[-2.], [0.], [2.]], requires_grad=True)
+    targets = torch.tensor([[-0.5], [0.], [0.5]], requires_grad=True)
     patch, normalized, drift = generator(noise, targets)
     handle.remove()
     assert feature_shapes == [(3, generator.context_channels, 1, 1)]
@@ -204,3 +204,42 @@ def test_drift_loss_penalizes_the_offset_hidden_by_mean_correction():
     # Opposite patch offsets must not cancel in the loss.
     opposite = torch.tensor([-2., 2.]).reshape(2, 1, 1, 1)
     torch.testing.assert_close(patch_drift_loss(opposite, torch.tensor(2.)), torch.tensor(1.))
+
+
+def test_global_clip_follows_mean_correction_and_normalization_uses_clipped_patch():
+    class FixedPrediction(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            values = torch.tensor([-5., -1., 0., -1., 0., 1., 0., 1., 5.]).reshape(1, 1, 3, 3)
+            self.prediction = torch.nn.Parameter(values)
+
+        def forward(self, features):
+            return self.prediction.expand(features.shape[0], -1, -1, -1)
+
+    model = PatchGenerator(patch_size=3, patch_deviation_divisor=0.1)
+    model.convolutions = FixedPrediction()
+    target = torch.zeros(1, 1)
+    patch, normalized, drift = model(torch.zeros(1, *model.noise_shape), target)
+    lower, upper = generator_output_clip_range()
+    assert patch.min() == lower and patch.max() == upper
+    assert not torch.allclose(patch.mean((2, 3)), target)
+    torch.testing.assert_close(normalized, torch.asinh(
+        (patch - patch.mean((2, 3), keepdim=True)) / model.patch_deviation_divisor,
+    ))
+    assert drift.requires_grad
+
+
+@pytest.mark.parametrize("direction, expected_gradient", [(1., [-9., 9.]), (-1., [0., 0.])])
+def test_global_clip_keeps_recovery_gradients_for_out_of_range_targets(direction, expected_gradient):
+    model = PatchGenerator(patch_size=3, patch_deviation_divisor=0.1)
+    with torch.no_grad():
+        model.convolutions[-1].weight.zero_()
+        model.convolutions[-1].bias.zero_()
+    lower, upper = generator_output_clip_range()
+    targets = torch.tensor([[lower - 1.], [upper + 1.]], requires_grad=True)
+    patch, normalized, _ = model(torch.zeros(2, *model.noise_shape), targets)
+    torch.testing.assert_close(patch[0], torch.full((1, 3, 3), lower))
+    torch.testing.assert_close(patch[1], torch.full((1, 3, 3), upper))
+    torch.testing.assert_close(normalized, torch.zeros_like(normalized), atol=2e-6, rtol=0)
+    (direction * (patch[1].sum() - patch[0].sum())).backward()
+    torch.testing.assert_close(targets.grad.flatten(), torch.tensor(expected_gradient))

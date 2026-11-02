@@ -6,26 +6,32 @@ import torch
 import torch.nn.functional as F
 from torch.utils.tensorboard import SummaryWriter
 
-from terrain_higan.projects.z0_generator.config import default_generator_output_clip_range
+from terrain_higan.etopo.sampling import PatchMeanSampler
+from terrain_higan.training.patch_hyperplanes import PatchHyperplanes, sorted_hyperplane_loss
+from terrain_higan.training.patch_losses import critic_loss_components
+from terrain_higan.training.loss_trend import LossTrendStage
 from terrain_higan.training import TrainingContext
 from terrain_higan.visualization.grids import make_logging_image_grid
 
 
 @dataclass
 class Z0GeneratorStepData:
-    """Normalized terrain tensors; real_patches becomes the shifted training batch."""
+    """Reference patches are frozen patch-generator outputs in elevation units."""
 
     real_patches: torch.Tensor | None = None
     generated_norm_field: torch.Tensor | None = None
     generated_norm_patches: torch.Tensor | None = None
-    real_patch_shifts: torch.Tensor | None = None
     real_scores: torch.Tensor | None = None
     fake_scores: torch.Tensor | None = None
+    real_probe_scores: torch.Tensor | None = None
+    generated_probe_scores: torch.Tensor | None = None
     generator_adversarial_loss: torch.Tensor | None = None
     generator_elevation_loss: torch.Tensor | None = None
+    generator_hyperplane_loss: torch.Tensor | None = None
     generator_loss: torch.Tensor | None = None
     discriminator_adversarial_loss: torch.Tensor | None = None
     discriminator_output_mean_loss: torch.Tensor | None = None
+    discriminator_l1_loss: torch.Tensor | None = None
     discriminator_loss: torch.Tensor | None = None
 
 
@@ -34,126 +40,130 @@ def _extract_patches(field: torch.Tensor, patch_size: int, stride: int = 1) -> t
     return unfolded.transpose(1, 2).reshape(-1, 1, patch_size, patch_size)
 
 
-class GANTrainStage:
-    def __init__(
-            self,
-            *,
-            generator: torch.nn.Module,
-            discriminator: torch.nn.Module,
-            generator_optimizer: torch.optim.Optimizer,
-            discriminator_optimizer: torch.optim.Optimizer,
-            noise_size: int,
-            patch_size: int,
-            generator_adversarial_loss_weight: float,
-            generator_elevation_loss_weight: float,
-            real_patch_shift_stddev: float,
-            critic_output_mean_loss_weight: float,
-            device: torch.device,
-    ) -> None:
-        self._generator = generator
-        self._discriminator = discriminator
-        self._generator_optimizer = generator_optimizer
-        self._discriminator_optimizer = discriminator_optimizer
-        self._generator_parameters = tuple(generator.parameters())
-        self._discriminator_parameters = tuple(discriminator.parameters())
-        self._noise_size = noise_size
-        self._patch_size = patch_size
-        self._generator_adversarial_loss_weight = generator_adversarial_loss_weight
-        self._generator_elevation_loss_weight = generator_elevation_loss_weight
-        self._real_patch_shift_stddev = real_patch_shift_stddev
-        self._critic_output_mean_loss_weight = critic_output_mean_loss_weight
-        self._device = device
-        self._output_min, self._output_max = default_generator_output_clip_range()
+class GenerateReferencePatchesStage:
+    def __init__(self, generator: torch.nn.Module, sampler: PatchMeanSampler, count: int) -> None:
+        self.generator = generator.eval().requires_grad_(False)
+        self.sampler, self.count = sampler, count
 
     def run(self, context: TrainingContext[Z0GeneratorStepData]) -> None:
-        step_data = context.step_data
-        real_patches = step_data.real_patches
-        if real_patches is None:
-            raise ValueError("GANTrainStage requires real_patches from PatchLoaderStage")
+        # Ordinary detached tensors can be saved by critic autograd, unlike inference tensors.
+        with torch.no_grad():
+            means = self.sampler.sample(self.count)
+            noise = torch.randn(self.count, *self.generator.noise_shape, device=means.device)
+            patches, _, _ = self.generator(noise, means)
+        context.step_data.real_patches = patches
 
-        real_patches, real_patch_shifts = self._shift_real_patches(real_patches)
-        random_noise = torch.randn(1, 1, self._noise_size, self._noise_size, device=self._device)
-        generated_norm_field = self._generator(random_noise)
-        generated_norm_patches = _extract_patches(generated_norm_field, self._patch_size)
-        generated_norm_patches = self._sample_patches(
-            generated_norm_patches,
-            real_patches.shape[0],
-        )
 
-        joint_patches = torch.cat((real_patches, generated_norm_patches), dim=0)
-        joint_scores = self._discriminator(joint_patches)
-        real_scores, fake_scores = torch.split(
-            joint_scores,
-            (real_patches.shape[0], generated_norm_patches.shape[0]),
-        )
+class Z0GeneratorLossTrendStage(LossTrendStage):
+    """Continue while critic, generator adversarial, or elevation loss improves."""
 
-        generator_adversarial_loss = F.elu(-fake_scores).mean()
-        generator_elevation_loss = self._compute_elevation_loss(
-            generated_norm_field,
-            real_patches,
-        )
-        discriminator_adversarial_loss = F.elu(fake_scores).mean() + F.elu(-real_scores).mean()
-
-        discriminator_output_mean_loss = joint_scores.mean().square()
-        generator_loss = (
-                self._generator_adversarial_loss_weight * generator_adversarial_loss
-                + self._generator_elevation_loss_weight * generator_elevation_loss
-        )
-        discriminator_loss = (
-                discriminator_adversarial_loss
-                + self._critic_output_mean_loss_weight * discriminator_output_mean_loss
+    def __init__(
+        self, lookback_steps: int = 10_000, *, minimum_steps: int = 20_000,
+        elevation_min_improvement_percent: float = 1.0,
+    ) -> None:
+        if not 0 <= elevation_min_improvement_percent <= 100:
+            raise ValueError("elevation_min_improvement_percent must be in [0, 100]")
+        self._elevation_min_improvement_fraction = elevation_min_improvement_percent / 100
+        super().__init__(
+            lookback_steps, minimum_steps=minimum_steps, maximize=("discriminator_loss",),
+            minimize=("generator_adversarial_loss", "generator_elevation_loss"),
         )
 
-        # Compute both gradients from the same forward pass before updating either model.
-        generator_grads = torch.autograd.grad(
-            generator_loss,
-            self._generator_parameters,
-            retain_graph=True,
-        )
-        discriminator_grads = torch.autograd.grad(
-            discriminator_loss,
-            self._discriminator_parameters,
-        )
+    def _is_improving(self, name: str, direction: int, current: float, previous: float) -> bool:
+        if name == "generator_elevation_loss":
+            return current < previous and current <= previous * (1 - self._elevation_min_improvement_fraction)
+        return super()._is_improving(name, direction, current, previous)
 
-        self._assign_grads(self._generator_parameters, generator_grads)
-        self._assign_grads(self._discriminator_parameters, discriminator_grads)
-        self._generator_optimizer.step()
-        self._generator_optimizer.zero_grad(set_to_none=True)
+
+class GANTrainStage:
+    def __init__(
+        self, *, generator: torch.nn.Module, discriminator: torch.nn.Module,
+        generator_optimizer: torch.optim.Optimizer, discriminator_optimizer: torch.optim.Optimizer,
+        probes: PatchHyperplanes, noise_size: int, patch_size: int,
+        generator_adversarial_loss_weight: float, generator_elevation_loss_weight: float,
+        generator_hyperplane_loss_weight: float = 1.0, critic_center_loss_weight: float = 0.001,
+        critic_l1_loss_weight: float = 1e-5, generated_images_per_batch: int = 1, device: torch.device,
+    ) -> None:
+        self._generator, self._discriminator = generator, discriminator
+        self._generator_optimizer, self._discriminator_optimizer = generator_optimizer, discriminator_optimizer
+        self._probes = probes
+        self._noise_size, self._patch_size = noise_size, patch_size
+        self._generated_images_per_batch = generated_images_per_batch
+        self._generator_adversarial_loss_weight = generator_adversarial_loss_weight
+        self._generator_elevation_loss_weight = generator_elevation_loss_weight
+        self._generator_hyperplane_loss_weight = generator_hyperplane_loss_weight
+        self._critic_center_loss_weight, self._critic_l1_loss_weight = critic_center_loss_weight, critic_l1_loss_weight
+        self._device = device
+
+    def run(self, context: TrainingContext[Z0GeneratorStepData]) -> None:
+        data = context.step_data
+        real = data.real_patches
+        if real is None:
+            raise ValueError("GANTrainStage requires reference patches from GenerateReferencePatchesStage")
+        field = self._generator(torch.randn(
+            self._generated_images_per_batch, 1, self._noise_size, self._noise_size, device=self._device,
+        ))
+        patches = self._sample_field_patches(field, self._patch_size, real.shape[0])
+        normalized = self._probes.normalize(patches)
+        real_normalized = self._probes.normalize(real)
+        # Mean is intentionally a critic feature and retains generator gradients.
+        real_means, fake_means = real.mean((2, 3)), patches.mean((2, 3))
+        self._discriminator_optimizer.zero_grad(set_to_none=True)
+        real_scores, fake_scores = self._discriminator(
+            torch.cat((real_normalized, normalized.detach())),
+            torch.cat((real_means, fake_means.detach())),
+        ).chunk(2)
+        adversarial, center, l1 = critic_loss_components(real_scores, fake_scores)
+        critic_loss = adversarial + self._critic_center_loss_weight * center + self._critic_l1_loss_weight * l1
+        critic_loss.backward()
         self._discriminator_optimizer.step()
         self._discriminator_optimizer.zero_grad(set_to_none=True)
 
-        # Publish detached diagnostics from the pre-update forward pass.
-        step_data.real_patches = real_patches.detach()
-        step_data.generated_norm_field = generated_norm_field.detach()
-        step_data.generated_norm_patches = generated_norm_patches.detach()
-        step_data.real_patch_shifts = real_patch_shifts.detach()
-        step_data.real_scores = real_scores.detach()
-        step_data.fake_scores = fake_scores.detach()
-        step_data.generator_adversarial_loss = generator_adversarial_loss.detach()
-        step_data.generator_elevation_loss = generator_elevation_loss.detach()
-        step_data.generator_loss = generator_loss.detach()
-        step_data.discriminator_adversarial_loss = discriminator_adversarial_loss.detach()
-        step_data.discriminator_output_mean_loss = discriminator_output_mean_loss.detach()
-        step_data.discriminator_loss = discriminator_loss.detach()
-
-    def _shift_real_patches(self, patches: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        if self._real_patch_shift_stddev <= 0.0:
-            shifts = torch.zeros(patches.shape[0], 1, 1, 1, device=patches.device, dtype=patches.dtype)
-            return patches, shifts
-
-        patch_mins = patches.amin(dim=(1, 2, 3), keepdim=True)
-        patch_maxes = patches.amax(dim=(1, 2, 3), keepdim=True)
-        min_shifts = self._output_min - patch_mins
-        max_shifts = self._output_max - patch_maxes
-        shifts = torch.randn_like(min_shifts) * self._real_patch_shift_stddev
-        shifts = torch.clamp(shifts, min=min_shifts, max=max_shifts)
-        return patches + shifts, shifts
+        critic_training = self._discriminator.training
+        self._discriminator.requires_grad_(False).eval()
+        try:
+            self._generator_optimizer.zero_grad(set_to_none=True)
+            generator_adversarial = -self._discriminator(normalized, fake_means).mean()
+            generated_probes = self._probes(normalized)
+            real_probes = self._probes(real_normalized).detach()
+            hyperplane = sorted_hyperplane_loss(generated_probes, real_probes)
+            elevation = self._compute_elevation_loss(field, real)
+            generator_loss = (
+                self._generator_adversarial_loss_weight * generator_adversarial
+                + self._generator_hyperplane_loss_weight * hyperplane
+                + self._generator_elevation_loss_weight * elevation
+            )
+            generator_loss.backward()
+            self._generator_optimizer.step()
+        finally:
+            self._discriminator.requires_grad_(True).train(critic_training)
+        for name, value in (
+            ("real_patches", real), ("generated_norm_field", field), ("generated_norm_patches", patches),
+            ("real_scores", real_scores), ("fake_scores", fake_scores),
+            ("real_probe_scores", real_probes), ("generated_probe_scores", generated_probes),
+            ("generator_adversarial_loss", generator_adversarial), ("generator_elevation_loss", elevation),
+            ("generator_hyperplane_loss", hyperplane), ("generator_loss", generator_loss),
+            ("discriminator_adversarial_loss", adversarial), ("discriminator_output_mean_loss", center),
+            ("discriminator_l1_loss", l1), ("discriminator_loss", critic_loss),
+        ):
+            setattr(data, name, value.detach())
 
     @staticmethod
     def _sample_patches(patches: torch.Tensor, sample_size: int) -> torch.Tensor:
         if patches.shape[0] < sample_size:
             raise ValueError(f"Need at least {sample_size} patches, got {patches.shape[0]}")
         return GANTrainStage._sample_values(patches, sample_size)
+
+    @staticmethod
+    def _sample_field_patches(field: torch.Tensor, patch_size: int, sample_size: int) -> torch.Tensor:
+        """Draw equally from independent fields without overlapping output crops."""
+        if sample_size % field.shape[0]:
+            raise ValueError("Patch count must be divisible by the number of generated fields")
+        candidates = _extract_patches(field, patch_size, stride=patch_size).reshape(
+            field.shape[0], -1, 1, patch_size, patch_size,
+        )
+        per_field = sample_size // field.shape[0]
+        return torch.cat([GANTrainStage._sample_patches(patches, per_field) for patches in candidates])
 
     @staticmethod
     def _compute_elevation_loss(
@@ -178,14 +188,6 @@ class GANTrainStage:
         indices = torch.randperm(values.shape[0], device=values.device)[:sample_size]
         return values[indices]
 
-    @staticmethod
-    def _assign_grads(
-            parameters: tuple[torch.nn.Parameter, ...],
-            grads: tuple[torch.Tensor, ...],
-    ) -> None:
-        for parameter, grad in zip(parameters, grads):
-            parameter.grad = grad
-
 
 class TensorBoardLogStage:
     def __init__(
@@ -202,6 +204,8 @@ class TensorBoardLogStage:
         self._image_every_steps = image_every_steps
         self._generator_losses: list[torch.Tensor] = []
         self._critic_losses: list[torch.Tensor] = []
+        # Preview selection must not consume the training RNG stream.
+        self._preview_rng = torch.Generator(device="cpu").manual_seed(0)
 
     def run(self, context: TrainingContext[Z0GeneratorStepData]) -> None:
         step_number = context.step_number
@@ -227,9 +231,11 @@ class TensorBoardLogStage:
                 ("loss/generator", step_data.generator_loss),
                 ("loss/generator_adversarial", step_data.generator_adversarial_loss),
                 ("loss/generator_elevation", step_data.generator_elevation_loss),
+                ("loss/generator_hyperplane", step_data.generator_hyperplane_loss),
+                ("loss/critic_l1", step_data.discriminator_l1_loss),
                 ("loss/critic", step_data.discriminator_loss),
-                ("loss/critic_adversarial", step_data.discriminator_adversarial_loss),
-                ("loss/critic_output_mean", step_data.discriminator_output_mean_loss),
+                ("loss/critic_wasserstein", step_data.discriminator_adversarial_loss),
+                ("loss/critic_center", step_data.discriminator_output_mean_loss),
         ):
             if loss is not None:
                 self._writer.add_scalar(tag, loss.item(), step_number)
@@ -244,12 +250,19 @@ class TensorBoardLogStage:
 
         for tag, values in (
                 ("elevations/real", step_data.real_patches),
-                ("elevations/generated", step_data.generated_norm_field),
+                ("elevations/generated", step_data.generated_norm_patches),
                 ("scores/critic_real", step_data.real_scores),
                 ("scores/critic_fake", step_data.fake_scores),
         ):
             if values is not None:
                 self._writer.add_histogram(tag, values, step_number)
+        for population, scores in (
+                ("real", step_data.real_probe_scores),
+                ("generated", step_data.generated_probe_scores),
+        ):
+            if scores is not None:
+                for index in range(scores.shape[1]):
+                    self._writer.add_histogram(f"probes/{index}/{population}", scores[:, index], step_number)
         if self._generator_losses:
             self._writer.add_histogram("loss/generator_histogram", torch.stack(self._generator_losses), step_number)
             self._generator_losses.clear()
@@ -275,6 +288,9 @@ class TensorBoardLogStage:
                 ("images/output_maps", step_data.generated_norm_field, 1, 4),
         ):
             if images is not None:
+                if tag != "images/output_maps":
+                    indices = torch.randperm(images.shape[0], generator=self._preview_rng)[:max_images]
+                    images = images[indices.to(images.device)]
                 self._writer.add_image(
                     tag,
                     make_logging_image_grid(

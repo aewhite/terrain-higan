@@ -15,6 +15,9 @@ from terrain_higan.projects.z0_generator.config import (
     GENERATOR_ONNX_FILENAME,
     GENERATOR_PT2_FILENAME,
     GENERATOR_SHRINK,
+    CONTEXT_LAYER_SPECS,
+    CONTEXT_SHRINK,
+    FINALIZATION_LAYER_SPECS,
     GENERATOR_STATE_DICT_FILENAME,
     Z0GeneratorConfig,
 )
@@ -124,8 +127,16 @@ def _write_metadata(
         for opset in onnx_program.model_proto.opset_import
     }
     metadata = {
-        "format_version": 2,
+        "format_version": 3,
         "model_type": "z0_generator",
+        "architecture": {
+            "type": "context_finalization_v1",
+            "context_layer_specs": CONTEXT_LAYER_SPECS,
+            "finalization_layer_specs": FINALIZATION_LAYER_SPECS,
+            "context_crop_per_edge": CONTEXT_SHRINK // 2,
+            "receptive_field": 17,
+            "hidden_activation": "leaky_relu",
+        },
         "artifacts": {
             "state_dict": GENERATOR_STATE_DICT_FILENAME,
             "pt2": GENERATOR_PT2_FILENAME,
@@ -148,6 +159,11 @@ def _write_metadata(
         "elevation_normalization": {
             "mean_m": ELEVATION_MEAN_M,
             "std_m": ELEVATION_STD_M,
+        },
+        "reference_source": {
+            "patch_generator": str(config.patch_generator_path),
+            "patch_mean_pdf": str(config.patch_mean_pdf_path),
+            "hyperplanes": str(config.hyperplanes_path),
         },
         "generator_shrink": GENERATOR_SHRINK,
         "torch_version": torch.__version__,

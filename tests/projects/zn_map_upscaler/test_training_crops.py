@@ -53,7 +53,7 @@ class ZnUpscalerTrainingCropsTest(unittest.TestCase):
         torch.manual_seed(7)
         z0 = torch.nn.Sequential(
             torch.nn.Conv2d(1, 2, kernel_size=9),
-            torch.nn.ReLU(),
+            torch.nn.LeakyReLU(),
             torch.nn.Conv2d(2, 1, kernel_size=9),
         ).double().eval()
         z0_noise = torch.randn(2, 1, 85, 149, dtype=torch.double)

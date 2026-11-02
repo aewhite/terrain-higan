@@ -2,7 +2,7 @@
 
 The generator encodes spatial noise and coordinates into an elevation-conditioned
 context vector, then conditions local convolutions on that vector and elevation.
-It enforces the requested mean after inverse sinh and
+It enforces the requested mean after inverse sinh, clips global elevations, and
 provides consistent elevation-space and asinh-space patches for training.
 The critic keeps normalized residual patches spatial and conditions its first
 convolution on target elevation. All critic feature weights use spectral
@@ -13,11 +13,12 @@ import math
 
 import torch
 from torch import nn
-from torch.nn.utils.parametrizations import spectral_norm
 
+from terrain_higan.models.patch_critic import PatchCritic
 from terrain_higan.models import deep_conv2d, parse_conv2d_layer_spec
 from terrain_higan.models.context_aware_conv2d import ContextAwareConv2d
 from terrain_higan.models.responsive_clipper import ResponsiveClipper
+from terrain_higan.etopo.normalization import generator_output_clip_range
 from terrain_higan.projects.patch_generator_etopo.config import (
     DEFAULT_GENERATOR_LAYER_SPECS, ENCODER_LAYER_SPECS_BY_PATCH_SIZE, validate_generator_layout,
 )
@@ -70,6 +71,7 @@ class PatchGenerator(nn.Module):
             *deep_conv2d(channels, " ".join(remaining_specs), activation=nn.LeakyReLU)[:-1],
         )
         self.clipper = ResponsiveClipper(-normalized_clip, normalized_clip)
+        self.elevation_clipper = ResponsiveClipper(*generator_output_clip_range())
 
     def forward(
         self, noise: torch.Tensor, target_elevation: torch.Tensor,
@@ -79,6 +81,7 @@ class PatchGenerator(nn.Module):
         Noise is [B, 1, H+4, W+4], targets are [B, 1], patches are [B, 1, H, W],
         and drift is [B, 1, 1, 1] in universal normalized elevation units.
         Drift retains gradients so training can penalize the discarded offset.
+        Global elevation clipping after mean correction can change the final mean.
         """
         inputs = torch.cat((noise, self.coordinates.expand(noise.shape[0], -1, -1, -1)), dim=1)
         encoded = self.encoder(self.encoder_first_layer(inputs, target_elevation)).flatten(start_dim=1)
@@ -89,43 +92,11 @@ class PatchGenerator(nn.Module):
         deviations = torch.sinh(clipped) * self.patch_deviation_divisor
         drift = deviations.mean(dim=(2, 3), keepdim=True)
         deviations = deviations - drift
-        patch = deviations + target_elevation.reshape(-1, 1, 1, 1)
+        patch = self.elevation_clipper(deviations + target_elevation.reshape(-1, 1, 1, 1))
         # Centering after sinh changes the asinh representation: the raw network
         # output no longer describes the corrected patch. Recalculate from the
-        # actual patch so the critic/probes see matching values, including rounding.
+        # actual clipped patch so the critic/probes see matching values.
         normalized = torch.asinh(
             (patch - patch.mean(dim=(2, 3), keepdim=True)) / self.patch_deviation_divisor
         )
         return patch, normalized, drift
-
-
-class PatchCritic(nn.Module):
-    """Score normalized residual patches with elevation-conditioned convolutions."""
-
-    def __init__(self, layer_specs: str) -> None:
-        super().__init__()
-        first_spec, *remaining_specs = layer_specs.split()
-        first_channels, first_kernel, first_stride, first_dilation = parse_conv2d_layer_spec(first_spec)
-        self.first_layer = ContextAwareConv2d(
-            1, first_channels, context_channels=1, kernel_size=first_kernel,
-            stride=first_stride, dilation=first_dilation,
-        )
-        # Keep all score channels from the configured tail. Only remove the
-        # last activation, leaving each critic score unrestricted.
-        self.network = nn.Sequential(
-            nn.LeakyReLU(),
-            *deep_conv2d(first_channels, " ".join(remaining_specs), activation=nn.LeakyReLU)[:-1],
-        )
-        self.first_layer.conv = spectral_norm(self.first_layer.conv)
-        # The shared context layer starts with zero modulation weights. Spectral
-        # normalization is undefined for that zero matrix, so start nonzero here.
-        nn.init.normal_(self.first_layer.linear.weight, std=0.02)
-        self.first_layer.linear = spectral_norm(self.first_layer.linear)
-        for layer in self.network[:-1]:
-            if isinstance(layer, nn.Conv2d):
-                spectral_norm(layer)
-
-    def forward(self, normalized_patches: torch.Tensor, target_elevation: torch.Tensor) -> torch.Tensor:
-        """Return [B, C*H*W] scores, preserving all configured output positions."""
-        features = self.first_layer(normalized_patches, target_elevation)
-        return self.network(features).flatten(start_dim=1)

@@ -1,7 +1,7 @@
 """Check that saved generators preserve the live model and inference contract.
 
 Export-marked tests exercise PT2/ONNX creation, checkpoint reconstruction,
-dynamic batches, and target-mean preservation at representative zoom levels.
+dynamic batches, and global output bounds at representative zoom levels.
 """
 
 import json
@@ -11,6 +11,7 @@ import pytest
 import torch
 
 from terrain_higan.models.zn_training_constants import PATCH_SIZES
+from terrain_higan.etopo.normalization import generator_output_clip_range
 from terrain_higan.projects.patch_generator_etopo.export import export_patch_generator, load_patch_generator
 from terrain_higan.projects.patch_generator_etopo.models import PatchGenerator
 
@@ -45,11 +46,36 @@ def test_both_exports_dynamic_batches_and_live_model_preservation(tmp_path, z_le
             noise, target = torch.randn(count, *model.noise_shape), torch.randn(count, 1)
             expected, _, _ = loaded(noise, target)
             torch.testing.assert_close(exported(noise, target), expected)
-            torch.testing.assert_close(expected.mean((2, 3)), target, atol=1e-6, rtol=1e-5)
+            lower, upper = generator_output_clip_range()
+            assert (expected >= lower).all() and (expected <= upper).all()
     metadata = json.loads(paths["metadata"].read_text())
     assert metadata["z_level"] == z_level
     assert metadata["architecture"]["patch_size"] == PATCH_SIZES[z_level]
     assert metadata["format_version"] == 2
+    assert metadata["output_clip_range_normalized"] == list(generator_output_clip_range())
     assert metadata["inputs"]["noise"] == ["batch", *model.noise_shape]
     assert metadata["coordinates"]["channels"] == ["x", "y"]
     assert not list(tmp_path.glob(".export-*"))
+
+
+def test_exports_clip_out_of_range_target_elevations(tmp_path):
+    from onnx.reference import ReferenceEvaluator
+    model = PatchGenerator(patch_size=3, patch_deviation_divisor=0.1)
+    with torch.no_grad():
+        model.convolutions[-1].weight.zero_()
+        model.convolutions[-1].bias.zero_()
+    paths = export_patch_generator(model, tmp_path, z_level=0)
+    exported = torch.export.load(paths["pt2"]).module()
+    evaluator = ReferenceEvaluator(str(paths["onnx"]))
+    lower, upper = generator_output_clip_range()
+    noise = torch.zeros(2, *model.noise_shape)
+    targets = torch.tensor([[lower - 2.], [upper + 2.]])
+    with torch.inference_mode():
+        expected, _, _ = model(noise, targets)
+        torch.testing.assert_close(exported(noise, targets), expected)
+    actual = torch.from_numpy(evaluator.run(None, {
+        "noise": noise.numpy(), "target_elevation": targets.numpy(),
+    })[0])
+    torch.testing.assert_close(actual, expected)
+    torch.testing.assert_close(actual[0], torch.full((1, 3, 3), lower))
+    torch.testing.assert_close(actual[1], torch.full((1, 3, 3), upper))

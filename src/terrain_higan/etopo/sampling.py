@@ -82,3 +82,29 @@ def select_pdf_weighted_values(
         inverse_pdf_weights = inverse_pdf_weights.clamp_max(inverse_pdf_weight_cap)
         indices = torch.multinomial(inverse_pdf_weights, sample_count, replacement=False)
     return indices
+
+
+class PatchMeanSampler:
+    """Sample continuous elevations from analysis-exported bin-center densities.
+
+    Analysis uses equally spaced bins. Each bin receives its saved density mass,
+    with a uniform draw within the bin rather than quantizing means to its center.
+    """
+
+    def __init__(self, pdf: torch.Tensor) -> None:
+        if pdf.ndim != 2 or pdf.shape[0] != 2 or pdf.shape[1] < 2 or not torch.isfinite(pdf).all():
+            raise ValueError("Invalid patch-mean PDF artifact")
+        grid, density = pdf
+        steps = grid[1:] - grid[:-1]
+        if not (steps > 0).all() or not torch.allclose(steps, steps.mean().expand_as(steps), rtol=1e-3):
+            raise ValueError("Patch-mean PDF needs an increasing uniform grid")
+        if (density < 0).any() or density.sum() <= 0:
+            raise ValueError("Patch-mean PDF needs nonnegative density and positive mass")
+        self.grid = grid
+        self.bin_width = steps.mean()
+        self.probabilities = density / density.sum()
+
+    def sample(self, count: int) -> torch.Tensor:
+        bins = torch.multinomial(self.probabilities, count, replacement=True)
+        offsets = torch.rand(count, device=self.grid.device, dtype=self.grid.dtype) - 0.5
+        return (self.grid[bins] + offsets * self.bin_width).reshape(-1, 1)

@@ -17,16 +17,17 @@ from .units import normalize_elevation
 class Z0Generator(nn.Module):
     def __init__(self) -> None:
         super().__init__()
-        self._network = nn.Sequential(
-            deep_conv2d(1, "128/5 128/5 128/5 64/3 16/3 4/1"),
-            nn.Conv2d(4, 1, kernel_size=1),
-        )
+        self.context_network = deep_conv2d(1, "c32/k3 c64/k3/d3 c128/k3/d2", activation=nn.LeakyReLU)
+        self.finalization_network = deep_conv2d(129, "c64/k3 c16/k3 c4/k1 c1/k1", activation=nn.LeakyReLU)[:-1]
         self._output_min = float(normalize_elevation(Z0_OUTPUT_RANGE_M[0]))
         self._output_max = float(normalize_elevation(Z0_OUTPUT_RANGE_M[1]))
 
     def forward(self, noise: torch.Tensor) -> torch.Tensor:
         noise = torch.clamp(noise, -5.0, 5.0)
-        return torch.clamp(self._network(noise), self._output_min, self._output_max)
+        context = self.context_network(noise)
+        # Match the valid context convolutions: remove six pixels per edge.
+        features = torch.cat((context, noise[..., 6:-6, 6:-6]), dim=1)
+        return torch.clamp(self.finalization_network(features), self._output_min, self._output_max)
 
 
 class Upscaler(nn.Module):
@@ -44,7 +45,7 @@ class Upscaler(nn.Module):
         if len(layer_channels) != 4:
             raise ValueError("layer_channels must contain four entries")
         self._network = nn.Sequential(
-            deep_conv2d(9, UPSCALER_LAYER_SPECS.format(*layer_channels)),
+            deep_conv2d(9, UPSCALER_LAYER_SPECS.format(*layer_channels), activation=nn.LeakyReLU),
             nn.Conv2d(layer_channels[-1], 1, kernel_size=1),
         )
         self._checkpoint_zoom = checkpoint_zoom

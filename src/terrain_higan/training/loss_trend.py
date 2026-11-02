@@ -47,8 +47,10 @@ class LossTrendStage:
         means = tuple((torch.stack(tuple(self._sums.values())) / self._window_steps).tolist())
         if self._previous_means is not None and context.step_number >= self._minimum_steps:
             self._should_continue = any(
-                direction * (current - previous) > 0
-                for direction, current, previous in zip(self._directions, means, self._previous_means)
+                self._is_improving(name, direction, current, previous)
+                for name, direction, current, previous in zip(
+                    self._loss_names, self._directions, means, self._previous_means,
+                )
             )
         self._previous_means = means
         for total in self._sums.values():
@@ -64,3 +66,7 @@ class LossTrendStage:
 
     def should_continue(self, context: TrainingContext) -> bool:
         return self._should_continue
+
+    def _is_improving(self, name: str, direction: int, current: float, previous: float) -> bool:
+        """Projects may require more than a strict change for particular losses."""
+        return direction * (current - previous) > 0

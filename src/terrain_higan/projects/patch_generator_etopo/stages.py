@@ -9,11 +9,12 @@ from dataclasses import dataclass, field
 
 import torch
 
+from terrain_higan.training.patch_losses import critic_center_loss, critic_loss_components
 from terrain_higan.etopo.normalization import ELEVATION_STD_M, SYNTHETIC_STD_SCALES, scale_patch_deviations
 from terrain_higan.etopo.sampling import select_pdf_weighted_patches
 from terrain_higan.projects.patch_generator_etopo.config import PatchGeneratorConfig
 from terrain_higan.projects.patch_generator_etopo.export import save_generator_checkpoint
-from terrain_higan.projects.patch_generator_etopo.hyperplanes import PatchHyperplanes, sorted_hyperplane_loss
+from terrain_higan.training.patch_hyperplanes import PatchHyperplanes, sorted_hyperplane_loss
 from terrain_higan.projects.patch_generator_etopo.models import PatchCritic, PatchGenerator
 from terrain_higan.projects.patch_generator_etopo.visualization import make_mean_delta_image_grid
 from terrain_higan.training.training_loop import TrainingContext
@@ -53,11 +54,6 @@ def real_targets(patches: torch.Tensor, z_level: int) -> torch.Tensor:
 def patch_drift_loss(drift: torch.Tensor, divisor: torch.Tensor) -> torch.Tensor:
     """Penalize each removed mean in zoom-scaled elevation units."""
     return (drift / divisor).square().mean()
-
-
-def critic_center_loss(real_scores: torch.Tensor, fake_scores: torch.Tensor) -> torch.Tensor:
-    """Center each score column across both populations without shrinking their gap."""
-    return torch.cat((real_scores, fake_scores), dim=0).mean(dim=0).square().mean()
 
 
 class SelectPatchesStage:
@@ -111,9 +107,7 @@ class TrainStage:
             torch.cat((real_normalized, normalized.detach())),
             torch.cat((data.target_elevation, data.target_elevation)),
         ).chunk(2)
-        wasserstein_loss = fake_scores.mean() - real_scores.mean()
-        centering_loss = critic_center_loss(real_scores, fake_scores)
-        l1_loss = torch.cat((real_scores, fake_scores), dim=0).abs().mean()
+        wasserstein_loss, centering_loss, l1_loss = critic_loss_components(real_scores, fake_scores)
         critic_loss = (wasserstein_loss + self.critic_center_loss_weight * centering_loss
                        + self.critic_l1_loss_weight * l1_loss)
         critic_loss.backward()

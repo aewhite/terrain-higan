@@ -11,7 +11,9 @@ from tempfile import TemporaryDirectory
 
 import torch
 
-from terrain_higan.etopo.normalization import ELEVATION_MEAN_M, ELEVATION_STD_M
+from terrain_higan.etopo.normalization import (
+    ELEVATION_MEAN_M, ELEVATION_STD_M, GENERATOR_OUTPUT_RANGE_M, generator_output_clip_range,
+)
 from terrain_higan.projects.patch_generator_etopo.models import PatchGenerator
 
 
@@ -40,10 +42,17 @@ def save_generator_checkpoint(generator: PatchGenerator, path: Path, *, z_level:
     temporary.replace(path)
 
 
-def load_patch_generator(path: Path, *, device: torch.device | str = "cpu") -> PatchGenerator:
+def load_patch_generator(
+    path: Path, *, device: torch.device | str = "cpu",
+    expected_z_level: int | None = None,
+) -> PatchGenerator:
     checkpoint = torch.load(path, map_location="cpu", weights_only=True)
     if checkpoint["format_version"] != 2:
         raise ValueError("Expected spatial-noise patch generator checkpoint version 2; older dense generators are incompatible")
+    if expected_z_level is not None and checkpoint["z_level"] != expected_z_level:
+        raise ValueError("Patch generator checkpoint has the wrong zoom level")
+    if (checkpoint["elevation_mean_m"], checkpoint["elevation_std_m"]) != (ELEVATION_MEAN_M, ELEVATION_STD_M):
+        raise ValueError("Patch generator elevation normalization differs from the dataset")
     # Earlier spatial-noise checkpoints called the local generator a decoder.
     architecture = dict(checkpoint["architecture"])
     state_dict = checkpoint["state_dict"]
@@ -112,7 +121,9 @@ def export_patch_generator(generator: PatchGenerator, output_dir: Path, *, z_lev
                     "noise": test_noise.numpy(), "target_elevation": test_target.numpy(),
                 })[0])
                 torch.testing.assert_close(actual, expected, rtol=1e-4, atol=2e-6)
-                torch.testing.assert_close(actual.mean((2, 3)), test_target, rtol=1e-5, atol=2e-6)
+                lower, upper = generator_output_clip_range()
+                if not ((actual >= lower - 2e-6) & (actual <= upper + 2e-6)).all():
+                    raise RuntimeError("Exported patch elevations exceed the global output limits")
         save_generator_checkpoint(model, staging / paths["checkpoint"].name, z_level=z_level)
         metadata = {
             "format_version": 2, "model_type": "patch_generator_etopo", "z_level": z_level,
@@ -124,6 +135,8 @@ def export_patch_generator(generator: PatchGenerator, output_dir: Path, *, z_lev
             "coordinates": {"channels": ["x", "y"], "range": [-2, 2], "endpoints_included": True,
                             "branches": ["encoder", "generator"]},
             "output": {"elevation_normalized": ["batch", 1, model.patch_size, model.patch_size]},
+            "output_clip_range_m": list(GENERATOR_OUTPUT_RANGE_M),
+            "output_clip_range_normalized": list(generator_output_clip_range()),
             "artifacts": {name: path.name for name, path in paths.items()},
         }
         (staging / paths["metadata"].name).write_text(json.dumps(metadata, indent=2) + "\n")

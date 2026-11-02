@@ -12,8 +12,8 @@ from terrain_higan.projects.zn_map_upscaler.models import ZnUpscalerModel
 def test_z0_generator_uses_current_checkpoint_layout() -> None:
     model = Z0Generator()
     assert tuple(model(torch.randn(2, 1, 32, 33)).shape) == (2, 1, 16, 17)
-    assert "_network.0.0.weight" in model.state_dict()
-    assert "_network.1.weight" in model.state_dict()
+    assert "context_network.0.weight" in model.state_dict()
+    assert "finalization_network.6.weight" in model.state_dict()
 
 
 def test_inference_upscaler_returns_elevation_only() -> None:

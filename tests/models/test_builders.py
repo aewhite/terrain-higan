@@ -3,7 +3,33 @@ import unittest
 import torch
 from torch.nn.utils import parametrize
 
-from terrain_higan.models import deep_conv2d, parse_conv2d_layer_spec
+from terrain_higan.models import deep_conv2d, deep_linear, parse_conv2d_layer_spec
+
+
+def test_default_model_builders_preserve_negative_features_and_gradients():
+    for network, shape in ((deep_linear([2, 2, 1]), (1, 2)),
+                           (deep_conv2d(1, "2/1 1/1"), (1, 1, 2, 2))):
+        with torch.no_grad():
+            for layer in network:
+                if isinstance(layer, (torch.nn.Linear, torch.nn.Conv2d)):
+                    layer.weight.fill_(1.)
+                    layer.bias.zero_()
+        values = torch.full(shape, -1., requires_grad=True)
+        output = network(values)
+        assert (output < 0).all()
+        output.sum().backward()
+        assert (values.grad > 0).all()
+
+
+def test_upscaler_training_and_inference_use_leaky_hidden_activations():
+    from terrain_higan.projects.zn_map_upscaler.models import ZnUpscalerModel, ZnUpscalerCritic
+    from terrain_higan.inference.models import Upscaler
+
+    for model in (ZnUpscalerModel(z_level=1, layer_channels=(8, 8, 4, 2)),
+                  Upscaler(checkpoint_zoom=1, layer_channels=(8, 8, 4, 2)),
+                  ZnUpscalerCritic(z_level=1, layer_specs="8/3 4/1")):
+        assert any(isinstance(layer, torch.nn.LeakyReLU) for layer in model.modules())
+        assert not any(isinstance(layer, torch.nn.ReLU) for layer in model.modules())
 
 
 class DeepConv2dTest(unittest.TestCase):

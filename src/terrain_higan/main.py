@@ -29,10 +29,11 @@ def main(argv: list[str] | None = None):
     setup_pytorch()
     tensorboard_helpers.start_tensorboard_detached(host=args.tensorboard_host, port=args.tensorboard_port)
 
-    for z in range(21):
-        train_patch_generator(PatchGeneratorConfig(z_level=z))
+    # for z in range(11):
+    #     train_patch_generator(PatchGeneratorConfig(z_level=z))
 
-    # train_z0_generator()
+    # train_patch_generator(PatchGeneratorConfig(z_level=0))
+    train_z0_generator()
 
 
     # for z in range(1, 21):
