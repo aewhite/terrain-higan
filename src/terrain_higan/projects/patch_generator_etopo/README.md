@@ -49,32 +49,33 @@ initialization; the encoder starts receiving gradients once generator modulation
 weights learn to use it.
 
 Inverse sinh outputs are centered in elevation space before adding the requested
-mean. The final elevation patch is then responsively clipped to the same global
--6,146.4 to 5,075.4 meter limits used by z0, across all zoom levels. This final
-clip takes priority over exact mean preservation: clipping pixels can shift the
+mean. The final elevation patch is then responsively clipped to its target zoom's
+dataset pixel minimum/maximum from `TERRAIN_STATS[z_level]`, matching that zoom's
+upscaler. Synthetic z11-z20 use their own statistics. This final clip takes priority
+over exact mean preservation: clipping pixels can shift the
 returned patch mean, and requested means outside the limits cannot be attained.
 Gradients that move saturated pixels back inside the range still pass.
 Target elevations and elevation outputs use universal normalized units,
 not meters. Noise remains unit Gaussian.
 
-Training uses conditional Wasserstein objectives:
-`critic_wasserstein = mean(fake_scores) - mean(real_scores)` and
-`generator_adversarial = -mean(fake_scores)`, plus MSE between independently sorted
-real/generated probe-score columns, and a drift loss on the per-patch mean removed
+Training uses an ELU critic objective:
+`critic_adversarial = mean(ELU(fake_scores)) + mean(ELU(-real_scores))` and
+`generator_adversarial = mean(ELU(-fake_scores))`, plus MSE between independently sorted
+real/generated probe-score columns (weight 0.1), and a drift loss on the per-patch mean removed
 after inverse sinh: `mean((drift / patch_deviation_divisor)**2)`. Its configurable
 weight defaults to 1.0. Mean correction enforces the requested patch mean before
-the final global clip, while this loss penalizes the offset it would otherwise hide.
+the final zoom-specific clip, while this loss penalizes the offset it would otherwise hide.
 Probe calibration is fixed; real minibatch
 scores are not required to have mean zero or std one after elevation reweighting.
 
 The critic also receives small centering and score-magnitude penalties:
-`critic = critic_wasserstein + critic_center_loss_weight * critic_center + critic_l1_loss_weight * critic_l1`,
+`critic = critic_adversarial + critic_center_loss_weight * critic_center + critic_l1_loss_weight * critic_l1`,
 where `critic_center = mean(mean(cat(real_scores, fake_scores), dim=0)**2)` and
 `critic_l1 = mean(abs(cat(real_scores, fake_scores)))`.
 This centers each score column across the combined real/fake batch without
 penalizing their separation. Its weight defaults to 0.001 and is configurable
 with `--critic-center-loss-weight`. TensorBoard logs the total as `loss/critic`,
-the Wasserstein component as `loss/critic_wasserstein`, and the unweighted
+the ELU adversarial component as `loss/critic_adversarial`, and the unweighted
 centering penalty as `loss/critic_center`. The L1 term also shrinks large scores
 of opposite signs that can cancel in a joint mean. Its weight defaults to `1e-5`,
 configurable with `--critic-l1-loss-weight`; its unweighted value is logged as
@@ -88,7 +89,7 @@ python -m terrain_higan.projects.patch_generator_etopo.train \
   --encoder-layer-specs 'c128/k3 c64/k3/s2 c32/k3 c32/k3' \
   --generator-layer-specs 'c64/k3 c16/k3 c4/k1 c1/k1' \
   --candidates-per-batch 16384 --patches-per-batch 512 \
-  --hyperplane-loss-weight 1 --drift-loss-weight 1 \
+  --hyperplane-loss-weight 0.1 --drift-loss-weight 1 \
   --num-steps 250000 --minimum-steps 50000 --loss-lookback-steps 10000
 ```
 
@@ -103,11 +104,10 @@ the third positional number now specifies stride, not dilation. Spatial kernels 
 or 2x2, with a 1x1 score tail and no channel reduction greater than 4x.
 The selected kernels and dilations must fit the patch; spatial score maps are
 allowed and every output position is retained. The critic consumes normalized
-residuals directly. Every critic feature convolution and the context projection
-uses spectral normalization; the final score convolution does not. The context
-projection starts with small nonzero weights because its usual zero initialization
-cannot be spectrally normalized. Critic weights and spectral-norm power iteration
-are frozen during generator updates. Default specs are:
+residuals directly. All critic convolutions and the context projection use
+ordinary unnormalized weights; no critic layer uses spectral normalization. The
+context projection starts with small nonzero weights so elevation conditioning is
+active immediately. Critic weights are frozen during generator updates. Default specs are:
 
 | Patch size | Critic layer specs |
 | --- | --- |
@@ -194,7 +194,7 @@ with torch.inference_mode():
 and the differentiable mean removed before adding the target. Drift has shape
 `[B,1,1,1]` and uses universal normalized elevation units. The inverse-sinh mean
 correction changes the normalized representation, so asinh is recomputed from
-the final globally clipped patch to keep the critic and probe inputs consistent.
+the final zoom-clipped patch to keep the critic and probe inputs consistent.
 
 PT2 and ONNX take `noise: [B, 1, H+4, W+4]` and `target_elevation: [B, 1]` and return
 `elevation_normalized: [B, 1, H, W]`. Spatial sizes and latent width are fixed per
@@ -202,7 +202,9 @@ model; a thin export wrapper keeps these inference files patch-only. Use
 `torch.inference_mode()` with loaded PT2 modules; do not call `.eval()`
 on them.
 
-Existing checkpoints loaded through the Python model now apply the global clip.
+Existing checkpoints loaded through the Python model now apply their saved zoom's
+pixel bounds. Direct `PatchGenerator` construction requires `z_level`; the checkpoint
+loader supplies it from the checkpoint metadata, preserving the existing state layout.
 Existing PT2/ONNX files keep their captured behavior; regenerate those exports
 to include the new limits. New JSON metadata records both meter and normalized limits.
 

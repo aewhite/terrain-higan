@@ -3,7 +3,7 @@
 import numpy as np
 import torch
 
-from .constants import ELEVATION_MEAN_M, ELEVATION_STD_M
+from terrain_higan.constants import ELEVATION_MEAN_M, ELEVATION_STD_M
 
 
 def normalize_elevation(values: torch.Tensor | np.ndarray | float):

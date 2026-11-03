@@ -55,7 +55,7 @@ def test_display_clipping_does_not_modify_input_patches_and_grid_layout_matches(
 def test_each_terrain_image_has_a_mean_and_delta_companion():
     config = PatchGeneratorConfig(image_every_steps=1, log_every_steps=100, checkpoint_every_steps=100,
                                   preview_elevation_count=6)
-    model = PatchGenerator(patch_size=3, patch_deviation_divisor=0.1)
+    model = PatchGenerator(z_level=0, patch_size=3, patch_deviation_divisor=0.1)
     data = PatchGeneratorStepData()
     data.real_patches = torch.randn(5, 1, 3, 3)
     data.generated_patches = torch.randn(5, 1, 3, 3)
@@ -75,7 +75,7 @@ def test_each_terrain_image_has_a_mean_and_delta_companion():
 
 
 def test_fixed_elevations_are_equally_spaced_inside_the_level_pdf_range():
-    model = PatchGenerator(patch_size=3, patch_deviation_divisor=0.1)
+    model = PatchGenerator(z_level=0, patch_size=3, patch_deviation_divisor=0.1)
     for count in (1, 4, 6):
         config = PatchGeneratorConfig(preview_elevation_count=count)
         for minimum, maximum in ((-3., 1.), (-1., 2.)):

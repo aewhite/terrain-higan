@@ -3,6 +3,8 @@
 The release distribution is named `terrain-higan-inference`; its Python API is
 `terrain_higan.inference`. The release script stages inference code, shared model
 definitions, the map-to-image demo, and bundled weights in a temporary build tree.
+The shared `terrain_higan/constants.py` calibration ships with the inference code;
+there is no separately maintained inference calibration table.
 
 ## Build a Release
 

@@ -83,9 +83,8 @@ Dataset maintenance scripts accept `--base-dir` and share the same dataset root.
 
 The training shard reader requires exactly one DataLoader worker and uses CUDA
 prefetching.
-Z0 requires a trained z0 patch generator and the analysis-exported mean PDF and
-hyperplanes. It generates reference patches from PDF-sampled means without shard
-loading. See the [z0 training README](../src/terrain_higan/projects/z0_generator/README.md)
+Z0 requires real z0 ETOPO shards and the analysis-exported mean PDF and
+hyperplanes. It uses capped inverse-PDF selection from real candidates. See the [z0 training README](../src/terrain_higan/projects/z0_generator/README.md)
 for source-artifact overrides. Z0 exposes `--generated-size`,
 `--generated-images-per-batch`, and `--patches-per-batch` to control field memory
 and crop density, plus `--num-steps`. Defaults use four fields with 256 crops
@@ -93,12 +92,16 @@ each and 1,024 reference patches; each population must have at least 1,024 patch
 Upscaler training exposes `--input-maps-per-batch`, `--patches-per-batch`,
 `--input-map-loading-workers`, `--input-map-generation-batch-size`, `--num-steps`,
 and profiling options. Map batch counts must satisfy config
-divisibility constraints. `--input-maps-per-batch` controls both predecessor-map
-and real-patch candidate counts (default 16,384). `--patches-per-batch` selects
-512 examples from each population for generator and critic training and must
+divisibility constraints. `--input-maps-per-batch` controls predecessor-map candidate counts (default 16,384). `--patches-per-batch` selects
+512 input maps and produces 512 matched fake/reference patches for training; it must
 not exceed the candidate count. Defaults are two loading workers and separate
 post-training map-generation batches of 512; smaller GPUs may require smaller values.
-Analysis and map generation also expose batch-size and device options.
+Upscaler references come from ETOPO shards selected using the target zoom's mean
+PDF. Synthetic z11-z20 targets use scaled z10 patches. Supply matching zN PDFs and
+hyperplanes; neither z0 nor upscaler training requires a patch-generator checkpoint.
+See the [upscaler README](../src/terrain_higan/projects/zn_map_upscaler/README.md)
+for artifact overrides and objectives. Analysis and map generation also expose
+batch-size and device options.
 
 ## Weights and standalone inference
 

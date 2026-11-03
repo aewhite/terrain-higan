@@ -3,6 +3,8 @@
 import importlib.util
 import json
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 import zipfile
@@ -47,6 +49,16 @@ class DistributionTests(unittest.TestCase):
             self.assertEqual(len(manifest["weights"]), 21)
             self.assertFalse((package / "terrain_higan/projects").exists())
             self.assertTrue((package / "terrain_higan/models/upscaling.py").is_file())
+            # The shared calibration must ship and load without third-party or
+            # training packages, including when site-packages is unavailable.
+            subprocess.run([
+                sys.executable, "-I", "-S", "-B", "-c", """
+import sys
+sys.path.insert(0, sys.argv[1])
+from terrain_higan.constants import TERRAIN_STATS
+assert [stats.z_level for stats in TERRAIN_STATS] == list(range(21))
+""", str(package),
+            ], check=True, capture_output=True, text=True)
             self.assertFalse(list(stage.rglob("*.onnx")))
             wheel = root / "test.whl"
 

@@ -1,29 +1,30 @@
 # Z0 field generator
 
-Train the elevation-conditioned z0 patch generator first, with the z0 analysis
-artifacts already available. Then train the continuous field generator:
+Train the continuous field generator after preparing the z0 ETOPO shards and
+analysis artifacts:
 
 ```sh
-python -m terrain_higan.projects.patch_generator_etopo.train --z-level 0 --device cuda:0
 python -m terrain_higan.projects.z0_generator.train --device cuda:0
 ```
 
 Training requires CUDA. Inference and export also support CPU. Paths use the
 project roots configured through `terrain_higan.paths` and local overrides.
 
-The z0 trainer loads `patch_generator_etopo/z0/latest/generator.pt` under the
-model root, plus `analysis/z0_patch_mean_pdf.pt` and
-`analysis/z0_patch_hyperplanes.pt` under the data root. Override these with
-`--patch-generator-path`, `--patch-mean-pdf-path`, and `--hyperplanes-path`.
-The checkpoint must be a z0 model with 3x3 output and matching normalization and
-patch-deviation divisor. It is resolved and loaded once, then kept frozen.
+The trainer reads z0 3x3 shards from the ETOPO dataset root, plus
+`analysis/z0_patch_mean_pdf.pt` and `analysis/z0_patch_hyperplanes.pt` under the
+data root. Override these with `--base-dir`, `--patch-mean-pdf-path`, and
+`--hyperplanes-path`. A patch-generator checkpoint is no longer required.
 
-Each step samples continuous target means from the analysis PDF's bin masses,
-including its finite smoothed tails. Independent normal spatial noise and those
-means feed the patch generator to produce reference patches. Z0 does not read
-ETOPO shards, balance elevations with inverse-PDF weights, or shift reference
-patches. All reference distributions, including pixel elevations, use these
-patch-generator outputs.
+Each step loads 16,384 real candidates and selects `patches_per_batch` using the
+existing capped inverse-PDF weights to approximately balance patch mean elevations.
+Configure the pool with `--real-candidates-per-batch`, and the weighting with
+`--inverse-pdf-weight-central-fraction` and `--inverse-pdf-weight-cap-stddevs`.
+The selected patches retain their actual pixel elevations; they are not shifted
+or regenerated. Every real distribution, including the elevation loss, uses this
+selected batch. The shared selection stage also serves upscaler training.
+After selection, every real patch independently receives a uniformly sampled
+quarter-turn rotation and reflection. These eight orientations preserve its
+pixel elevations and mean without interpolation.
 
 The field generator uses LeakyReLU throughout its hidden layers, retains its
 convolution geometry and input-noise clamp, and uses a global responsive output
@@ -44,12 +45,14 @@ This topology requires a fresh training run: older single-network state
 dictionaries are incompatible. New export metadata uses format version 3 and
 records the context/finalization architecture. Regenerate PT2/ONNX and inference
 weights together; existing standalone exports keep their captured topology.
-The patch generator and shared critic also use LeakyReLU hidden activations.
+The shared critic also uses LeakyReLU hidden activations.
 Generated 3x3 crops and reference patches use the same
 mean-centered asinh representation for the shared elevation-conditioned critic
-and fixed hyperplanes. The generator combines Wasserstein adversarial loss,
+and fixed hyperplanes. The generator combines `mean(ELU(-fake_scores))`,
 sorted hyperplane-score MSE, and the existing sorted pixel-elevation loss. The
-critic uses Wasserstein loss, score centering, and score L1 regularization.
+critic uses `mean(ELU(fake_scores)) + mean(ELU(-real_scores))`, score centering,
+and score L1 regularization. Critic weights are not spectrally normalized.
+The ELU term is logged under `loss/critic_adversarial`.
 Each patch's mean remains an explicit critic input with gradients to generated
 elevations, so the adversarial objective can improve mean selection as well as shape.
 
@@ -72,6 +75,7 @@ duration, and `--seed` for random initialization/sampling. Loss weights are
 available as `--generator-adversarial-loss-weight`,
 `--generator-hyperplane-loss-weight`, `--generator-elevation-loss-weight`,
 `--critic-center-loss-weight`, and `--critic-l1-loss-weight`.
+The hyperplane loss weight defaults to 0.1.
 
 Training runs for at least 20,000 steps, with a 100,000-step cap. At each
 10,000-step boundary, compare the completed window's mean losses against the
@@ -100,10 +104,10 @@ at the normal logging interval. Probe values come from the same pre-update batch
 used by the hyperplane loss. It also keeps full-field
 previews, and reference/generated patch grids. Both patch grids select random
 patches using a separate preview RNG, without changing the training RNG stream.
-The existing `real_patches` image tag now shows generated reference patches.
+The `real_patches` image tag shows the selected ETOPO patches.
 
 Successful training exports safetensors, PT2, and ONNX artifacts, updates the
 z0 model's `latest` link, and rebuilds the z0 input-map pool for upscaling. The
-reference patch generator and analysis artifacts are needed only for training.
+real shards and analysis artifacts are needed only for training.
 New eager inference and exports apply the same global elevation limits; existing PT2/ONNX
 files retain the behavior captured when they were exported.

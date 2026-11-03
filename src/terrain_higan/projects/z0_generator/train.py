@@ -11,11 +11,13 @@ from terrain_higan.projects.z0_generator.config import Z0GeneratorConfig
 from terrain_higan.projects.z0_generator.export import export_z0_generator
 from terrain_higan.projects.z0_generator.models import Z0Generator
 from terrain_higan.models.patch_critic import PatchCritic, CRITIC_LAYER_SPECS_BY_PATCH_SIZE
-from terrain_higan.etopo.sampling import PatchMeanSampler
-from terrain_higan.projects.patch_generator_etopo.export import load_patch_generator
+from terrain_higan.etopo.analyze_patches import load_patch_mean_pdf
+from terrain_higan.etopo.dataloader import _discover_shards
+from terrain_higan.training.patch_loader_stage import PatchLoaderStage
+from terrain_higan.training.real_patches import SelectRealPatchesStage
 from terrain_higan.training.patch_hyperplanes import PatchHyperplanes
 from terrain_higan.projects.z0_generator.stages import (
-    GANTrainStage, GenerateReferencePatchesStage, TensorBoardLogStage, Z0GeneratorStepData,
+    GANTrainStage, TensorBoardLogStage, Z0GeneratorStepData,
     Z0GeneratorLossTrendStage,
 )
 from terrain_higan.projects.zn_map_upscaler.config import ZnUpscalerConfig
@@ -40,18 +42,13 @@ def train_z0_generator(
     torch.cuda.set_device(device)
     torch.manual_seed(config.seed)
     config = replace(
-        config, patch_generator_path=config.patch_generator_path.resolve(strict=True),
+        config, base_dir=config.base_dir.resolve(strict=True),
         patch_mean_pdf_path=config.patch_mean_pdf_path.resolve(strict=True),
         hyperplanes_path=config.hyperplanes_path.resolve(strict=True),
     )
     probes = PatchHyperplanes.load(config.hyperplanes_path, z_level=0, patch_size=3).to(device)
-    pdf = torch.load(config.patch_mean_pdf_path, weights_only=True, map_location=device)
-    sampler = PatchMeanSampler(pdf)
-    reference_generator = load_patch_generator(config.patch_generator_path, device=device, expected_z_level=0)
-    if reference_generator.patch_size != config.patch_size:
-        raise ValueError("Reference patch generator must produce 3x3 patches")
-    if not torch.allclose(reference_generator.patch_deviation_divisor, probes.patch_deviation_divisor):
-        raise ValueError("Reference patch generator and hyperplanes use different deviation divisors")
+    _discover_shards(config.base_dir, config.z_level, config.patch_size)
+    pdf = load_patch_mean_pdf(config.patch_mean_pdf_path, device=device)
     generator = Z0Generator(output_clip_range=config.generator_output_clip_range).to(device)
     discriminator = PatchCritic(CRITIC_LAYER_SPECS_BY_PATCH_SIZE[3]).to(device)
 
@@ -82,7 +79,16 @@ def train_z0_generator(
             elevation_min_improvement_percent=config.elevation_min_improvement_percent,
         )
         stages = [
-            GenerateReferencePatchesStage(reference_generator, sampler, config.patches_per_batch),
+            PatchLoaderStage(
+                z_level=config.z_level, patch_size=config.patch_size,
+                patches_per_batch=config.real_candidates_per_batch, target_attr="candidate_patches",
+                base_dir=config.base_dir, device=device,
+            ),
+            SelectRealPatchesStage(
+                z_level=config.z_level, patch_mean_pdf=pdf, patches_per_batch=config.patches_per_batch,
+                central_fraction=config.inverse_pdf_weight_central_fraction,
+                cap_stddevs=config.inverse_pdf_weight_cap_stddevs,
+            ),
             GANTrainStage(
                 generator=generator,
                 discriminator=discriminator,
@@ -175,11 +181,13 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--minimum-steps", type=int, default=defaults.minimum_steps)
     parser.add_argument("--loss-lookback-steps", type=int, default=defaults.loss_lookback_steps)
     parser.add_argument("--elevation-min-improvement-percent", type=float, default=defaults.elevation_min_improvement_percent)
-    for name in ("patch_generator_path", "patch_mean_pdf_path", "hyperplanes_path"):
+    parser.add_argument("--real-candidates-per-batch", type=int, default=defaults.real_candidates_per_batch)
+    for name in ("base_dir", "patch_mean_pdf_path", "hyperplanes_path"):
         parser.add_argument("--" + name.replace("_", "-"), type=Path, default=getattr(defaults, name))
     parser.add_argument("--seed", type=int, default=defaults.seed)
     for name in ("generator_adversarial_loss_weight", "generator_elevation_loss_weight",
-                 "generator_hyperplane_loss_weight", "critic_center_loss_weight", "critic_l1_loss_weight"):
+                 "generator_hyperplane_loss_weight", "critic_center_loss_weight", "critic_l1_loss_weight",
+                 "inverse_pdf_weight_central_fraction", "inverse_pdf_weight_cap_stddevs"):
         parser.add_argument("--" + name.replace("_", "-"), type=float, default=getattr(defaults, name))
     args = parser.parse_args(argv)
     train_z0_generator(config=Z0GeneratorConfig(**vars(args)))

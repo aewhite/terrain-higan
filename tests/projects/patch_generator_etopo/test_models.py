@@ -10,7 +10,12 @@ import pytest
 import torch
 
 from terrain_higan.etopo.analyze_patches import evaluate_patch_hyperplanes, fit_patch_hyperplanes
-from terrain_higan.etopo.normalization import SYNTHETIC_STD_SCALES, scale_patch_deviations, generator_output_clip_range
+from terrain_higan.constants import TERRAIN_STATS
+from terrain_higan.etopo.normalization import (
+    SYNTHETIC_STD_SCALES,
+    scale_patch_deviations,
+    level_elevation_clip_range,
+)
 from terrain_higan.models.zn_training_constants import PATCH_SIZES
 from terrain_higan.projects.patch_generator_etopo.config import PatchGeneratorConfig
 from terrain_higan.projects.patch_generator_etopo.export import load_patch_generator, save_generator_checkpoint
@@ -23,7 +28,7 @@ from terrain_higan.projects.patch_generator_etopo.stages import patch_drift_loss
 def test_generator_shapes_mean_and_canonical_normalization(z_level):
     torch.manual_seed(20 + z_level)
     size = PATCH_SIZES[z_level]
-    generator = PatchGenerator(patch_size=size, patch_deviation_divisor=0.1)
+    generator = PatchGenerator(z_level=z_level, patch_size=size, patch_deviation_divisor=0.1)
     feature_shapes = []
     handle = generator.encoder.register_forward_hook(lambda module, args, output: feature_shapes.append(output.shape))
     noise = torch.randn(3, *generator.noise_shape, requires_grad=True)
@@ -44,7 +49,7 @@ def test_generator_shapes_mean_and_canonical_normalization(z_level):
 
 
 def test_checkpoint_round_trip_preserves_normalization(tmp_path):
-    model = PatchGenerator(patch_size=3, patch_deviation_divisor=0.123,
+    model = PatchGenerator(z_level=0, patch_size=3, patch_deviation_divisor=0.123,
                            encoder_layer_specs="c8/k3 c4/k3 c2/k3",
                            generator_layer_specs="c8/k3 c4/k3 c1/k1").eval()
     path = tmp_path / "generator.pt"
@@ -99,6 +104,23 @@ def test_probe_loss_matches_distributions_by_rank_and_detaches_reals():
         sorted_hyperplane_loss(generated[:2], real)
 
 
+def test_probe_loss_sorts_1024_measurements_per_probe_without_mixing_16_probes():
+    measurements = torch.arange(1024, dtype=torch.float64).reshape(1024, 1)
+    probe_offsets = 4096 * torch.arange(16, dtype=torch.float64).reshape(1, 16)
+    real = measurements + probe_offsets
+    # Shuffle the batch independently in every probe. All 16 distributions match.
+    generated = torch.stack([real[:, probe].roll(probe + 1) for probe in range(16)], dim=1)
+    assert real.shape == generated.shape == (1024, 16)
+    assert sorted_hyperplane_loss(generated, real).item() == 0
+
+    # Swapping probe identities preserves the pooled values, but every probe's
+    # distribution is now wrong. Neither flattening nor sorting rows may hide it.
+    swapped_probes = real.flip(1)
+    expected = (probe_offsets.flip(1) - probe_offsets).square().mean()
+    assert expected > 0
+    torch.testing.assert_close(sorted_hyperplane_loss(swapped_probes, real), expected, rtol=0, atol=0)
+
+
 @pytest.mark.parametrize("z_level", (0, 10, 11, 20))
 def test_target_sources_and_mean_preservation(z_level):
     patches = torch.randn(4, 1, PATCH_SIZES[z_level], PATCH_SIZES[z_level])
@@ -124,7 +146,7 @@ def test_config_independent_level_artifact_paths_and_invalid_counts():
 def test_generator_config_and_model_layouts_agree_for_all_levels():
     for z in range(21):
         config = PatchGeneratorConfig(z_level=z)
-        model = PatchGenerator(patch_size=config.patch_size, patch_deviation_divisor=0.1)
+        model = PatchGenerator(z_level=config.z_level, patch_size=config.patch_size, patch_deviation_divisor=0.1)
         assert model.noise_shape == (1, config.patch_size + 4, config.patch_size + 4)
         assert model.architecture["encoder_layer_specs"] == config.encoder_layer_specs
         assert model.architecture["generator_layer_specs"] == config.generator_layer_specs
@@ -142,12 +164,12 @@ def test_generator_rejects_layouts_that_break_its_shape_contract(specs):
     with pytest.raises(ValueError, match="Generator"):
         PatchGeneratorConfig(z_level=0, **specs)
     with pytest.raises(ValueError, match="Generator"):
-        PatchGenerator(patch_size=3, patch_deviation_divisor=0.1, **specs)
+        PatchGenerator(z_level=0, patch_size=3, patch_deviation_divisor=0.1, **specs)
 
 
 def test_coordinates_and_context_reach_both_generator_branches():
     torch.manual_seed(83)
-    model = PatchGenerator(patch_size=3, patch_deviation_divisor=0.1,
+    model = PatchGenerator(z_level=0, patch_size=3, patch_deviation_divisor=0.1,
                            encoder_layer_specs="c8/k3 c4/k3 c2/k3",
                            generator_layer_specs="c8/k3 c4/k3 c1/k1")
     # The default zero modulation initially blocks gradients into the encoder.
@@ -189,7 +211,7 @@ def test_old_dense_generator_checkpoint_is_rejected(tmp_path):
 
 
 def test_drift_loss_penalizes_the_offset_hidden_by_mean_correction():
-    model = PatchGenerator(patch_size=3, patch_deviation_divisor=0.1)
+    model = PatchGenerator(z_level=0, patch_size=3, patch_deviation_divisor=0.1)
     with torch.no_grad():
         model.convolutions[-1].weight.zero_()
         model.convolutions[-1].bias.fill_(1)
@@ -206,7 +228,7 @@ def test_drift_loss_penalizes_the_offset_hidden_by_mean_correction():
     torch.testing.assert_close(patch_drift_loss(opposite, torch.tensor(2.)), torch.tensor(1.))
 
 
-def test_global_clip_follows_mean_correction_and_normalization_uses_clipped_patch():
+def test_level_clip_follows_mean_correction_and_normalization_uses_clipped_patch():
     class FixedPrediction(torch.nn.Module):
         def __init__(self):
             super().__init__()
@@ -216,11 +238,11 @@ def test_global_clip_follows_mean_correction_and_normalization_uses_clipped_patc
         def forward(self, features):
             return self.prediction.expand(features.shape[0], -1, -1, -1)
 
-    model = PatchGenerator(patch_size=3, patch_deviation_divisor=0.1)
+    model = PatchGenerator(z_level=0, patch_size=3, patch_deviation_divisor=0.1)
     model.convolutions = FixedPrediction()
     target = torch.zeros(1, 1)
     patch, normalized, drift = model(torch.zeros(1, *model.noise_shape), target)
-    lower, upper = generator_output_clip_range()
+    lower, upper = level_elevation_clip_range(0)
     assert patch.min() == lower and patch.max() == upper
     assert not torch.allclose(patch.mean((2, 3)), target)
     torch.testing.assert_close(normalized, torch.asinh(
@@ -229,17 +251,47 @@ def test_global_clip_follows_mean_correction_and_normalization_uses_clipped_patc
     assert drift.requires_grad
 
 
-@pytest.mark.parametrize("direction, expected_gradient", [(1., [-9., 9.]), (-1., [0., 0.])])
-def test_global_clip_keeps_recovery_gradients_for_out_of_range_targets(direction, expected_gradient):
-    model = PatchGenerator(patch_size=3, patch_deviation_divisor=0.1)
+@pytest.mark.parametrize("z_level", range(21))
+@pytest.mark.parametrize("direction", (1., -1.))
+def test_level_clip_keeps_recovery_gradients_for_out_of_range_targets(z_level, direction):
+    size = PATCH_SIZES[z_level]
+    model = PatchGenerator(z_level=z_level, patch_size=size, patch_deviation_divisor=0.1)
     with torch.no_grad():
         model.convolutions[-1].weight.zero_()
         model.convolutions[-1].bias.zero_()
-    lower, upper = generator_output_clip_range()
+    lower, upper = level_elevation_clip_range(z_level)
+    stats = TERRAIN_STATS[z_level]
+    assert (lower, upper) == (stats.dataset_minimum_value, stats.dataset_maximum_value)
     targets = torch.tensor([[lower - 1.], [upper + 1.]], requires_grad=True)
     patch, normalized, _ = model(torch.zeros(2, *model.noise_shape), targets)
-    torch.testing.assert_close(patch[0], torch.full((1, 3, 3), lower))
-    torch.testing.assert_close(patch[1], torch.full((1, 3, 3), upper))
-    torch.testing.assert_close(normalized, torch.zeros_like(normalized), atol=2e-6, rtol=0)
+    torch.testing.assert_close(patch[0], torch.full((1, size, size), lower))
+    torch.testing.assert_close(patch[1], torch.full((1, size, size), upper))
+    torch.testing.assert_close(normalized, torch.zeros_like(normalized), atol=1e-5, rtol=0)
     (direction * (patch[1].sum() - patch[0].sum())).backward()
+    expected_gradient = [-float(size**2), float(size**2)] if direction > 0 else [0., 0.]
     torch.testing.assert_close(targets.grad.flatten(), torch.tensor(expected_gradient))
+
+
+@pytest.mark.parametrize("z_level", (1, 2, 10, 11, 20))
+def test_checkpoint_zoom_restores_level_bounds_without_changing_state_layout(tmp_path, z_level):
+    size = PATCH_SIZES[z_level]
+    model = PatchGenerator(z_level=z_level, patch_size=size, patch_deviation_divisor=0.1)
+    with torch.no_grad():
+        for parameter in model.parameters():
+            parameter.zero_()
+    path = tmp_path / "generator.pt"
+    save_generator_checkpoint(model, path, z_level=z_level)
+    # Version-2 checkpoints already store zoom outside the architecture and did
+    # not store clipper parameters, including when they used the global clip.
+    checkpoint = torch.load(path, weights_only=True)
+    assert "z_level" not in checkpoint["architecture"]
+    loaded = load_patch_generator(path, expected_z_level=z_level)
+    assert loaded.z_level == z_level
+    assert loaded.state_dict().keys() == model.state_dict().keys()
+    lower, upper = level_elevation_clip_range(z_level)
+    with torch.inference_mode():
+        patch, _, _ = loaded(torch.zeros(2, *loaded.noise_shape), torch.tensor([[lower - 1.], [upper + 1.]]))
+    torch.testing.assert_close(patch[0], torch.full((1, size, size), lower), rtol=0, atol=0)
+    torch.testing.assert_close(patch[1], torch.full((1, size, size), upper), rtol=0, atol=0)
+    with pytest.raises(ValueError, match="zoom level"):
+        save_generator_checkpoint(model, tmp_path / "wrong.pt", z_level=0)

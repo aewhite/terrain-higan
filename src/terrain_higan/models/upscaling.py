@@ -3,10 +3,10 @@
 import torch
 import torch.nn.functional as F
 
+from terrain_higan.constants import UPSCALER_SHRINK
+
 
 UPSCALER_LAYER_SPECS = "{0}/3 c{1}/k3/d2 shuffle/2 {2}/3 {3}/3"
-# Current spec: twice the coarse shrink (2 + 4), plus fine shrink (2 + 2).
-UPSCALER_SHRINK = 16
 
 
 def upscaler_convolution_weights(state_dict: dict[str, torch.Tensor]) -> tuple[torch.Tensor, ...]:

@@ -12,10 +12,10 @@ import torch
 import torch.nn.functional as F
 
 import terrain_higan.etopo.analyze_patches as analysis
+from terrain_higan.constants import TERRAIN_STATS
 from terrain_higan.etopo.normalization import (
     ELEVATION_MEAN_M,
     ELEVATION_STD_M,
-    UPSCALE_STATS,
     normalize_elevation,
     normalize_patch_deviations,
     normalize_residuals,
@@ -113,7 +113,7 @@ class AnalyzePatchesTests(unittest.TestCase):
         c = result.levels[0].sample.calibration
         residuals = analysis._upscale_deltas(expected[:4]).flatten()
         existing = normalize_residuals(residuals, 10)
-        self.assertEqual(c.existing_residual_divisor, UPSCALE_STATS[10].residual_divisor)
+        self.assertEqual(c.existing_residual_divisor, TERRAIN_STATS[10].residual_divisor)
         self.assertAlmostEqual(c.existing_normalized_residuals.moments.stddev, existing.double().std(correction=0).item(), places=10)
 
     def test_normalization_sampling_is_seeded_and_uses_distinct_global_patch_ids(self):

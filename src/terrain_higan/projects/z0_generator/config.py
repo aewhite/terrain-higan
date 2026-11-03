@@ -2,6 +2,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
+from terrain_higan.etopo.dataloader import DEFAULT_ETOPO_BASE_DIR
 from terrain_higan.etopo.normalization import (
     GENERATOR_OUTPUT_RANGE_M as Z0_OUTPUT_RANGE_M,
     generator_output_clip_range as default_generator_output_clip_range,
@@ -42,10 +43,13 @@ class Z0GeneratorConfig:
     discriminator_adam_betas: tuple[float, float] = (0.0, 0.9)
     generator_adversarial_loss_weight: float = 1.0
     generator_elevation_loss_weight: float = 1.0
-    generator_hyperplane_loss_weight: float = 1.0
+    generator_hyperplane_loss_weight: float = 0.1
     critic_center_loss_weight: float = 1.0
     critic_l1_loss_weight: float = 0.01
-    patch_generator_path: Path = DEFAULT_MODELS_DIR / "patch_generator_etopo/z0/latest/generator.pt"
+    base_dir: Path = DEFAULT_ETOPO_BASE_DIR
+    real_candidates_per_batch: int = 16_384
+    inverse_pdf_weight_central_fraction: float = 0.95
+    inverse_pdf_weight_cap_stddevs: float = 5.0
     patch_mean_pdf_path: Path = DEFAULT_DATA_DIR / "analysis/z0_patch_mean_pdf.pt"
     hyperplanes_path: Path = DEFAULT_DATA_DIR / "analysis/z0_patch_hyperplanes.pt"
     log_every_steps: int = 100
@@ -65,6 +69,10 @@ class Z0GeneratorConfig:
             raise ValueError("Z0 training requires z_level=0 and patch_size=3")
         if self.generated_images_per_batch < 1 or self.patches_per_batch < 1024:
             raise ValueError("Training requires positive image count and at least 1024 patches per population")
+        if self.real_candidates_per_batch < self.patches_per_batch:
+            raise ValueError("real_candidates_per_batch must cover patches_per_batch")
+        if not 0 < self.inverse_pdf_weight_central_fraction <= 1 or self.inverse_pdf_weight_cap_stddevs < 0:
+            raise ValueError("Invalid inverse-PDF sampling settings")
         if self.patches_per_batch % self.generated_images_per_batch:
             raise ValueError("patches_per_batch must be divisible by generated_images_per_batch")
         if self.generated_size < self.patch_size or (self.generated_size // self.patch_size) ** 2 < self.patches_per_image:

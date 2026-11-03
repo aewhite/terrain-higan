@@ -12,6 +12,7 @@ import numpy as np
 import torch
 from tqdm import tqdm
 
+from terrain_higan.constants import UPSCALER_SHRINK
 from terrain_higan.etopo.normalization import denormalize_elevation
 from terrain_higan.paths import DEFAULT_DATA_DIR, DEFAULT_MODELS_DIR
 from terrain_higan.projects.z0_generator.config import GENERATOR_SHRINK
@@ -27,7 +28,6 @@ from terrain_higan.visualization.terrain import (
 DEFAULT_Z0_SIZE = 64
 DEFAULT_Z_LEVEL = 7
 DEFAULT_TILE_INPUT_SIZE = 256
-UPSCALER_SHRINK = 16
 UPSCALER_INPUT_OVERLAP = UPSCALER_SHRINK // 2
 
 

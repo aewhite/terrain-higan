@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 import torch
+from torch.nn import functional as F
 
 from terrain_higan.etopo.analyze_patches import fit_patch_hyperplanes
 from terrain_higan.projects.patch_generator_etopo.config import PatchGeneratorConfig
@@ -60,7 +61,7 @@ def run_training_step(device, z_level):
     real = torch.randn(8, 1, size, size) * 0.1
     artifact = fit_patch_hyperplanes(real, z_level, count=4)
     probes = PatchHyperplanes(artifact, z_level=z_level, patch_size=size).to(device)
-    generator = PatchGenerator(patch_size=size, patch_deviation_divisor=artifact["patch_deviation_divisor"]).to(device)
+    generator = PatchGenerator(z_level=z_level, patch_size=size, patch_deviation_divisor=artifact["patch_deviation_divisor"]).to(device)
     critic_specs = {
         3: "8/3 4/1",
         4: "8/3 4/2 4/1",
@@ -77,8 +78,7 @@ def run_training_step(device, z_level):
     data.target_elevation = data.real_patches.mean((2, 3))
     forwards = []
     def capture_critic(module, arguments, result):
-        forwards.append((module.training, result.detach().clone(),
-                         {name: value.clone() for name, value in module.named_buffers()}))
+        forwards.append((module.training, result.detach().clone()))
     handle = critic.register_forward_hook(capture_critic)
     generator_inputs = []
     noise_handle = generator.register_forward_pre_hook(lambda module, args: generator_inputs.append(args[0].shape))
@@ -91,16 +91,14 @@ def run_training_step(device, z_level):
     assert torch.isfinite(data.generator_loss) and torch.isfinite(data.critic_loss)
     assert len(forwards) == 2 and forwards[0][0] and not forwards[1][0]
     real_scores, fake_scores = forwards[0][1].chunk(2)
-    expected_wasserstein = fake_scores.mean() - real_scores.mean()
+    expected_adversarial = F.elu(fake_scores).mean() + F.elu(-real_scores).mean()
     expected_center = forwards[0][1].mean(dim=0).square().mean()
     expected_l1 = forwards[0][1].abs().mean()
-    torch.testing.assert_close(data.critic_wasserstein_loss, expected_wasserstein)
+    torch.testing.assert_close(data.critic_adversarial_loss, expected_adversarial)
     torch.testing.assert_close(data.critic_center_loss, expected_center)
     torch.testing.assert_close(data.critic_l1_loss, expected_l1)
-    torch.testing.assert_close(data.critic_loss, expected_wasserstein + 0.02 * expected_center + 0.00002 * expected_l1)
-    torch.testing.assert_close(data.generator_adversarial_loss, -forwards[1][1].mean())
-    for name, value in forwards[0][2].items():
-        torch.testing.assert_close(forwards[1][2][name], value, rtol=0, atol=0)
+    torch.testing.assert_close(data.critic_loss, expected_adversarial + 0.02 * expected_center + 0.00002 * expected_l1)
+    torch.testing.assert_close(data.generator_adversarial_loss, F.elu(-forwards[1][1]).mean())
     assert torch.isfinite(data.drift_loss) and data.drift_loss >= 0
     assert data.generated_drift.shape == (8, 1, 1, 1)
     torch.testing.assert_close(data.generator_loss,
@@ -122,7 +120,7 @@ def run_training_step(device, z_level):
 def test_critic_l1_penalty_shrinks_large_opposite_scores():
     real = torch.randn(4, 1, 3, 3) * 0.1
     probes = PatchHyperplanes(fit_patch_hyperplanes(real, 0, count=2), z_level=0, patch_size=3)
-    generator = PatchGenerator(patch_size=3, patch_deviation_divisor=probes.patch_deviation_divisor.item())
+    generator = PatchGenerator(z_level=0, patch_size=3, patch_deviation_divisor=probes.patch_deviation_divisor.item())
     critic = PatchCritic("8/3 4/1")
     with torch.no_grad():
         critic.network[-1].weight.zero_()
@@ -135,9 +133,10 @@ def test_critic_l1_penalty_shrinks_large_opposite_scores():
     data.real_patches = real
     data.target_elevation = real.mean((2, 3))
     stage.run(TrainingContext(1, data))
-    torch.testing.assert_close(data.critic_wasserstein_loss, torch.tensor(0.))
+    torch.testing.assert_close(data.critic_adversarial_loss, torch.tensor(99.))
     torch.testing.assert_close(data.critic_l1_loss, torch.tensor(100.))
-    torch.testing.assert_close(data.critic_loss, torch.tensor(1.))
+    torch.testing.assert_close(data.critic_loss, torch.tensor(100.))
+    torch.testing.assert_close(critic.network[-1].bias, bias_before - 0.2525 * bias_before.sign())
     assert (critic.network[-1].bias.abs() < bias_before.abs()).all()
     with pytest.raises(ValueError, match="critic_l1_loss_weight"):
         PatchGeneratorConfig(critic_l1_loss_weight=-1)

@@ -65,7 +65,7 @@ class PatchGeneratorConfig:
     minimum_steps: int = 50_000
     loss_lookback_steps: int = 10_000
     learning_rate: float = 1e-4
-    hyperplane_loss_weight: float = 1.0
+    hyperplane_loss_weight: float = 0.1
     drift_loss_weight: float = 1.0
     critic_center_loss_weight: float = 0.001
     critic_l1_loss_weight: float = 1e-5

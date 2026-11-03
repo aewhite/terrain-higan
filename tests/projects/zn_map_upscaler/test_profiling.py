@@ -14,7 +14,8 @@ from torch.utils.tensorboard import SummaryWriter
 from terrain_higan.projects.zn_map_upscaler import config as config_module
 from terrain_higan.projects.zn_map_upscaler import profiling
 from terrain_higan.projects.zn_map_upscaler.config import ZnUpscalerConfig
-from terrain_higan.projects.zn_map_upscaler.models import ZnUpscalerCritic, ZnUpscalerModel
+from terrain_higan.projects.zn_map_upscaler.models import ZnUpscalerModel
+from terrain_higan.models.patch_critic import PatchCritic
 from terrain_higan.projects.zn_map_upscaler.stages import (
     MaterializedInputMapStage,
     ZnUpscalerLargeMapPreviewStage,
@@ -23,7 +24,11 @@ from terrain_higan.projects.zn_map_upscaler.stages import (
     ZnUpscalerTrainStage,
 )
 from terrain_higan.projects.zn_map_upscaler.train import train_zn_map_upscaler
-from terrain_higan.training import PatchLoaderStage, TrainingLoop
+from terrain_higan.training import TrainingLoop
+from terrain_higan.etopo.analyze_patches import fit_patch_hyperplanes
+from terrain_higan.training.patch_loader_stage import PatchLoaderStage
+from terrain_higan.training.real_patches import SelectRealPatchesStage
+from terrain_higan.training.patch_hyperplanes import PatchHyperplanes
 
 
 class CountingStage:
@@ -67,8 +72,8 @@ class ZnUpscalerProfilingTest(unittest.TestCase):
     def test_disabled_profiling_runs_normally_without_recording(self):
         stage = CountingStage()
         loop = TrainingLoop([stage], ZnUpscalerStepData, 3)
-        with patch.object(torch.profiler, "profile") as profiler, \
-                patch.object(torch.profiler, "record_function") as record:
+        with patch("torch.profiler.profile") as profiler, \
+                patch("torch.profiler.record_function") as record:
             profiling.run_training_loop(loop, ZnUpscalerConfig(num_steps=3, minimum_steps=0))
         self.assertEqual(stage.steps, [1, 2, 3])
         profiler.assert_not_called()
@@ -167,19 +172,20 @@ class ZnUpscalerProfilingTest(unittest.TestCase):
             root = Path(directory)
             config = profiling_config(
                 root / "run", profile_only=True, analysis_dir=root,
-                input_maps_per_batch=32, patches_per_batch=3,
+                input_maps_per_batch=32, patches_per_batch=3, base_dir=root / "dataset",
             )
-            config.patch_mean_pdf_path.touch()
-            shard_dir = root / "z1" / "4x4"
-            shard_dir.mkdir(parents=True)
-            (shard_dir / "shard-000").touch()
+            artifact = fit_patch_hyperplanes(torch.randn(16, 1, 4, 4), 1, count=4)
+            torch.save(artifact, config.hyperplanes_path)
+            torch.save(torch.tensor([[-1., 1.], [1., 1.]]), config.patch_mean_pdf_path)
+            shard = config.base_dir / "z1/4x4/shard-000000"
+            shard.parent.mkdir(parents=True)
+            shard.write_bytes(bytes(4 * 4 * 4))
             prefix = "terrain_higan.projects.zn_map_upscaler.train."
-            stack.enter_context(patch(prefix + "DEFAULT_ETOPO_BASE_DIR", root))
             stack.enter_context(patch(prefix + "load_patch_mean_pdf", return_value=torch.tensor(((-1.0, 1.0), (1.0, 1.0)))))
             mocked_stages = {}
             for name in (
                 "analyze_training_input_maps", "_probe_model_save", "MaterializedInputMapStage",
-                "PatchLoaderStage", "ZnUpscalerTrainStage", "ZnUpscalerTensorBoardStage",
+                "PatchLoaderStage", "SelectRealPatchesStage", "ZnUpscalerTrainStage", "ZnUpscalerTensorBoardStage",
                 "ZnUpscalerLargeMapPreviewStage", "run_training_loop",
             ):
                 mocked_stages[name] = stack.enter_context(patch(prefix + name))
@@ -189,10 +195,9 @@ class ZnUpscalerProfilingTest(unittest.TestCase):
             config.run_dir.mkdir()
             train_zn_map_upscaler(config)
             map_settings = mocked_stages["MaterializedInputMapStage"].call_args.kwargs
-            real_settings = mocked_stages["PatchLoaderStage"].call_args.kwargs
             train_settings = mocked_stages["ZnUpscalerTrainStage"].call_args.kwargs
             self.assertEqual(map_settings["maps_per_batch"], config.input_maps_per_batch)
-            self.assertEqual(real_settings["patches_per_batch"], config.input_maps_per_batch)
+            self.assertIs(train_settings["critic"].__class__, PatchCritic)
             self.assertEqual(map_settings["selected_patch_count"], config.patches_per_batch)
             self.assertEqual(train_settings["patches_per_batch"], config.patches_per_batch)
             save.assert_not_called()
@@ -208,19 +213,21 @@ class ZnUpscalerProfilingTest(unittest.TestCase):
             stack.enter_context(patch.object(config_module, "Z_LEVEL_CONFIGS", [level]))
             config = profiling_config(root / "run", profile_only=True, num_steps=5,
                                       input_maps_per_batch=32, patches_per_batch=4, input_map_size=16,
-                                      log_every_steps=4, image_every_steps=5)
+                                      log_every_steps=4, image_every_steps=5, base_dir=root / "dataset")
             config = replace(config, device="cuda")
             object.__setattr__(config, "run_dir", root / "run")
             device = torch.device("cuda")
             source = root / "maps" / "z0"
             source.mkdir(parents=True)
             np.save(source / "maps_000000.npy", np.random.default_rng(7).normal(0, 0.01, (32, 1, 16, 16)).astype(np.float32))
-            shards = root / "shards" / "z1" / "4x4"
-            shards.mkdir(parents=True)
-            (shards / "shard-000").write_bytes(np.linspace(-100, 100, 32 * 16, dtype=np.float32).tobytes())
             pdf = torch.tensor(((-1.0, 1.0), (1.0, 1.0)), device=device)
             model = ZnUpscalerModel(z_level=1, layer_channels=config.model_layer_channels).to(device)
-            critic = ZnUpscalerCritic(z_level=1, layer_specs=config.critic_layer_specs).to(device)
+            critic = PatchCritic(config.critic_layer_specs).to(device)
+            artifact = fit_patch_hyperplanes(torch.randn(16, 1, 4, 4), 1, count=4)
+            probes = PatchHyperplanes(artifact, z_level=1, patch_size=4).to(device)
+            shard = config.base_dir / "z1/4x4/shard-000000"
+            shard.parent.mkdir(parents=True)
+            np.random.default_rng(8).normal(-2300., 100., (32, 1, 4, 4)).astype(np.float32).tofile(shard)
             writer = stack.enter_context(SummaryWriter(config.run_dir))
             z0_model = Mock()
             z0_model.to.return_value = lambda noise: noise[..., 8:-8, 8:-8]
@@ -231,14 +238,15 @@ class ZnUpscalerProfilingTest(unittest.TestCase):
                     metric_patch_size=3, input_map_patch_mean_pdf=pdf, selected_patch_count=4,
                     inverse_pdf_weight_central_fraction=0.95, inverse_pdf_weight_cap_stddevs=5.0, device=device,
                 ),
-                PatchLoaderStage(base_dir=root / "shards", z_level=1, patch_size=4, patches_per_batch=32, device=device),
+                PatchLoaderStage(z_level=1, patch_size=4, patches_per_batch=32,
+                                 target_attr="candidate_patches", base_dir=config.base_dir, device=device),
+                SelectRealPatchesStage(z_level=1, patch_mean_pdf=pdf, patches_per_batch=4),
                 ZnUpscalerTrainStage(
                     model=model, critic=critic, z_level=1,
                     model_optimizer=torch.optim.AdamW(model.parameters()), critic_optimizer=torch.optim.AdamW(critic.parameters()),
-                    patch_mean_pdf=pdf, patch_size=4, patches_per_batch=4,
-                    residual_aggregate_loss_weight=1.0, residual_bounds_loss_weight=1.0,
+                    probes=probes, patch_size=4, patches_per_batch=4,
+                    hyperplane_loss_weight=1.0, residual_bounds_loss_weight=1.0,
                     residual_block_mean_loss_weight=0.01, residual_limits=config.residual_limits,
-                    inverse_pdf_weight_central_fraction=0.95, inverse_pdf_weight_cap_stddevs=5.0,
                 ),
                 ZnUpscalerTensorBoardStage(writer, z_level=1, log_every_steps=4, image_every_steps=5),
                 ZnUpscalerLargeMapPreviewStage(writer, z_level=1, model=model, z0_pt2_path=Path("unused.pt2"),

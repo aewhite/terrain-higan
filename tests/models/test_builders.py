@@ -22,12 +22,13 @@ def test_default_model_builders_preserve_negative_features_and_gradients():
 
 
 def test_upscaler_training_and_inference_use_leaky_hidden_activations():
-    from terrain_higan.projects.zn_map_upscaler.models import ZnUpscalerModel, ZnUpscalerCritic
+    from terrain_higan.projects.zn_map_upscaler.models import ZnUpscalerModel
     from terrain_higan.inference.models import Upscaler
+    from terrain_higan.models.patch_critic import PatchCritic
 
     for model in (ZnUpscalerModel(z_level=1, layer_channels=(8, 8, 4, 2)),
                   Upscaler(checkpoint_zoom=1, layer_channels=(8, 8, 4, 2)),
-                  ZnUpscalerCritic(z_level=1, layer_specs="8/3 4/1")):
+                  PatchCritic("8/3 4/1")):
         assert any(isinstance(layer, torch.nn.LeakyReLU) for layer in model.modules())
         assert not any(isinstance(layer, torch.nn.ReLU) for layer in model.modules())
 

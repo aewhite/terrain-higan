@@ -1,8 +1,8 @@
 """Verify the critic keeps spatial patches and elevation conditioning separate.
 
 All z0-z20 patch sizes must preserve every spatial score without a flattened
-linear patch path. Feature weights use spectral normalization, the score head
-does not, and both inputs must influence training gradients.
+linear patch path. Critic weights are unnormalized, and both inputs must
+influence training gradients.
 """
 import unittest
 from unittest.mock import patch
@@ -35,10 +35,10 @@ class PatchCriticTest(unittest.TestCase):
                 # for elevation modulation; patch features never use it.
                 linears = [module for module in critic.modules() if isinstance(module, nn.Linear)]
                 self.assertEqual(linears, [critic.first_layer.linear])
-                head = critic.network[-1]
                 for layer in critic.modules():
                     if isinstance(layer, (nn.Conv2d, nn.Linear)):
-                        self.assertEqual(is_parametrized(layer, "weight"), layer is not head)
+                        self.assertFalse(is_parametrized(layer, "weight"))
+                self.assertFalse(list(critic.named_buffers()))
                 convolutions = [critic.first_layer.conv, *(layer for layer in critic.network if isinstance(layer, nn.Conv2d))]
                 for layer in convolutions:
                     self.assertIn(layer.kernel_size, ((1, 1), (2, 2), (3, 3)))
@@ -54,8 +54,7 @@ class PatchCriticTest(unittest.TestCase):
         critic = PatchCritic("8/3 4/2 4/1").eval()
         inputs = torch.randn(3, 1, 4, 4)
         targets = torch.tensor([[-1.], [0.], [1.]], requires_grad=True)
-        # The project initializes context weights nonzero for spectral norm.
-        # Eval mode freezes its power iteration during the score comparison.
+        # Nonzero context initialization activates elevation conditioning immediately.
         arguments = []
         handle = critic.first_layer.register_forward_pre_hook(lambda module, args: arguments.append(args))
         scores = critic(inputs, targets)

@@ -31,7 +31,7 @@ data/datasets/etopo2022/15s/z{zoom}/{patch_size}x{patch_size}/shard-*
   - `z3-z4`: `6x6`
   - `z5-z6`: `8x8`
   - `z7-z10`: `10x10`
-- Model inputs and outputs use the universal normalization defined in `terrain_higan.etopo.normalization`; terrain visualization denormalizes them to raw meters.
+- Model inputs and outputs use universal normalization; terrain visualization denormalizes them to raw meters. Scalar calibration lives in `terrain_higan.constants`, while `terrain_higan.etopo.normalization` provides tensor transforms.
 
 ## Main Components
 
@@ -88,6 +88,7 @@ Training is organized as explicit stage pipelines.
 ### Shared Models and Visualization
 
 - `src/terrain_higan/models/builders.py` provides simple `deep_linear()` and `deep_conv2d()` builders.
+- `src/terrain_higan/constants.py` is the canonical source for elevation mean/std, synthetic scales, `TERRAIN_STATS[z_level]` records of pixel/patch/residual statistics, and shared model geometry. Analysis, patch generators, field generators, and inference read the same `TerrainStats` records. Standalone distributions ship the same file.
 - `src/terrain_higan/models/responsive_clipper.py` provides the output clipping module used by current generators and discriminators.
 - `src/terrain_higan/models/zn_training_constants.py` stores shared patch sizes, output ranges, patch statistics, and zoom-difference statistics.
 - `src/terrain_higan/visualization/terrain.py` converts elevation tensors into terrain-colored RGB images.
@@ -100,8 +101,8 @@ Training is organized as explicit stage pipelines.
 
 Independent elevation-conditioned patch generators for z0-z20. Flat normal noise
 and a target mean feed an MLP, a dense spatial reshape, and two valid convolutions.
-The generator enforces the target mean before a global responsive elevation clip
-(-6,146.4 to 5,075.4 meters); clipping can shift the final mean. It returns both
+The generator enforces the target mean before a responsive elevation clip using
+the target zoom's dataset pixel bounds; clipping can shift the final mean. It returns both
 bounded elevation-space patches and canonical asinh inputs during
 training, plus the removed mean for a drift penalty. A conditional critic,
 sorted hyperplane-score distribution loss, and divisor-scaled drift loss
@@ -123,14 +124,14 @@ This is the coarse generator required before training the upscaler chain.
   - `Z0Generator`: context convolutions with channels 32/64/128 and k3 dilations
     1/3/2, concatenated with center-cropped noise before a 64/16/4/1 finalization
     network. It retains an exact 17x17 receptive field and 16-pixel shrink.
-  - `PatchCritic` (shared): an elevation-conditioned, spectrally normalized convolutional critic for `3x3` crops.
-- `train.py` builds the field generator and shared critic on CUDA. Reference patches come from a frozen trained z0 patch generator, conditioned on means sampled directly from the analysis PDF; no ETOPO shards are loaded.
+  - `PatchCritic` (shared): an elevation-conditioned convolutional critic with unnormalized weights for `3x3` crops.
+- `train.py` builds the field generator and shared critic on CUDA. Real patches come from z0 ETOPO shards, selected with capped inverse weights from the analysis mean PDF. No patch-generator checkpoint is required.
 - Z0 trains for at least 20,000 steps, up to a 100,000-step cap. Adjacent
   10,000-step loss windows continue training if critic total loss rises, generator
   adversarial loss falls, or elevation loss falls by at least 1% relative to the
   preceding window (configurable). Completed steps and early-stop
   status are saved in `training_state.json` with the model artifacts.
-- `stages.py` implements GAN training and TensorBoard logging. The field generator uses a global responsive elevation clip and combines Wasserstein adversarial, calibrated hyperplane-distribution, and pixel-elevation distribution losses. The critic uses Wasserstein loss with per-column score centering and score L1 regularization. See the [z0 README](../src/terrain_higan/projects/z0_generator/README.md) for prerequisites and options.
+- `stages.py` implements GAN training and TensorBoard logging. The field generator uses a global responsive elevation clip and combines ELU adversarial, calibrated hyperplane-distribution, and pixel-elevation distribution losses. The critic uses the symmetric ELU adversarial loss with per-column score centering and score L1 regularization. See the [z0 README](../src/terrain_higan/projects/z0_generator/README.md) for prerequisites and options.
 - TensorBoard logs score histograms under `scores/critic_real` and `scores/critic_fake`, with separate `_mean` scalar tags. Elevation histograms use `elevations/real` and `elevations/generated`; total-loss histograms over each logging interval use `loss/generator_histogram` and `loss/critic_histogram`, distinct from scalar loss tags. Images use the upscaler names `images/output_maps`, `images/generated_patches`, and `images/real_patches`.
 - Runs are written directly under `runs` in timestamped directories like:
 
@@ -140,8 +141,7 @@ runs/z0_YYYYMMDD_HHMMSS
 
 ### `terrain_higan.projects.zn_map_upscaler`
 
-Trains successive map upscalers using materialized predecessor maps and real ETOPO
-patches, exports model checkpoints, and rebuilds the current level's map pool for
+Trains successive map upscalers using materialized predecessor maps and PDF-selected real ETOPO references, exports model checkpoints, and rebuilds the current level's map pool for
 the next level. `config.py` defines `ZnUpscalerConfig`; `train.py` is the direct
 training entry point. See the workflow below for loading and profiling details.
 
@@ -163,9 +163,13 @@ eager inference as well. ReLU remains in losses for positive bound violations.
 Changing hidden activations changes predictions from older eager checkpoints;
 existing PT2/ONNX artifacts retain their captured activations until re-exported.
 
-`ZnUpscalerCritic` applies spectral normalization to its feature convolutions,
-including the convolution inside its context-aware first layer. Its final 1×1
-score head and zero-initialized context modulation linear layer remain unnormalized.
+Upscalers use the shared `PatchCritic` with unnormalized feature/context weights,
+LeakyReLU, and an unrestricted score head. Reference generation
+independently selects real patches using the analysis mean PDF. Synthetic levels
+apply their target deviation scale to z10 patches before selection. Training uses shared symmetric ELU critic/generator
+adversarial objectives and calibrated hyperplane losses, retaining residual bounds and
+whole-map mean penalties; critic score centering and L1 weights are 1.0 and 0.01.
+See the [upscaler README](../src/terrain_higan/projects/zn_map_upscaler/README.md).
 
 ## Data and Artifacts
 
@@ -284,11 +288,12 @@ Generate predecessor maps on your selected device:
 python -m terrain_higan.projects.zn_map_upscaler.generate_input_maps --z-level 0
 ```
 
-Each training-loop step assembles `input_maps_per_batch` materialized `z(n-1)`
-maps and loads the same number of candidate real ETOPO patches (default 16,384
-per population). PDF selection reduces both to `patches_per_batch` examples
-(default 512), shared by generator and critic training. These counts are
-configured with `--input-maps-per-batch` and `--patches-per-batch`. The separate
+Each training-loop step assembles `input_maps_per_batch` predecessor maps
+(default 16,384), then uses input-map PDF selection to choose `patches_per_batch`
+examples (default 512). A separate ETOPO loader supplies the same candidate count
+and inverse-PDF selection produces 512 real patches, matching the fake count.
+Synthetic levels use mean-preserving scaled z10 patches and the target zoom's PDF.
+Configure counts with `--input-maps-per-batch` and `--patches-per-batch`. The separate
 `input_map_generation_batch_size` controls inference batches when materializing
 maps after training (default 512 per forward call). A group of 2,048 maps is
 generated in four calls of 512 and assembled on the CPU for file writing.

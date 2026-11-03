@@ -6,9 +6,8 @@ import torch
 import torch.nn.functional as F
 from torch.utils.tensorboard import SummaryWriter
 
-from terrain_higan.etopo.sampling import PatchMeanSampler
 from terrain_higan.training.patch_hyperplanes import PatchHyperplanes, sorted_hyperplane_loss
-from terrain_higan.training.patch_losses import critic_loss_components
+from terrain_higan.training.patch_losses import critic_loss_components, generator_adversarial_loss
 from terrain_higan.training.loss_trend import LossTrendStage
 from terrain_higan.training import TrainingContext
 from terrain_higan.visualization.grids import make_logging_image_grid
@@ -16,8 +15,9 @@ from terrain_higan.visualization.grids import make_logging_image_grid
 
 @dataclass
 class Z0GeneratorStepData:
-    """Reference patches are frozen patch-generator outputs in elevation units."""
+    """Real patches are PDF-selected ETOPO targets in normalized elevation units."""
 
+    candidate_patches: torch.Tensor | None = None
     real_patches: torch.Tensor | None = None
     generated_norm_field: torch.Tensor | None = None
     generated_norm_patches: torch.Tensor | None = None
@@ -38,20 +38,6 @@ class Z0GeneratorStepData:
 def _extract_patches(field: torch.Tensor, patch_size: int, stride: int = 1) -> torch.Tensor:
     unfolded = F.unfold(field, kernel_size=patch_size, stride=stride)
     return unfolded.transpose(1, 2).reshape(-1, 1, patch_size, patch_size)
-
-
-class GenerateReferencePatchesStage:
-    def __init__(self, generator: torch.nn.Module, sampler: PatchMeanSampler, count: int) -> None:
-        self.generator = generator.eval().requires_grad_(False)
-        self.sampler, self.count = sampler, count
-
-    def run(self, context: TrainingContext[Z0GeneratorStepData]) -> None:
-        # Ordinary detached tensors can be saved by critic autograd, unlike inference tensors.
-        with torch.no_grad():
-            means = self.sampler.sample(self.count)
-            noise = torch.randn(self.count, *self.generator.noise_shape, device=means.device)
-            patches, _, _ = self.generator(noise, means)
-        context.step_data.real_patches = patches
 
 
 class Z0GeneratorLossTrendStage(LossTrendStage):
@@ -81,7 +67,7 @@ class GANTrainStage:
         generator_optimizer: torch.optim.Optimizer, discriminator_optimizer: torch.optim.Optimizer,
         probes: PatchHyperplanes, noise_size: int, patch_size: int,
         generator_adversarial_loss_weight: float, generator_elevation_loss_weight: float,
-        generator_hyperplane_loss_weight: float = 1.0, critic_center_loss_weight: float = 0.001,
+        generator_hyperplane_loss_weight: float = 0.1, critic_center_loss_weight: float = 0.001,
         critic_l1_loss_weight: float = 1e-5, generated_images_per_batch: int = 1, device: torch.device,
     ) -> None:
         self._generator, self._discriminator = generator, discriminator
@@ -99,7 +85,7 @@ class GANTrainStage:
         data = context.step_data
         real = data.real_patches
         if real is None:
-            raise ValueError("GANTrainStage requires reference patches from GenerateReferencePatchesStage")
+            raise ValueError("GANTrainStage requires PDF-selected real patches")
         field = self._generator(torch.randn(
             self._generated_images_per_batch, 1, self._noise_size, self._noise_size, device=self._device,
         ))
@@ -123,7 +109,7 @@ class GANTrainStage:
         self._discriminator.requires_grad_(False).eval()
         try:
             self._generator_optimizer.zero_grad(set_to_none=True)
-            generator_adversarial = -self._discriminator(normalized, fake_means).mean()
+            generator_adversarial = generator_adversarial_loss(self._discriminator(normalized, fake_means))
             generated_probes = self._probes(normalized)
             real_probes = self._probes(real_normalized).detach()
             hyperplane = sorted_hyperplane_loss(generated_probes, real_probes)
@@ -234,7 +220,7 @@ class TensorBoardLogStage:
                 ("loss/generator_hyperplane", step_data.generator_hyperplane_loss),
                 ("loss/critic_l1", step_data.discriminator_l1_loss),
                 ("loss/critic", step_data.discriminator_loss),
-                ("loss/critic_wasserstein", step_data.discriminator_adversarial_loss),
+                ("loss/critic_adversarial", step_data.discriminator_adversarial_loss),
                 ("loss/critic_center", step_data.discriminator_output_mean_loss),
         ):
             if loss is not None:

@@ -40,7 +40,7 @@ def train_patch_generator(config: PatchGeneratorConfig) -> dict[str, Path]:
     if not (pdf[0, 1:] > pdf[0, :-1]).all().item() or (pdf[1] < 0).any().item():
         raise ValueError("Patch-mean PDF needs increasing grid positions and nonnegative densities")
     generator = PatchGenerator(
-        patch_size=config.patch_size, patch_deviation_divisor=probes.patch_deviation_divisor.item(),
+        z_level=config.z_level, patch_size=config.patch_size, patch_deviation_divisor=probes.patch_deviation_divisor.item(),
         encoder_layer_specs=config.encoder_layer_specs, generator_layer_specs=config.generator_layer_specs,
         normalized_clip=config.normalized_clip,
     ).to(device)

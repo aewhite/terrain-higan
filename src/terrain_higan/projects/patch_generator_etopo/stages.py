@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 
 import torch
 
-from terrain_higan.training.patch_losses import critic_center_loss, critic_loss_components
+from terrain_higan.training.patch_losses import critic_center_loss, critic_loss_components, generator_adversarial_loss
 from terrain_higan.etopo.normalization import ELEVATION_STD_M, SYNTHETIC_STD_SCALES, scale_patch_deviations
 from terrain_higan.etopo.sampling import select_pdf_weighted_patches
 from terrain_higan.projects.patch_generator_etopo.config import PatchGeneratorConfig
@@ -35,7 +35,7 @@ class PatchGeneratorStepData:
     real_scores: torch.Tensor = field(init=False)
     fake_scores: torch.Tensor = field(init=False)
     critic_loss: torch.Tensor = field(init=False)
-    critic_wasserstein_loss: torch.Tensor = field(init=False)
+    critic_adversarial_loss: torch.Tensor = field(init=False)
     critic_center_loss: torch.Tensor = field(init=False)
     critic_l1_loss: torch.Tensor = field(init=False)
     generator_adversarial_loss: torch.Tensor = field(init=False)
@@ -107,22 +107,21 @@ class TrainStage:
             torch.cat((real_normalized, normalized.detach())),
             torch.cat((data.target_elevation, data.target_elevation)),
         ).chunk(2)
-        wasserstein_loss, centering_loss, l1_loss = critic_loss_components(real_scores, fake_scores)
-        critic_loss = (wasserstein_loss + self.critic_center_loss_weight * centering_loss
+        critic_adversarial_loss, centering_loss, l1_loss = critic_loss_components(real_scores, fake_scores)
+        critic_loss = (critic_adversarial_loss + self.critic_center_loss_weight * centering_loss
                        + self.critic_l1_loss_weight * l1_loss)
         critic_loss.backward()
         self.critic_optimizer.step()
         self.critic_optimizer.zero_grad(set_to_none=True)
 
-        # Freeze critic weights and spectral-norm power iteration while retaining
-        # gradients to generated patches during the generator update.
+        # Freeze critic weights while retaining gradients to generated patches.
         critic_training = self.critic.training
         self.critic.requires_grad_(False)
         self.critic.eval()
         try:
             self.generator_optimizer.zero_grad(set_to_none=True)
             generator_scores = self.critic(normalized, data.target_elevation)
-            adversarial_loss = -generator_scores.mean()
+            adversarial_loss = generator_adversarial_loss(generator_scores)
             generated_probes = self.probes(normalized)
             real_probes = self.probes(real_normalized).detach()
             probe_loss = sorted_hyperplane_loss(generated_probes, real_probes)
@@ -141,7 +140,7 @@ class TrainStage:
             ("real_normalized", real_normalized), ("real_probe_scores", real_probes),
             ("generated_probe_scores", generated_probes), ("real_scores", real_scores),
             ("fake_scores", fake_scores), ("critic_loss", critic_loss),
-            ("critic_wasserstein_loss", wasserstein_loss), ("critic_center_loss", centering_loss),
+            ("critic_adversarial_loss", critic_adversarial_loss), ("critic_center_loss", centering_loss),
             ("critic_l1_loss", l1_loss),
             ("generator_adversarial_loss", adversarial_loss), ("hyperplane_loss", probe_loss),
             ("generator_loss", generator_loss),
@@ -184,7 +183,7 @@ class LogStage:
         step, data = context.step_number, context.step_data
         if step % self.config.log_every_steps == 0:
             for tag, name in (("critic", "critic_loss"), ("generator", "generator_loss"),
-                              ("critic_wasserstein", "critic_wasserstein_loss"),
+                              ("critic_adversarial", "critic_adversarial_loss"),
                               ("critic_center", "critic_center_loss"),
                               ("critic_l1", "critic_l1_loss"),
                               ("generator_adversarial", "generator_adversarial_loss"),

@@ -213,7 +213,7 @@ differences after repeated upscaling. The WASM mode uses WASM at every level.
 z11 through z20 use their corresponding checkpoints, trained on z10 patches with
 each patch's deviations scaled around its preserved mean. Each export embeds its
 own measured residual scale, residual bounds, and elevation bounds from
-`terrain_higan.etopo.normalization.UPSCALE_STATS`; the browser supplies only `input_map`
+`terrain_higan.constants.TERRAIN_STATS`; the browser supplies only `input_map`
 and `noise` and renders the returned normalized elevation directly.
 Super-level residual statistics compare the current-level transformed z10 target
 with the pooled, nearest-upscaled previous-level transform (untransformed z10

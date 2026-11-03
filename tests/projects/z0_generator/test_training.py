@@ -3,6 +3,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
 import torch
+from torch.nn import functional as F
 import pytest
 from tensorboard.backend.event_processing.event_accumulator import EventAccumulator
 from torch.utils.tensorboard import SummaryWriter
@@ -161,17 +162,28 @@ def _check_training(device_name: str, constant_field: bool) -> None:
         patch_size=3,
         generator_adversarial_loss_weight=1.0,
         generator_elevation_loss_weight=0.1,
+        generator_hyperplane_loss_weight=1.0,
         probes=make_probes(device),
         critic_center_loss_weight=0.001,
         critic_l1_loss_weight=1e-5,
         device=device,
     )
-    real_patches = torch.linspace(-0.5, 0.5, 18, device=device).reshape(2, 1, 3, 3)
-    context = TrainingContext(step_number=1, step_data=Z0GeneratorStepData(real_patches=real_patches))
+    from terrain_higan.training.real_patches import SelectRealPatchesStage
+    candidates = torch.linspace(-0.5, 0.5, 36, device=device).reshape(4, 1, 3, 3)
+    context = TrainingContext(step_number=1, step_data=Z0GeneratorStepData(candidate_patches=candidates))
+    SelectRealPatchesStage(
+        z_level=0, patch_mean_pdf=torch.tensor([[-1., 1.], [1., 1.]], device=device), patches_per_batch=2,
+    ).run(context)
+    real_patches = context.step_data.real_patches.clone()
+    critic_forwards = []
+    handle = discriminator.register_forward_hook(lambda module, inputs, output: critic_forwards.append(output.detach().clone()))
     stage.run(context)
+    handle.remove()
     data = context.step_data
 
     torch.testing.assert_close(data.real_patches, real_patches)
+    assert len(critic_forwards) == 2
+    torch.testing.assert_close(data.generator_adversarial_loss, F.elu(-critic_forwards[1]).mean())
     torch.testing.assert_close(
         data.generator_loss,
         data.generator_adversarial_loss + 0.1 * data.generator_elevation_loss + data.generator_hyperplane_loss,
@@ -197,7 +209,7 @@ def _check_training(device_name: str, constant_field: bool) -> None:
     logged_scalars = {call.args[0]: call.args[1] for call in writer.add_scalar.call_args_list}
     assert set(logged_scalars) == {
         "loss/generator", "loss/generator_adversarial", "loss/generator_elevation",
-        "loss/critic", "loss/critic_wasserstein", "loss/critic_center", "loss/critic_l1", "loss/generator_hyperplane",
+        "loss/critic", "loss/critic_adversarial", "loss/critic_center", "loss/critic_l1", "loss/generator_hyperplane",
         "scores/critic_real_mean", "scores/critic_fake_mean",
     }
     assert logged_scalars["scores/critic_real_mean"] == data.real_scores.mean().item()
@@ -241,34 +253,6 @@ def make_probes(device="cpu"):
         "patch_deviation_divisor": 0.2, "hyperplane_count": 9,
         "directions": torch.eye(9), "projection_means": torch.zeros(9), "projection_stds": torch.ones(9),
     }, z_level=0, patch_size=3).to(device)
-
-
-def test_reference_generation_preserves_pdf_means_and_frozen_model():
-    from terrain_higan.etopo.sampling import PatchMeanSampler
-    from terrain_higan.projects.patch_generator_etopo.models import PatchGenerator
-    from terrain_higan.projects.z0_generator.stages import GenerateReferencePatchesStage
-
-    model = PatchGenerator(patch_size=3, patch_deviation_divisor=0.2)
-    sampler = PatchMeanSampler(torch.tensor([[-1., 0., 1.], [1., 0., 2.]]))
-    stage = GenerateReferencePatchesStage(model, sampler, 32)
-    initial = {key: value.clone() for key, value in model.state_dict().items()}
-    means = sampler.sample(32)
-    with patch.object(sampler, "sample", return_value=means):
-        context = TrainingContext(step_number=1, step_data=Z0GeneratorStepData())
-        stage.run(context)
-        first = context.step_data.real_patches.clone()
-        stage.run(context)
-    patches = context.step_data.real_patches
-    torch.testing.assert_close(patches.mean((2, 3)), means, atol=1e-6, rtol=1e-5)
-    assert not torch.equal(first, patches)
-    assert not patches.requires_grad and not patches.is_inference()
-    assert not model.training and all(not p.requires_grad for p in model.parameters())
-    for key, value in model.state_dict().items():
-        torch.testing.assert_close(value, initial[key], rtol=0, atol=0)
-    # These outputs are valid inputs to trainable critic autograd.
-    critic = PatchCritic("8/3 4/1 1/1")
-    critic(make_probes().normalize(patches), means).sum().backward()
-    assert all(p.grad is None for p in model.parameters())
 
 
 def test_elevation_loss_preserves_sorted_distribution_formula():
@@ -318,7 +302,7 @@ def test_z0_global_clip_matches_inference_and_passes_only_recovery_gradients(raw
     torch.testing.assert_close(head.bias.grad, torch.tensor([expected_gradient]))
 
 
-def test_updates_isolate_critic_weights_and_spectral_norm_buffers():
+def test_updates_isolate_critic_weights():
     torch.manual_seed(34)
     generator = torch.nn.Conv2d(1, 1, 1)
     critic = PatchCritic("8/3 4/1 1/1")
@@ -347,7 +331,7 @@ def test_updates_isolate_critic_weights_and_spectral_norm_buffers():
         stage.run(TrainingContext(step_number=1, step_data=Z0GeneratorStepData(
             real_patches=torch.randn(4, 1, 3, 3),
         )))
-    # The generator forward must not update critic parameters or power-iteration buffers.
+    # The generator forward must not update critic parameters.
     for key, value in critic.state_dict().items():
         torch.testing.assert_close(value, critic_after_update[key], rtol=0, atol=0)
     assert all(parameter.grad is None for parameter in critic.parameters())
@@ -358,7 +342,7 @@ def test_updates_isolate_critic_weights_and_spectral_norm_buffers():
 def test_checkpoint_loader_checks_reference_level_and_normalization(tmp_path):
     from terrain_higan.projects.patch_generator_etopo.models import PatchGenerator
     from terrain_higan.projects.patch_generator_etopo.export import load_patch_generator, save_generator_checkpoint
-    model = PatchGenerator(patch_size=3, patch_deviation_divisor=0.2)
+    model = PatchGenerator(z_level=0, patch_size=3, patch_deviation_divisor=0.2)
     path = tmp_path / "generator.pt"
     save_generator_checkpoint(model, path, z_level=0)
     loaded = load_patch_generator(path, expected_z_level=0)
@@ -409,13 +393,13 @@ def test_cli_exposes_reference_artifacts_and_loss_weights():
     from terrain_higan.projects.z0_generator import train
     with patch.object(train, "train_z0_generator") as launch:
         train.main([
-            "--patch-generator-path", "models/patches/generator.pt",
+            "--base-dir", "data/dataset", "--real-candidates-per-batch", "8192",
             "--patch-mean-pdf-path", "data/pdf.pt", "--hyperplanes-path", "data/planes.pt",
             "--generator-hyperplane-loss-weight", "2.5", "--seed", "13",
             "--generated-images-per-batch", "8", "--patches-per-batch", "2048",
         ])
     config = launch.call_args.kwargs["config"]
-    assert config.patch_generator_path == Path("models/patches/generator.pt")
+    assert config.base_dir == Path("data/dataset") and config.real_candidates_per_batch == 8192
     assert config.patch_mean_pdf_path == Path("data/pdf.pt")
     assert config.hyperplanes_path == Path("data/planes.pt")
     assert config.generator_hyperplane_loss_weight == 2.5 and config.seed == 13
@@ -467,7 +451,7 @@ def test_training_activations_are_leaky_and_negative_features_keep_gradients():
     from terrain_higan.projects.z0_generator.models import Z0Generator
     from terrain_higan.projects.patch_generator_etopo.models import PatchGenerator
     from terrain_higan.inference.models import Z0Generator as InferenceGenerator
-    for model in (Z0Generator(), InferenceGenerator(), PatchGenerator(patch_size=3, patch_deviation_divisor=0.2),
+    for model in (Z0Generator(), InferenceGenerator(), PatchGenerator(z_level=0, patch_size=3, patch_deviation_divisor=0.2),
                   PatchCritic("8/3 4/1 1/1")):
         assert not any(isinstance(module, torch.nn.ReLU) for module in model.modules())
         activations = [module for module in model.modules() if isinstance(module, torch.nn.LeakyReLU)]

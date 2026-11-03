@@ -12,12 +12,12 @@ import torch
 import torch.nn.functional as F
 
 from terrain_higan.etopo.dataloader import DEFAULT_ETOPO_BASE_DIR, _discover_shards
+from terrain_higan.constants import TERRAIN_STATS
 from terrain_higan.etopo.normalization import (
     ELEVATION_MEAN_M,
     ELEVATION_STD_M,
     SYNTHETIC_SOURCE_Z_LEVEL,
     SYNTHETIC_STD_SCALES,
-    UPSCALE_STATS,
     denormalize_elevation,
     normalize_elevation,
     normalize_patch_deviations,
@@ -494,7 +494,7 @@ def fit_patch_hyperplanes(
     flattened = patches.flatten(1)
     if not torch.any(flattened.amax(1) != flattened.amin(1)).item():
         raise ValueError(f"z{z_level}: hyperplane calibration patches have no spatial variation")
-    divisor = UPSCALE_STATS[z_level].patch_deviation_divisor
+    divisor = TERRAIN_STATS[z_level].patch_deviation_divisor
     if z_level == 0:
         deviations = patches - patches.mean(dim=(2, 3), keepdim=True)
         divisor = _find_divisor(deviations.flatten())
@@ -592,7 +592,7 @@ def _analyze_sample(
         patch_deviations = centered[nonflat].flatten()
         estimate = _find_divisor(residuals) if torch.any(ranges > 0).item() else None
         patch_deviation_estimate = _find_divisor(patch_deviations)
-        current = UPSCALE_STATS[z_level]
+        current = TERRAIN_STATS[z_level]
         existing = _sample_distribution(torch.asinh(residuals / current.residual_divisor))
         candidate = _sample_distribution(torch.asinh(residuals / estimate)) if estimate else None
         ratio = None
@@ -1106,18 +1106,18 @@ def write_analysis_report(results: AnalysisResults, output_dir: Path) -> None:
 
 def _print_constants(results: AnalysisResults) -> None:
     estimate = results.normalization_estimate_m
-    print("Candidate constants for review only (existing normalization was used):")
+    print("Candidate constants for terrain_higan/constants.py; review only (existing normalization was used):")
     if estimate:
         print(f"ELEVATION_MEAN_M: float = {estimate.mean:.9f}")
         print(f"ELEVATION_STD_M: float = {estimate.stddev:.9f}")
     else:
         print("Universal normalization estimate unavailable: z10 was not selected")
-    print("UPSCALE_STAT_ROWS = [")
+    print("TERRAIN_STAT_ROWS = [")
     by_level = {level.z_level: level for level in results.levels}
-    for z in range(len(UPSCALE_STATS)):
+    for z in range(len(TERRAIN_STATS)):
         level = by_level.get(z)
         if level is None:
-            stats = UPSCALE_STATS[z]
+            stats = TERRAIN_STATS[z]
             row = [getattr(stats, item.name) for item in fields(stats) if item.name != "z_level"]
             note = "existing row; not analyzed"
         else:

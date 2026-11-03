@@ -2,7 +2,6 @@
 
 import torch
 from torch import nn
-from torch.nn.utils.parametrizations import spectral_norm
 
 from terrain_higan.models import deep_conv2d, parse_conv2d_layer_spec
 from terrain_higan.models.context_aware_conv2d import ContextAwareConv2d
@@ -34,14 +33,8 @@ class PatchCritic(nn.Module):
             nn.LeakyReLU(),
             *deep_conv2d(first_channels, " ".join(remaining_specs), activation=nn.LeakyReLU)[:-1],
         )
-        self.first_layer.conv = spectral_norm(self.first_layer.conv)
-        # The shared context layer starts with zero modulation weights. Spectral
-        # normalization is undefined for that zero matrix, so start nonzero here.
+        # Activate elevation conditioning from the start of training.
         nn.init.normal_(self.first_layer.linear.weight, std=0.02)
-        self.first_layer.linear = spectral_norm(self.first_layer.linear)
-        for layer in self.network[:-1]:
-            if isinstance(layer, nn.Conv2d):
-                spectral_norm(layer)
 
     def forward(self, normalized_patches: torch.Tensor, target_elevation: torch.Tensor) -> torch.Tensor:
         """Return [B, C*H*W] scores, preserving all configured output positions."""

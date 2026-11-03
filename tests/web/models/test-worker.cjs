@@ -74,7 +74,7 @@ const ort = demoRequire("onnxruntime-node");
   );
   const { onnx } = require(schema);
   const noise = await api.upscalerNoise(4829347n, 10, 0, 0, 24, 24);
-  // Measured residual divisor, elevation bounds, and residual bounds from UPSCALE_STAT_ROWS.
+  // Measured residual divisor, elevation bounds, and residual bounds from TERRAIN_STAT_ROWS.
   const residualStats = [
     [
       0.0032727053800782266, -3.4554131031036377, 4.4300537109375, -1.5577173233032227,

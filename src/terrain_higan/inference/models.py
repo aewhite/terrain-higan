@@ -4,13 +4,14 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as functional
 
+from terrain_higan.constants import TERRAIN_STATS
 from terrain_higan.models import deep_conv2d
 from terrain_higan.models.upscaling import (
     UPSCALER_LAYER_SPECS,
     mean_preserving_bilinear_2x,
 )
 
-from .constants import SIN_COS_FREQUENCIES, UPSCALE_SETTINGS, UPSCALER_SHRINK, Z0_OUTPUT_RANGE_M, residual_scale
+from .constants import SIN_COS_FREQUENCIES, UPSCALER_SHRINK, Z0_OUTPUT_RANGE_M, residual_scale
 from .units import normalize_elevation
 
 
@@ -49,11 +50,11 @@ class Upscaler(nn.Module):
             nn.Conv2d(layer_channels[-1], 1, kernel_size=1),
         )
         self._checkpoint_zoom = checkpoint_zoom
-        settings = UPSCALE_SETTINGS[checkpoint_zoom]
-        self._output_min = settings.elevation_min
-        self._output_max = settings.elevation_max
-        self._residual_min = settings.residual_min
-        self._residual_max = settings.residual_max
+        stats = TERRAIN_STATS[checkpoint_zoom]
+        self._output_min = stats.dataset_minimum_value
+        self._output_max = stats.dataset_maximum_value
+        self._residual_min = stats.dataset_minimum_raw_residual
+        self._residual_max = stats.dataset_maximum_raw_residual
 
     def forward(self, input_map: torch.Tensor, noise: torch.Tensor, *, destination_zoom: int) -> torch.Tensor:
         if noise.shape[1] != 4:

@@ -2,11 +2,11 @@
 
 The generator encodes spatial noise and coordinates into an elevation-conditioned
 context vector, then conditions local convolutions on that vector and elevation.
-It enforces the requested mean after inverse sinh, clips global elevations, and
+It enforces the requested mean after inverse sinh, clips to the zoom's pixel bounds, and
 provides consistent elevation-space and asinh-space patches for training.
 The critic keeps normalized residual patches spatial and conditions its first
-convolution on target elevation. All critic feature weights use spectral
-normalization; the final score convolution remains unnormalized.
+convolution on target elevation. Critic convolutions and the context projection
+use ordinary unnormalized weights, with an unrestricted final score convolution.
 """
 
 import math
@@ -18,7 +18,7 @@ from terrain_higan.models.patch_critic import PatchCritic
 from terrain_higan.models import deep_conv2d, parse_conv2d_layer_spec
 from terrain_higan.models.context_aware_conv2d import ContextAwareConv2d
 from terrain_higan.models.responsive_clipper import ResponsiveClipper
-from terrain_higan.etopo.normalization import generator_output_clip_range
+from terrain_higan.etopo.normalization import level_elevation_clip_range
 from terrain_higan.projects.patch_generator_etopo.config import (
     DEFAULT_GENERATOR_LAYER_SPECS, ENCODER_LAYER_SPECS_BY_PATCH_SIZE, validate_generator_layout,
 )
@@ -28,10 +28,12 @@ class PatchGenerator(nn.Module):
     coordinates: torch.Tensor
 
     def __init__(
-        self, *, patch_size: int, patch_deviation_divisor: float, encoder_layer_specs: str | None = None,
+        self, *, z_level: int, patch_size: int, patch_deviation_divisor: float, encoder_layer_specs: str | None = None,
         generator_layer_specs: str = DEFAULT_GENERATOR_LAYER_SPECS, normalized_clip: float = 5.0,
     ) -> None:
         super().__init__()
+        self.z_level = z_level
+        elevation_bounds = level_elevation_clip_range(z_level)
         if not math.isfinite(patch_deviation_divisor) or patch_deviation_divisor <= 0:
             raise ValueError("patch_deviation_divisor must be finite and positive")
         if encoder_layer_specs is None:
@@ -71,7 +73,7 @@ class PatchGenerator(nn.Module):
             *deep_conv2d(channels, " ".join(remaining_specs), activation=nn.LeakyReLU)[:-1],
         )
         self.clipper = ResponsiveClipper(-normalized_clip, normalized_clip)
-        self.elevation_clipper = ResponsiveClipper(*generator_output_clip_range())
+        self.elevation_clipper = ResponsiveClipper(*elevation_bounds)
 
     def forward(
         self, noise: torch.Tensor, target_elevation: torch.Tensor,
@@ -81,7 +83,7 @@ class PatchGenerator(nn.Module):
         Noise is [B, 1, H+4, W+4], targets are [B, 1], patches are [B, 1, H, W],
         and drift is [B, 1, 1, 1] in universal normalized elevation units.
         Drift retains gradients so training can penalize the discarded offset.
-        Global elevation clipping after mean correction can change the final mean.
+        Zoom-specific elevation clipping after mean correction can change the final mean.
         """
         inputs = torch.cat((noise, self.coordinates.expand(noise.shape[0], -1, -1, -1)), dim=1)
         encoded = self.encoder(self.encoder_first_layer(inputs, target_elevation)).flatten(start_dim=1)

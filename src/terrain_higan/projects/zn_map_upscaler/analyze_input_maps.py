@@ -133,7 +133,6 @@ def _sample_patch_means(
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--z-level", type=int, required=True)
-    parser.add_argument("--real-dataset-z-level", type=int)
     parser.add_argument("--maps-dir", type=Path, default=DEFAULT_MAPS_DIR)
     parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT_DIR)
     parser.add_argument("--patches-per-map", type=int, default=DEFAULT_PATCHES_PER_MAP)
@@ -142,7 +141,6 @@ def main() -> None:
     args = parser.parse_args()
     config = ZnUpscalerConfig(
         z_level=args.z_level,
-        real_dataset_z_level=args.real_dataset_z_level,
     )
     analysis = analyze_input_maps(
         z_level=args.z_level,

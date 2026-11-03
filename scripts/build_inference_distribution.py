@@ -45,6 +45,7 @@ def stage_project(stage: Path, weights_dir: Path, license_file: Path | None = No
     package = stage / "src" / "terrain_higan"
     package.mkdir(parents=True)
     shutil.copy2(ROOT / "src/terrain_higan/__init__.py", package / "__init__.py")
+    shutil.copy2(ROOT / "src/terrain_higan/constants.py", package / "constants.py")
     shutil.copytree(
         ROOT / "src/terrain_higan/inference", package / "inference",
         ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "weights"),
@@ -94,7 +95,7 @@ def inspect_wheel(wheel: Path) -> None:
                 raise ValueError(f"Wheel checksum mismatch: {record['path']}")
         for name in names:
             if name.startswith("terrain_higan/") and not (
-                name == "terrain_higan/__init__.py" or name == "terrain_higan/demos/__init__.py"
+                name in {"terrain_higan/__init__.py", "terrain_higan/constants.py", "terrain_higan/demos/__init__.py"}
                 or name.startswith("terrain_higan/inference/")
                 or name in {"terrain_higan/models/__init__.py", "terrain_higan/models/builders.py", "terrain_higan/models/upscaling.py"}
                 or name.startswith("terrain_higan/demos/map_to_image/")

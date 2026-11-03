@@ -57,7 +57,7 @@ capture writes files named `steps_<first>_<last>`:
   window, the last equally sized unrecorded wait window and their time ratio.
 
 `ProfilerStep#0` corresponds to training step 1. Named ranges start with `zn/`.
-The real-patch loader and input-map loader each use a separate CUDA stream.
+The input-map and ETOPO patch loaders use separate CUDA streams. Real candidates are selected with inverse-PDF weights on the training stream.
 Input maps use one coordinator with a sequential file/sample cursor and
 `input_map_loading_workers` CPU staging workers (default 2). Distinct file buffers
 are filled in parallel and consumed in order through two reusable pinned buffer
@@ -65,10 +65,10 @@ sets, with one batch prefetched ahead. Look for pinned HtoD
 copies on the input-map stream overlapping training kernels. The single reader
 advances sequentially through samples and files across batches, wrapping only
 at the pool boundary; the two buffer sets share that cursor. Partially consumed
-files remain on the device until exhausted without another read/upload. Main-thread ranges
-do not include background worker internals. The real-patch loader's range includes
-its next CPU-batch fetch; DataLoader worker internals are outside the main-process
-trace. Startup PDF analysis, export probing, and final exports/materialization
+files remain on the device until exhausted without another read/upload. Main-thread ranges do not include background worker internals.
+Real patch transfer is attributed to `stage/PatchLoaderStage` and PDF selection to
+`stage/SelectRealPatchesStage`. Canonical normalization uses
+`train/patch_normalization`, and projection/sort work uses `train/hyperplanes`. Startup PDF analysis, export probing, and final exports/materialization
 are outside the capture.
 
 ## Interpretation

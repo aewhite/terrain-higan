@@ -234,7 +234,7 @@ def test_training_cli_forwards_tensorboard_options(monkeypatch):
     monkeypatch.setattr(main.tensorboard_helpers, "start_tensorboard_detached", launch)
     main.main(["--tensorboard-host", "127.0.0.1", "--tensorboard-port", "6013"])
     launch.assert_called_once_with(host="127.0.0.1", port=6013)
-    assert [call.args[0].z_level for call in patches.call_args_list] == list(range(21))
+    patches.assert_not_called()
     assert [call.args[0].z_level for call in main.train_zn_map_upscaler.call_args_list] == list(range(1, 21))
 
 

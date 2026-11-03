@@ -97,7 +97,9 @@ class Z0GeneratorExportTest(unittest.TestCase):
             },
             "elevation_normalization": {"mean_m": ELEVATION_MEAN_M, "std_m": ELEVATION_STD_M},
             "reference_source": {
-                "patch_generator": str(self.config.patch_generator_path),
+                "type": "etopo_shards",
+                "base_dir": str(self.config.base_dir),
+                "z_level": self.config.z_level,
                 "patch_mean_pdf": str(self.config.patch_mean_pdf_path),
                 "hyperplanes": str(self.config.hyperplanes_path),
             },
