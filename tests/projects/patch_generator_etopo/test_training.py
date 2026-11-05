@@ -48,10 +48,13 @@ def test_selection_pairs_real_means_with_generated_conditioning(z_level):
     data = PatchGeneratorStepData()
     data.candidate_patches = candidates
     indices = torch.tensor([5, 0, 3])
-    with patch("terrain_higan.projects.patch_generator_etopo.stages.select_pdf_weighted_patches", return_value=indices):
+    with (
+        patch("terrain_higan.projects.patch_generator_etopo.stages.select_pdf_weighted_patches", return_value=indices),
+        patch("torch.randint", return_value=torch.full((3, 1, 1, 1), 4)),
+    ):
         SelectPatchesStage(config, torch.ones(2, 3)).run(TrainingContext(1, data))
     expected = real_targets(candidates, z_level)[indices]
-    torch.testing.assert_close(data.real_patches, expected)
+    torch.testing.assert_close(data.real_patches, expected.flip(-1))
     torch.testing.assert_close(data.target_elevation, expected.mean((2, 3)))
 
 

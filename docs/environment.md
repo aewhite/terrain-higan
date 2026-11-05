@@ -83,8 +83,10 @@ Dataset maintenance scripts accept `--base-dir` and share the same dataset root.
 
 The training shard reader requires exactly one DataLoader worker and uses CUDA
 prefetching.
-Z0 requires real z0 ETOPO shards and the analysis-exported mean PDF and
-hyperplanes. It uses capped inverse-PDF selection from real candidates. See the [z0 training README](../src/terrain_higan/projects/z0_generator/README.md)
+Z0 defaults to frozen patch-generator references with PDF-sampled target means.
+It requires the analysis-exported z0 mean PDF and hyperplanes. Use
+`--reference-source real` for capped inverse-PDF selection from ETOPO shards.
+See the [z0 training README](../src/terrain_higan/projects/z0_generator/README.md)
 for source-artifact overrides. Z0 exposes `--generated-size`,
 `--generated-images-per-batch`, and `--patches-per-batch` to control field memory
 and crop density, plus `--num-steps`. Defaults use four fields with 256 crops
@@ -96,9 +98,12 @@ divisibility constraints. `--input-maps-per-batch` controls predecessor-map cand
 512 input maps and produces 512 matched fake/reference patches for training; it must
 not exceed the candidate count. Defaults are two loading workers and separate
 post-training map-generation batches of 512; smaller GPUs may require smaller values.
-Upscaler references come from ETOPO shards selected using the target zoom's mean
-PDF. Synthetic z11-z20 targets use scaled z10 patches. Supply matching zN PDFs and
-hyperplanes; neither z0 nor upscaler training requires a patch-generator checkpoint.
+Upscaler references default to the target zoom's frozen patch generator, conditioned
+on detached means of selected predecessor metric crops. Use `--reference-source real`
+for PDF-selected ETOPO patches; synthetic z11-z20 real targets use scaled z10 patches.
+Both sources require matching zN hyperplanes. Frozen checkpoints default to
+`<models>/patch_generator_etopo/zN/latest/generator.pt`; use `--patch-generator-path`
+to override. Real mode does not require a frozen checkpoint.
 See the [upscaler README](../src/terrain_higan/projects/zn_map_upscaler/README.md)
 for artifact overrides and objectives. Analysis and map generation also expose
 batch-size and device options.

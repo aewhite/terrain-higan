@@ -182,6 +182,7 @@ def test_resource_cli_controls_reach_upscaler_config(monkeypatch):
         "--device", "cuda:1", "--input-maps-per-batch", "1024",
         "--patches-per-batch", "128",
         "--input-map-loading-workers", "1", "--input-map-generation-batch-size", "64",
+        "--model-layer-specs", "8/3 c8/k3/d2 shuffle/2 4/3 2/3 1/1",
     ])
     config = launch.call_args.args[0]
     assert config.device == "cuda:1"
@@ -189,6 +190,7 @@ def test_resource_cli_controls_reach_upscaler_config(monkeypatch):
     assert config.patches_per_batch == 128
     assert config.input_map_loading_workers == 1
     assert config.input_map_generation_batch_size == 64
+    assert config.model_layer_specs == "8/3 c8/k3/d2 shuffle/2 4/3 2/3 1/1"
 
 
 @pytest.mark.parametrize("selected_count", [0, -1, 9])
@@ -223,19 +225,23 @@ def test_upscaler_cli_uses_config_defaults_and_explicit_level_overrides(monkeypa
     assert config.minimum_steps == 12345
 
 
-def test_training_cli_forwards_tensorboard_options(monkeypatch):
+@pytest.mark.parametrize("source", ["frozen", "real"])
+def test_training_cli_forwards_tensorboard_options_and_reference_source(monkeypatch, source):
     from terrain_higan import main
 
     monkeypatch.setattr(main, "setup_pytorch", Mock())
     monkeypatch.setattr(main, "train_zn_map_upscaler", Mock())
+    monkeypatch.setattr(main, "train_z0_generator", Mock())
     patches = Mock()
     monkeypatch.setattr(main, "train_patch_generator", patches)
     launch = Mock()
     monkeypatch.setattr(main.tensorboard_helpers, "start_tensorboard_detached", launch)
-    main.main(["--tensorboard-host", "127.0.0.1", "--tensorboard-port", "6013"])
+    main.main(["--tensorboard-host", "127.0.0.1", "--tensorboard-port", "6013", "--reference-source", source])
     launch.assert_called_once_with(host="127.0.0.1", port=6013)
-    patches.assert_not_called()
-    assert [call.args[0].z_level for call in main.train_zn_map_upscaler.call_args_list] == list(range(1, 21))
+    assert [call.args[0].z_level for call in patches.call_args_list] == list(range(11))
+    assert [call.args[0].z_level for call in main.train_zn_map_upscaler.call_args_list] == list(range(1, 11))
+    assert main.train_z0_generator.call_args.kwargs["config"].reference_source == source
+    assert all(call.args[0].reference_source == source for call in main.train_zn_map_upscaler.call_args_list)
 
 
 @pytest.mark.parametrize("arguments,overrides,expected_source,expected_destination", [

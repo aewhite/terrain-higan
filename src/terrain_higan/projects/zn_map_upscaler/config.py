@@ -2,7 +2,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from terrain_higan.constants import TERRAIN_STATS
+from terrain_higan.constants import DEFAULT_HYPERPLANE_LOSS_WEIGHT, TERRAIN_STATS, upscaler_sin_cos_frequencies
 from terrain_higan.etopo.dataloader import DEFAULT_ETOPO_BASE_DIR
 from terrain_higan.models.zn_training_constants import PATCH_SIZES
 from terrain_higan.models.patch_critic import CRITIC_LAYER_SPECS_BY_PATCH_SIZE
@@ -27,8 +27,6 @@ class ZnUpscalerLevelConfig:
 
     z_level: int
     super_scaler: bool = False
-    model_layer_channels: tuple[int, ...] = (256, 256, 32, 16)
-    residual_block_mean_loss_multiplier: float = 1.0
 
     @property
     def level_name(self) -> str:
@@ -39,30 +37,13 @@ class ZnUpscalerLevelConfig:
         return PATCH_SIZES[self.z_level]
 
 
-Z_LEVEL_CONFIGS = (
-        [
-            ZnUpscalerLevelConfig(1, residual_block_mean_loss_multiplier=1.00),
-            ZnUpscalerLevelConfig(2, residual_block_mean_loss_multiplier=1.00),
-            ZnUpscalerLevelConfig(3, residual_block_mean_loss_multiplier=1.00),
-            ZnUpscalerLevelConfig(4, residual_block_mean_loss_multiplier=1.0),
-            ZnUpscalerLevelConfig(5),
-            ZnUpscalerLevelConfig(6),
-            ZnUpscalerLevelConfig(7),
-            ZnUpscalerLevelConfig(8),
-            ZnUpscalerLevelConfig(9),
-            ZnUpscalerLevelConfig(10),
-        ] + [
-            ZnUpscalerLevelConfig(
-                z_level,
-                super_scaler=True,
-            )
-            for z_level in range(11, 21)
-        ]
-)
+Z_LEVEL_CONFIGS = [ZnUpscalerLevelConfig(z_level, super_scaler=z_level > 10) for z_level in range(1, 21)]
 
 
 @dataclass(frozen=True)
 class ZnUpscalerConfig:
+    """Per-run model architecture, loss weights, optimization, and data settings."""
+
     z_level: int = 1
     device: str = "cuda"
     num_steps: int = 250_000
@@ -76,17 +57,22 @@ class ZnUpscalerConfig:
     profile_memory: bool = False
     profile_stacks: bool = False
     profile_only: bool = False
+    # Model, optimizer, and loss settings are configured together for each run.
+    model_layer_specs: str = "c256/k3 c256/k3/d2 shuffle/2 c64/k3 c16/k3 c4/k1 c1/k1"
     learning_rate: float = 1e-4
     adam_betas: tuple[float, float] = (0.0, 0.9)
-    generator_hyperplane_loss_weight: float = 0.1
-    critic_center_loss_weight: float = 1.0
-    critic_l1_loss_weight: float = 0.01
-    base_dir: Path = DEFAULT_ETOPO_BASE_DIR
-    patch_mean_pdf_path: Path | None = None
-    hyperplanes_path: Path | None = None
+    generator_hyperplane_loss_weight: float = DEFAULT_HYPERPLANE_LOSS_WEIGHT
     generator_residual_bounds_loss_weight: float = 1.00
     # Legacy name: this weight now applies to whole-map residual means.
     generator_residual_block_mean_loss_weight: float = 0.1
+    generator_parent_mean_loss_weight: float = 0.1
+    critic_center_loss_weight: float = 1.0
+    critic_l1_loss_weight: float = 0.01
+    base_dir: Path = DEFAULT_ETOPO_BASE_DIR
+    reference_source: str = "frozen"
+    patch_generator_path: Path | None = None
+    patch_mean_pdf_path: Path | None = None
+    hyperplanes_path: Path | None = None
     inverse_pdf_weight_central_fraction: float = 0.95
     inverse_pdf_weight_cap_stddevs: float = 5.0
     log_every_steps: int = 100
@@ -109,8 +95,14 @@ class ZnUpscalerConfig:
     z0_minimum_noise_size: int = Z0_MINIMUM_NOISE_SIZE
 
     def __post_init__(self) -> None:
-        if min(self.generator_hyperplane_loss_weight, self.critic_center_loss_weight, self.critic_l1_loss_weight) < 0:
-            raise ValueError("Hyperplane and critic regularizer weights must be nonnegative")
+        if self.reference_source not in ("frozen", "real"):
+            raise ValueError("reference_source must be 'frozen' or 'real'")
+        if self.patch_generator_path is None:
+            object.__setattr__(self, "patch_generator_path", self.model_dir.parent / "patch_generator_etopo"
+                               / f"z{self.z_level}" / "latest/generator.pt")
+        if min(self.generator_hyperplane_loss_weight, self.generator_parent_mean_loss_weight,
+               self.critic_center_loss_weight, self.critic_l1_loss_weight) < 0:
+            raise ValueError("Hyperplane, parent mean, and critic regularizer weights must be nonnegative")
         if self.patch_mean_pdf_path is None:
             object.__setattr__(self, "patch_mean_pdf_path", self.analysis_dir / f"z{self.z_level}_patch_mean_pdf.pt")
         if self.hyperplanes_path is None:
@@ -205,8 +197,8 @@ class ZnUpscalerConfig:
         return stats.dataset_minimum_raw_residual, stats.dataset_maximum_raw_residual
 
     @property
-    def model_layer_channels(self) -> tuple[int, ...]:
-        return self.level_config.model_layer_channels
+    def sin_cos_frequencies(self) -> tuple[float, float]:
+        return upscaler_sin_cos_frequencies(TERRAIN_STATS[self.stats_z_level].patch_deviation_divisor)
 
     @property
     def critic_layer_specs(self) -> str:

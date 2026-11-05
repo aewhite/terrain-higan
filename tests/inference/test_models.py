@@ -1,3 +1,5 @@
+import json
+
 import torch
 import pytest
 from safetensors.torch import save_file
@@ -18,19 +20,27 @@ def test_z0_generator_uses_current_checkpoint_layout() -> None:
 
 
 def test_inference_upscaler_returns_elevation_only() -> None:
-    model = Upscaler(checkpoint_zoom=1, layer_channels=(8, 8, 8, 8))
+    model = Upscaler(checkpoint_zoom=1, layer_specs="c8/k3 c8/k3/d2 shuffle/2 c8/k3 c8/k3 c1/k1")
     output = model(torch.randn(2, 1, 16, 17), torch.randn(2, 4, 16, 17), destination_zoom=1)
 
     assert isinstance(output, torch.Tensor)
     assert tuple(output.shape) == (2, 1, 16, 18)
 
 
-def test_inference_loader_preserves_current_checkpoint(tmp_path) -> None:
-    training_model = ZnUpscalerModel(z_level=1, layer_channels=(8, 8, 4, 2)).eval()
+@pytest.mark.parametrize("layer_specs", [
+    "c8/k3 c8/k3/d2 shuffle/2 c4/k3 c2/k3 c1/k1",
+    "c8/k3 c8/k3/d2 shuffle/2 c4/k3 c3/k3 c2/k1 c1/k1",
+])
+def test_inference_loader_preserves_current_checkpoint(tmp_path, layer_specs) -> None:
+    training_model = ZnUpscalerModel(z_level=1, layer_specs=layer_specs).eval()
     path = tmp_path / "upscaler.safetensors"
-    save_file(training_model.state_dict(), path)
+    save_file(training_model.state_dict(), path, metadata={
+        "layer_specs": training_model.layer_specs,
+        "sin_cos_frequencies": json.dumps(training_model.sin_cos_frequencies),
+    })
 
     loaded = load_upscaler(path, checkpoint_zoom=1)
+    assert loaded.sin_cos_frequencies == training_model.sin_cos_frequencies
 
     input_map = torch.randn(2, 1, 13, 15) * 0.01
     noise = torch.randn(2, 4, 13, 15)
@@ -40,9 +50,29 @@ def test_inference_loader_preserves_current_checkpoint(tmp_path) -> None:
     )
 
 
+def test_inference_loader_uses_complete_layer_spec_metadata(tmp_path) -> None:
+    # Move the extra 1x1 feature layer before the last two 3x3 convolutions.
+    # Loading must obey the stored spec, including the convolution kernel order.
+    layer_specs = "8/3 c8/k3/d2 shuffle/2 4/1 3/3 2/3 1/1"
+    frequencies = (0.37, 2.96)
+    training = ZnUpscalerModel(z_level=1, layer_specs=layer_specs, sin_cos_frequencies=frequencies).eval()
+    path = tmp_path / "upscaler.safetensors"
+    save_file(training.state_dict(), path, metadata={
+        "layer_specs": layer_specs, "sin_cos_frequencies": json.dumps(frequencies),
+    })
+    loaded = load_upscaler(path, checkpoint_zoom=1)
+    assert loaded.layer_specs == layer_specs
+    assert loaded.sin_cos_frequencies == frequencies
+    assert isinstance(training._network[-1], torch.nn.Conv2d)
+    assert training._network[-1].out_channels == 1
+    parents = torch.randn(2, 1, 13, 15) * 0.01
+    noise = torch.randn(2, 4, 13, 15)
+    torch.testing.assert_close(loaded(parents, noise, destination_zoom=1), training(parents, noise), rtol=0, atol=1e-6)
+
+
 @pytest.mark.parametrize("zoom", range(1, 21))
 def test_inference_uses_shared_terrain_statistics(zoom: int) -> None:
-    model = Upscaler(checkpoint_zoom=zoom, layer_channels=(8, 8, 8, 8))
+    model = Upscaler(checkpoint_zoom=zoom, layer_specs="c8/k3 c8/k3/d2 shuffle/2 c8/k3 c8/k3 c1/k1")
     stats = TERRAIN_STATS[zoom]
     assert residual_scale(zoom) == stats.residual_divisor
     assert model._residual_min == stats.dataset_minimum_raw_residual
@@ -52,8 +82,8 @@ def test_inference_uses_shared_terrain_statistics(zoom: int) -> None:
 
 @pytest.mark.parametrize("zoom", range(1, 21))
 def test_inference_upscaler_matches_training_model(zoom: int) -> None:
-    training_model = ZnUpscalerModel(z_level=zoom, layer_channels=(8, 8, 8, 8)).eval()
-    inference_model = Upscaler(checkpoint_zoom=zoom, layer_channels=(8, 8, 8, 8)).eval()
+    training_model = ZnUpscalerModel(z_level=zoom, layer_specs="c8/k3 c8/k3/d2 shuffle/2 c8/k3 c8/k3 c1/k1").eval()
+    inference_model = Upscaler(checkpoint_zoom=zoom, layer_specs="c8/k3 c8/k3/d2 shuffle/2 c8/k3 c8/k3 c1/k1").eval()
     inference_model.load_state_dict(training_model.state_dict())
     input_map = torch.randn(1, 1, 16, 17)
     noise = torch.randn(1, 4, 16, 17)

@@ -56,7 +56,7 @@ class MapMaterializationTest(unittest.TestCase):
                 source_dir.mkdir()
                 source_maps = np.random.default_rng(3).normal(0, 0.01, (3, 1, map_size, map_size)).astype(np.float32)
                 np.save(source_dir / "maps_000000.npy", source_maps)
-                model = ZnUpscalerModel(z_level=1, layer_channels=(4, 4, 4, 4)).eval()
+                model = ZnUpscalerModel(z_level=1, layer_specs="c4/k3 c4/k3/d2 shuffle/2 c4/k3 c4/k3 c1/k1").eval()
                 source = MapBatchSource(source_dir, map_size=map_size)
                 torch.manual_seed(7)
                 expected = []

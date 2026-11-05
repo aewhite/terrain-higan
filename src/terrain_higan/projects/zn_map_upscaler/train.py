@@ -16,6 +16,7 @@ from terrain_higan.projects.zn_map_upscaler.generate_input_maps import generate_
 from terrain_higan.projects.zn_map_upscaler.models import ZnUpscalerModel
 from terrain_higan.models.patch_critic import PatchCritic
 from terrain_higan.training.patch_loader_stage import PatchLoaderStage
+from terrain_higan.training.generated_patches import GenerateReferencePatchesStage, load_reference_generator
 from terrain_higan.training.real_patches import SelectRealPatchesStage
 from terrain_higan.training.patch_hyperplanes import PatchHyperplanes
 from terrain_higan.projects.zn_map_upscaler.profiling import (
@@ -52,12 +53,23 @@ def train_zn_map_upscaler(config: ZnUpscalerConfig) -> None:
 def _train_and_save(config: ZnUpscalerConfig) -> None:
     validate_profile_device(config)
     device = torch.device(config.device)
-    base_dir = config.base_dir.resolve(strict=True)
-    pdf_path = config.patch_mean_pdf_path.resolve(strict=True)
     hyperplanes_path = config.hyperplanes_path.resolve(strict=True)
     probes = PatchHyperplanes.load(hyperplanes_path, z_level=config.z_level, patch_size=config.patch_size).to(device)
-    _discover_shards(base_dir, config.dataset_z_level, config.patch_size)
-    patch_mean_pdf = load_patch_mean_pdf(pdf_path, device=device)
+    reference_config = {"hyperplanes_path": hyperplanes_path}
+    patch_mean_pdf = None
+    if config.reference_source == "frozen":
+        checkpoint_path = config.patch_generator_path.resolve(strict=True)
+        reference_generator = load_reference_generator(
+            checkpoint_path, z_level=config.z_level, patch_size=config.patch_size,
+            probes=probes, device=device,
+        )
+        reference_config["patch_generator_path"] = checkpoint_path
+    else:
+        base_dir = config.base_dir.resolve(strict=True)
+        pdf_path = config.patch_mean_pdf_path.resolve(strict=True)
+        _discover_shards(base_dir, config.dataset_z_level, config.patch_size)
+        patch_mean_pdf = load_patch_mean_pdf(pdf_path, device=device)
+        reference_config.update(base_dir=base_dir, patch_mean_pdf_path=pdf_path)
     analyze_training_input_maps(config, device)
     input_map_patch_mean_pdf = load_patch_mean_pdf(
         config.input_map_patch_mean_pdf_path,
@@ -65,7 +77,8 @@ def _train_and_save(config: ZnUpscalerConfig) -> None:
     )
     model = ZnUpscalerModel(
         z_level=config.stats_z_level,
-        layer_channels=config.model_layer_channels,
+        layer_specs=config.model_layer_specs,
+        sin_cos_frequencies=config.sin_cos_frequencies,
     ).to(device)
     critic = PatchCritic(config.critic_layer_specs).to(device)
     _probe_model_save(model, config)
@@ -82,11 +95,13 @@ def _train_and_save(config: ZnUpscalerConfig) -> None:
     if not config.profile_only:
         config.model_run_dir.mkdir(parents=True, exist_ok=True)
         training_config = asdict(config)
-        training_config.update(base_dir=base_dir, patch_mean_pdf_path=pdf_path, hyperplanes_path=hyperplanes_path)
+        training_config.update(reference_config)
+        training_config["sin_cos_frequencies"] = model.sin_cos_frequencies
         (config.model_run_dir / "training_config.json").write_text(json.dumps(training_config, default=str, indent=2) + "\n")
         torch.save(torch.load(hyperplanes_path, weights_only=True, map_location="cpu"),
                    config.model_run_dir / "patch_hyperplanes.pt")
-        torch.save(patch_mean_pdf.cpu(), config.model_run_dir / "patch_mean_pdf.pt")
+        if patch_mean_pdf is not None:
+            torch.save(patch_mean_pdf.cpu(), config.model_run_dir / "patch_mean_pdf.pt")
     writer = SummaryWriter(config.run_dir)
 
     (config.run_dir / VALID_RUN_MARKER_FILE).touch()
@@ -108,19 +123,24 @@ def _train_and_save(config: ZnUpscalerConfig) -> None:
             inverse_pdf_weight_cap_stddevs=config.inverse_pdf_weight_cap_stddevs,
             device=device,
         )
-        stages = [
-            input_map_stage,
-            PatchLoaderStage(
-                z_level=config.dataset_z_level, patch_size=config.patch_size,
-                patches_per_batch=config.input_maps_per_batch, target_attr="candidate_patches",
-                base_dir=base_dir, device=device,
-            ),
-            SelectRealPatchesStage(
-                z_level=config.z_level, patch_mean_pdf=patch_mean_pdf, patches_per_batch=config.patches_per_batch,
-                central_fraction=config.inverse_pdf_weight_central_fraction,
-                cap_stddevs=config.inverse_pdf_weight_cap_stddevs,
-            ),
-        ]
+        stages = [input_map_stage]
+        if config.reference_source == "frozen":
+            stages.append(GenerateReferencePatchesStage(
+                reference_generator, patches_per_batch=config.patches_per_batch,
+            ))
+        else:
+            stages.extend([
+                PatchLoaderStage(
+                    z_level=config.dataset_z_level, patch_size=config.patch_size,
+                    patches_per_batch=config.input_maps_per_batch, target_attr="candidate_patches",
+                    base_dir=base_dir, device=device,
+                ),
+                SelectRealPatchesStage(
+                    z_level=config.z_level, patch_mean_pdf=patch_mean_pdf, patches_per_batch=config.patches_per_batch,
+                    central_fraction=config.inverse_pdf_weight_central_fraction,
+                    cap_stddevs=config.inverse_pdf_weight_cap_stddevs,
+                ),
+            ])
         stages.extend([
             ZnUpscalerTrainStage(
                 model=model,
@@ -135,11 +155,9 @@ def _train_and_save(config: ZnUpscalerConfig) -> None:
                 critic_center_loss_weight=config.critic_center_loss_weight,
                 critic_l1_loss_weight=config.critic_l1_loss_weight,
                 residual_bounds_loss_weight=config.generator_residual_bounds_loss_weight,
-                residual_block_mean_loss_weight=(
-                    config.generator_residual_block_mean_loss_weight
-                    * config.level_config.residual_block_mean_loss_multiplier
-                ),
+                residual_block_mean_loss_weight=config.generator_residual_block_mean_loss_weight,
                 residual_limits=config.residual_limits,
+                parent_mean_loss_weight=config.generator_parent_mean_loss_weight,
             ),
             loss_trend,
             ZnUpscalerTensorBoardStage(
@@ -148,6 +166,7 @@ def _train_and_save(config: ZnUpscalerConfig) -> None:
                 log_every_steps=config.log_every_steps,
                 image_every_steps=config.image_every_steps,
                 critic_extreme_patch_count=config.critic_extreme_patch_count,
+                sin_cos_frequencies=model.sin_cos_frequencies,
             ),
             ZnUpscalerLargeMapPreviewStage(
                 writer,
@@ -199,7 +218,6 @@ def _probe_model_save(model: ZnUpscalerModel, config: ZnUpscalerConfig) -> None:
         load_zn_map_upscaler(
             probe_paths[0],
             z_level=config.stats_z_level,
-            layer_channels=config.model_layer_channels,
         )
 
 
@@ -277,8 +295,11 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--profile-stacks", action="store_true", help="Record operator source call stacks")
     parser.add_argument("--profile-only", action="store_true", help="Stop after capture without saving trained models or rebuilding maps")
     parser.add_argument("--base-dir", type=Path, default=defaults.base_dir)
+    parser.add_argument("--reference-source", choices=("frozen", "real"), default=defaults.reference_source)
+    parser.add_argument("--patch-generator-path", type=Path)
     parser.add_argument("--patch-mean-pdf-path", type=Path)
     parser.add_argument("--hyperplanes-path", type=Path)
+    parser.add_argument("--model-layer-specs", default=defaults.model_layer_specs)
     for name in ("generator_hyperplane_loss_weight", "critic_center_loss_weight", "critic_l1_loss_weight"):
         parser.add_argument("--" + name.replace("_", "-"), type=float, default=getattr(defaults, name))
     args = parser.parse_args(argv)
@@ -295,8 +316,11 @@ def main(argv: list[str] | None = None) -> None:
             input_map_generation_batch_size=args.input_map_generation_batch_size,
             z_level=args.z_level,
             base_dir=args.base_dir,
+            reference_source=args.reference_source,
+            patch_generator_path=args.patch_generator_path,
             patch_mean_pdf_path=args.patch_mean_pdf_path,
             hyperplanes_path=args.hyperplanes_path,
+            model_layer_specs=args.model_layer_specs,
             generator_hyperplane_loss_weight=args.generator_hyperplane_loss_weight,
             critic_center_loss_weight=args.critic_center_loss_weight,
             critic_l1_loss_weight=args.critic_l1_loss_weight,

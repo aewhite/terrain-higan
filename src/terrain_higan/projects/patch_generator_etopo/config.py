@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
+from terrain_higan.constants import DEFAULT_HYPERPLANE_LOSS_WEIGHT
 from terrain_higan.etopo.dataloader import DEFAULT_ETOPO_BASE_DIR
 from terrain_higan.models import parse_conv2d_layer_spec
 from terrain_higan.models.patch_critic import CRITIC_LAYER_SPECS_BY_PATCH_SIZE
@@ -65,7 +66,7 @@ class PatchGeneratorConfig:
     minimum_steps: int = 50_000
     loss_lookback_steps: int = 10_000
     learning_rate: float = 1e-4
-    hyperplane_loss_weight: float = 0.1
+    hyperplane_loss_weight: float = DEFAULT_HYPERPLANE_LOSS_WEIGHT
     drift_loss_weight: float = 1.0
     critic_center_loss_weight: float = 0.001
     critic_l1_loss_weight: float = 1e-5

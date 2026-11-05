@@ -5,6 +5,7 @@ import torch
 from terrain_higan.projects.patch_generator_etopo.config import PatchGeneratorConfig
 from terrain_higan.projects.patch_generator_etopo.train import train_patch_generator
 from terrain_higan.projects.z0_generator.train import train_z0_generator
+from terrain_higan.projects.z0_generator.config import Z0GeneratorConfig
 from terrain_higan.projects.zn_map_upscaler.config import ZnUpscalerConfig
 from terrain_higan.projects.zn_map_upscaler.train import train_zn_map_upscaler
 from terrain_higan.tensorboard_utils import tensorboard_helpers
@@ -22,7 +23,8 @@ def setup_pytorch():
 
 
 def main(argv: list[str] | None = None):
-    parser = argparse.ArgumentParser(description="Train the map-upscaler chain against real ETOPO patches")
+    parser = argparse.ArgumentParser(description="Train terrain generators with frozen or real patch references")
+    parser.add_argument("--reference-source", choices=("frozen", "real"), default="frozen")
     parser.add_argument("--tensorboard-host")
     parser.add_argument("--tensorboard-port", type=int)
     args = parser.parse_args(argv)
@@ -31,13 +33,13 @@ def main(argv: list[str] | None = None):
 
     # for z in range(1, 11):
     #     train_patch_generator(PatchGeneratorConfig(z_level=z))
+    #
+    train_patch_generator(PatchGeneratorConfig(z_level=0))
+    train_z0_generator(config=Z0GeneratorConfig(reference_source=args.reference_source))
 
-    # train_patch_generator(PatchGeneratorConfig(z_level=0))
-    train_z0_generator()
-
-
-    for z in range(1, 21):
-        train_zn_map_upscaler(ZnUpscalerConfig(z_level=z))
+    for z in range(1, 11):
+        train_patch_generator(PatchGeneratorConfig(z_level=z))
+        train_zn_map_upscaler(ZnUpscalerConfig(z_level=z, reference_source=args.reference_source))
 
 if __name__ == "__main__":
     main()

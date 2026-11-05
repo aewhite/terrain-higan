@@ -2,6 +2,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
+from terrain_higan.constants import DEFAULT_HYPERPLANE_LOSS_WEIGHT
 from terrain_higan.etopo.dataloader import DEFAULT_ETOPO_BASE_DIR
 from terrain_higan.etopo.normalization import (
     GENERATOR_OUTPUT_RANGE_M as Z0_OUTPUT_RANGE_M,
@@ -43,10 +44,12 @@ class Z0GeneratorConfig:
     discriminator_adam_betas: tuple[float, float] = (0.0, 0.9)
     generator_adversarial_loss_weight: float = 1.0
     generator_elevation_loss_weight: float = 1.0
-    generator_hyperplane_loss_weight: float = 0.1
+    generator_hyperplane_loss_weight: float = DEFAULT_HYPERPLANE_LOSS_WEIGHT
     critic_center_loss_weight: float = 1.0
     critic_l1_loss_weight: float = 0.01
     base_dir: Path = DEFAULT_ETOPO_BASE_DIR
+    reference_source: str = "frozen"
+    patch_generator_path: Path | None = None
     real_candidates_per_batch: int = 16_384
     inverse_pdf_weight_central_fraction: float = 0.95
     inverse_pdf_weight_cap_stddevs: float = 5.0
@@ -59,6 +62,11 @@ class Z0GeneratorConfig:
     generator_output_clip_range: tuple[float, float] = field(default_factory=default_generator_output_clip_range)
 
     def __post_init__(self) -> None:
+        if self.reference_source not in ("frozen", "real"):
+            raise ValueError("reference_source must be 'frozen' or 'real'")
+        if self.patch_generator_path is None:
+            object.__setattr__(self, "patch_generator_path", self.model_dir.parent
+                               / "patch_generator_etopo/z0/latest/generator.pt")
         if self.minimum_steps < 0 or self.minimum_steps > self.num_steps:
             raise ValueError("minimum_steps must be nonnegative and must not exceed num_steps")
         if self.loss_lookback_steps <= 0:

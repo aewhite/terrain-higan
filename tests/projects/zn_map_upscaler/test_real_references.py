@@ -1,7 +1,6 @@
 """Real reference selection preserves the upscaler's loss and gradient contracts."""
 
 import json
-from dataclasses import replace
 from unittest.mock import Mock, patch
 
 import numpy as np
@@ -40,7 +39,8 @@ def make_stage(z_level=1, critic=None, **weights):
     }, z_level=z_level, patch_size=size)
     model = FieldModel(size)
     critic = critic if critic is not None else PatchCritic("4/3 2/1")
-    options = dict(hyperplane_loss_weight=1., residual_bounds_loss_weight=0., residual_block_mean_loss_weight=0.)
+    options = dict(hyperplane_loss_weight=1., residual_bounds_loss_weight=0., residual_block_mean_loss_weight=0.,
+                   parent_mean_loss_weight=0., critic_center_loss_weight=1., critic_l1_loss_weight=0.01)
     options.update(weights)
     stage = ZnUpscalerTrainStage(
         model=model, critic=critic, probes=probes, z_level=z_level,
@@ -133,30 +133,43 @@ def test_artifact_dataset_and_critic_selection_follow_target_level(tmp_path, z_l
     config = ZnUpscalerConfig(z_level=z_level, model_dir=tmp_path / "models/zn_map_upscaler", analysis_dir=tmp_path)
     assert config.patch_mean_pdf_path == tmp_path / f"z{z_level}_patch_mean_pdf.pt"
     assert config.hyperplanes_path == tmp_path / f"z{z_level}_patch_hyperplanes.pt"
+    assert config.patch_generator_path == tmp_path / f"models/patch_generator_etopo/z{z_level}/latest/generator.pt"
     assert config.dataset_z_level == min(z_level, 10)
     assert config.critic_layer_specs == CRITIC_LAYER_SPECS_BY_PATCH_SIZE[config.patch_size]
 
 
 @pytest.mark.parametrize("z_level", [1, 11, 20])
-def test_training_uses_real_shards_without_patch_generator_artifacts(tmp_path, monkeypatch, z_level):
+@pytest.mark.parametrize("source", ["real", "frozen"])
+def test_training_reference_sources_only_require_their_own_artifacts(tmp_path, z_level, source):
     from terrain_higan.etopo.analyze_patches import fit_patch_hyperplanes
-    from terrain_higan.projects.zn_map_upscaler import config as config_module, train
+    from terrain_higan.projects.zn_map_upscaler import train
 
-    levels = [replace(level, model_layer_channels=(8, 8, 4, 2)) for level in config_module.Z_LEVEL_CONFIGS]
-    monkeypatch.setattr(config_module, "Z_LEVEL_CONFIGS", levels)
     config = ZnUpscalerConfig(
         z_level=z_level, device="cpu", num_steps=2, minimum_steps=0, patches_per_batch=2,
         input_maps_per_batch=4, input_map_total_samples=4, model_dir=tmp_path / "models/zn_map_upscaler",
         maps_dir=tmp_path / "maps", analysis_dir=tmp_path, base_dir=tmp_path / "dataset",
+        reference_source=source,
+        model_layer_specs="8/3 c8/k3/d2 shuffle/2 4/3 2/3 1/1",
+        generator_hyperplane_loss_weight=0.2, generator_residual_bounds_loss_weight=0.3,
+        generator_residual_block_mean_loss_weight=0.4, generator_parent_mean_loss_weight=0.5,
+        critic_center_loss_weight=0.6, critic_l1_loss_weight=0.02,
     )
     object.__setattr__(config, "run_dir", tmp_path / "run")
     size = config.patch_size
     artifact = fit_patch_hyperplanes(torch.randn(16, 1, size, size) * 0.1, z_level, count=4)
     torch.save(artifact, config.hyperplanes_path)
-    torch.save(torch.tensor([[-1., 1.], [1., 1.]]), config.patch_mean_pdf_path)
     shard = config.base_dir / f"z{config.dataset_z_level}" / f"{size}x{size}" / "shard-000000"
-    shard.parent.mkdir(parents=True)
-    np.linspace(-3000., -1000., 4 * size * size, dtype=np.float32).tofile(shard)
+    if source == "real":
+        torch.save(torch.tensor([[-1., 1.], [1., 1.]]), config.patch_mean_pdf_path)
+        shard.parent.mkdir(parents=True)
+        np.linspace(-3000., -1000., 4 * size * size, dtype=np.float32).tofile(shard)
+    else:
+        from terrain_higan.projects.patch_generator_etopo.models import PatchGenerator
+        from terrain_higan.projects.patch_generator_etopo.export import save_generator_checkpoint
+
+        reference = PatchGenerator(z_level=z_level, patch_size=size,
+                                   patch_deviation_divisor=artifact["patch_deviation_divisor"])
+        save_generator_checkpoint(reference, config.patch_generator_path, z_level=z_level)
 
     class Inputs:
         def run(self, context):
@@ -182,18 +195,35 @@ def test_training_uses_real_shards_without_patch_generator_artifacts(tmp_path, m
         patch("terrain_higan.projects.zn_map_upscaler.train.MaterializedInputMapStage", return_value=inputs),
         patch("terrain_higan.projects.zn_map_upscaler.train.PatchLoaderStage", return_value=Candidates()) as load,
         patch.object(train, "_probe_model_save"),
+        patch("terrain_higan.projects.zn_map_upscaler.train.ZnUpscalerTrainStage", wraps=ZnUpscalerTrainStage) as train_stage,
         patch("terrain_higan.projects.zn_map_upscaler.train.ZnUpscalerLargeMapPreviewStage"),
         patch("terrain_higan.projects.zn_map_upscaler.train.save_zn_map_upscaler", return_value=(config.model_path, config.pt2_path, config.onnx_path)) as save,
     ):
         train._train_and_save(config)
     save.assert_called_once()
     inputs.close.assert_called()
-    assert load.call_args.kwargs["z_level"] == min(z_level, 10)
-    assert load.call_args.kwargs["patches_per_batch"] == config.input_maps_per_batch
+    if source == "real":
+        assert load.call_args.kwargs["z_level"] == min(z_level, 10)
+        assert load.call_args.kwargs["patches_per_batch"] == config.input_maps_per_batch
+    else:
+        load.assert_not_called()
+        assert not config.base_dir.exists() and not config.patch_mean_pdf_path.exists()
     recorded = json.loads((config.model_run_dir / "training_config.json").read_text())
     assert recorded["base_dir"] == str(config.base_dir.resolve())
     assert recorded["patch_mean_pdf_path"] == str(config.patch_mean_pdf_path.resolve())
-    assert "patch_generator_path" not in recorded
+    assert recorded["reference_source"] == source
+    assert recorded["model_layer_specs"] == config.model_layer_specs
+    assert recorded["sin_cos_frequencies"] == list(config.sin_cos_frequencies)
+    assert train_stage.call_args.kwargs["model"].layer_specs == config.model_layer_specs
+    for stage_name, config_name in (
+        ("hyperplane_loss_weight", "generator_hyperplane_loss_weight"),
+        ("residual_bounds_loss_weight", "generator_residual_bounds_loss_weight"),
+        ("residual_block_mean_loss_weight", "generator_residual_block_mean_loss_weight"),
+        ("parent_mean_loss_weight", "generator_parent_mean_loss_weight"),
+        ("critic_center_loss_weight", "critic_center_loss_weight"),
+        ("critic_l1_loss_weight", "critic_l1_loss_weight"),
+    ):
+        assert train_stage.call_args.kwargs[stage_name] == recorded[config_name] == getattr(config, config_name)
     assert json.loads((config.model_run_dir / "training_state.json").read_text())["steps"] == 2
 
 
@@ -222,12 +252,14 @@ def test_cli_keeps_explicit_counts_and_resolves_pdf_to_selected_level():
         train.main([
             "--z-level", "20", "--num-steps", "10", "--minimum-steps", "0",
             "--input-maps-per-batch", "8", "--patches-per-batch", "2",
+            "--reference-source", "real", "--patch-generator-path", "models/custom.pt",
             "--generator-hyperplane-loss-weight", "2.5", "--critic-center-loss-weight", "0.7",
             "--critic-l1-loss-weight", "0.02",
         ])
     config = launch.call_args.args[0]
     assert config.patch_mean_pdf_path.name == "z20_patch_mean_pdf.pt"
     assert config.hyperplanes_path.name == "z20_patch_hyperplanes.pt"
+    assert config.reference_source == "real" and str(config.patch_generator_path) == "models/custom.pt"
     assert (config.input_maps_per_batch, config.patches_per_batch) == (8, 2)
     assert (config.generator_hyperplane_loss_weight, config.critic_center_loss_weight, config.critic_l1_loss_weight) == (2.5, 0.7, 0.02)
 
@@ -243,8 +275,8 @@ def test_missing_reals_or_wrong_calibration_fail_before_input_analysis(tmp_path,
     from terrain_higan.etopo.analyze_patches import fit_patch_hyperplanes
     from terrain_higan.projects.zn_map_upscaler import train
 
-    config = ZnUpscalerConfig(model_dir=tmp_path / "models/zn_map_upscaler", analysis_dir=tmp_path,
-                             base_dir=tmp_path / "dataset")
+    config = ZnUpscalerConfig(device="cpu", model_dir=tmp_path / "models/zn_map_upscaler", analysis_dir=tmp_path,
+                             base_dir=tmp_path / "dataset", reference_source="real")
     artifact = fit_patch_hyperplanes(torch.randn(16, 1, 4, 4), 1, count=4)
     if mismatch == "probe_level":
         artifact["z_level"] = 2

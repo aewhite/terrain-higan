@@ -7,9 +7,8 @@ import json
 from pathlib import Path
 
 import torch
+from safetensors import safe_open
 from safetensors.torch import load_file
-
-from terrain_higan.models.upscaling import upscaler_convolution_weights
 
 from .models import Upscaler, Z0Generator
 
@@ -59,8 +58,12 @@ def load_z0(path: Path) -> Z0Generator:
 
 def load_upscaler(path: Path, *, checkpoint_zoom: int) -> Upscaler:
     state_dict = _state_dict(path)
-    layer_channels = _layer_channels(state_dict)
-    model = Upscaler(checkpoint_zoom=checkpoint_zoom, layer_channels=layer_channels)
+    with safe_open(path, framework="pt", device="cpu") as checkpoint:
+        metadata = checkpoint.metadata() or {}
+    model = Upscaler(
+        checkpoint_zoom=checkpoint_zoom, layer_specs=metadata["layer_specs"],
+        sin_cos_frequencies=tuple(json.loads(metadata["sin_cos_frequencies"])),
+    )
     try:
         model.load_state_dict(state_dict, strict=True)
     except RuntimeError as error:
@@ -85,7 +88,3 @@ def _state_dict(path: Path) -> dict[str, torch.Tensor]:
         if value.dtype != torch.float32 or not torch.isfinite(value).all():
             raise ValueError(f"Checkpoint {path} has invalid tensor {name}")
     return state_dict
-
-
-def _layer_channels(state_dict: dict[str, torch.Tensor]) -> tuple[int, ...]:
-    return tuple(int(weight.shape[0]) for weight in upscaler_convolution_weights(state_dict))

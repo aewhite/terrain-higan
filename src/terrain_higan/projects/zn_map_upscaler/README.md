@@ -1,21 +1,68 @@
 # Map upscaler training
 
-Train one target zoom using materialized predecessor maps, ETOPO reference shards,
-and that zoom's analysis PDF and hyperplanes:
+Train one target zoom using materialized predecessor maps, a frozen patch generator,
+and that zoom's analysis hyperplanes:
 
 ```sh
 python -m terrain_higan.projects.zn_map_upscaler.train --z-level 1 --device cuda:0
 ```
 
+Upscaler checkpoints use safetensors with required architecture and frequency
+metadata, shared by training previews and standalone inference.
+
+Set the complete architecture on `ZnUpscalerConfig.model_layer_specs` in `config.py`:
+
+```python
+model_layer_specs = "c256/k3 c256/k3/d2 shuffle/2 c64/k3 c16/k3 c4/k1 c1/k1"
+```
+
+Each convolution specifies its channel count and kernel together; `d2` is dilation
+and `shuffle/2` doubles spatial resolution. The last convolution is linear; hidden
+layers use LeakyReLU. Keep the existing 16-pixel shrink and 2x scale required by
+map alignment. There is no separate channel-size tuple to synchronize. Override
+the string with `--model-layer-specs` if needed. The full spec and loss weights are
+saved in `training_config.json`; safetensors checkpoints also store the spec
+in metadata so loading uses the saved architecture.
+
+The sequential network receives nine coarse channels: parent elevation, its four
+sin/cos features, and four noise channels. The middle shuffle is followed directly
+by the fine convolutions. Final dimensions are `(2H-16) x (2W-16)`, with a 9x9
+maximum parent receptive field.
+
+The sin/cos feature frequencies are derived per target z level and exposed by
+`config.sin_cos_frequencies` in `(low, high)` order. With the critic's patch-deviation
+divisor `d`, its normalized range [-1, +1] spans elevations [-sinh(1)*d, +sinh(1)*d]
+relative to the patch mean. One high-frequency cycle covers that interval:
+
+```text
+high_frequency = 1 / (2 * sinh(1) * d)
+low_frequency = high_frequency / 8
+phase = 2 * pi * frequency * normalized_elevation
+```
+
+Training, eager inference, exports, and TensorBoard feature previews use the same
+frequencies. Checkpoints retain the pair in required metadata.
+Changing the feature frequencies requires training new weights for those features.
+
 The trainer rebuilds the input-map PDF from the predecessor pool, samples metric
 crops with their convolution context, and performs the existing capped inverse-PDF
 selection. Defaults remain 16,384 candidate maps and 512 selected maps per step.
-It independently loads 16,384 real patch candidates and selects 512 using the
+By default, `--reference-source frozen` loads
+`<models>/patch_generator_etopo/zN/latest/generator.pt`; override it with
+`--patch-generator-path`. Each selected predecessor metric crop supplies its
+detached mean as the target elevation for one independently generated reference
+patch. Convolution context outside the metric crop is excluded. Targets are
+computed before upscaling, so they contain no upscaler bias. The reference model
+is frozen, and its level, patch size, and deviation calibration are validated.
+Synthetic levels use their own z11 through z20 checkpoints without extra scaling.
+Frozen mode requires neither ETOPO shards nor a real patch-mean PDF.
+
+With `--reference-source real`, the trainer independently loads 16,384 real patch candidates and selects 512 using the
 analysis patch-mean PDF and the same capped inverse-density policy. Both populations
 always have the same count. `--input-maps-per-batch` controls both candidate pools;
 `--patches-per-batch` controls selected patches per population.
 
-Physical levels z1-z10 read their own ETOPO shards. Synthetic z11-z20 read z10
+In real mode, physical levels z1-z10 read their own ETOPO shards. Synthetic z11-z20 read z10
 10x10 patches and apply the existing mean-preserving deviation scale directly
 from z10 to the target zoom before selection. These are the same synthetic targets
 used by patch analysis. Each target zoom uses its own PDF and hyperplane export.
@@ -23,10 +70,9 @@ Upscaler model/map directories keep their `z11s` through `z20s` names.
 
 Use `--base-dir` to override the ETOPO root. The analysis artifacts default to
 `<data>/analysis/zN_patch_mean_pdf.pt` and `zN_patch_hyperplanes.pt`; override them
-with `--patch-mean-pdf-path` and `--hyperplanes-path`. No patch-generator checkpoint
-is loaded. Real patch selection is independent of selected input means and
-upscaler outputs, so model bias cannot shift the reference distribution.
-Each selected real patch independently receives one of the eight quarter-turn
+with `--patch-mean-pdf-path` and `--hyperplanes-path`. Hyperplanes are required for
+both sources. Real patch selection is independent of selected input means and
+upscaler outputs. For either source, each reference patch independently receives one of the eight quarter-turn
 rotation/reflection orientations before critic and hyperplane evaluation. This
 preserves its pixel elevations and mean without interpolation.
 
@@ -49,12 +95,20 @@ generator = mean(ELU(-generator_fake_scores))
           + 0.1 * sorted_hyperplane_MSE
           + residual_bounds_weight * residual_bounds_loss
           + map_mean_weight * whole_map_residual_mean_loss
+          + 0.1 * parent_mean_MSE
 ```
 
-Residual bounds and whole-map mean losses retain their behavior and weights,
-including level multipliers. Configure the distribution terms with
+Residual bounds and whole-map mean losses use their configured weights directly.
+Configure the distribution terms with
 `--generator-hyperplane-loss-weight`, `--critic-center-loss-weight`, and
 `--critic-l1-loss-weight`. Existing upscaler early stopping remains unchanged.
+
+The parent-mean loss compares complete parent-aligned 2x2 blocks inside each selected
+output patch with their input parent pixels. Odd patch offsets leave partial blocks
+at patch edges; those blocks are excluded, so this loss has no gradients outside
+the selected patch. It uses MSE in universal normalized elevation
+units, after output clipping, with `generator_parent_mean_loss_weight=0.1` in the
+config. TensorBoard logs the unweighted term as `loss/generator_parent_mean`.
 
 TensorBoard logs individual loss terms (including `loss/critic_adversarial` for
 the ELU term), critic scores, equal-sized pixel
@@ -67,17 +121,19 @@ reference-generator target/error diagnostics have been removed.
 
 Upscaler outputs retain the responsive clip at
 `TERRAIN_STATS[z_level].dataset_minimum_value` through `dataset_maximum_value`.
+The frozen generator uses the same target-level pixel bounds.
 The canonical table is in `terrain_higan/constants.py`. Real patch values are
 preserved after the synthetic-level transform; residual changes retain their
 separate per-level limits. Distribution matching does not enforce a paired
-reconstruction of parent terrain. The whole-map mean penalty does not enforce
-every local patch mean.
+reconstruction of parent terrain. The parent-mean penalty softly encourages each
+2x2 child block to retain its parent elevation; it does not impose exact equality.
 
-Normal runs save `training_config.json` with resolved dataset/PDF/probe paths,
-`patch_mean_pdf.pt`, `patch_hyperplanes.pt`, and `training_state.json` with completed
-steps. Profiling includes real loading/selection, normalization, and hyperplane
+Normal runs save `training_config.json` with the selected source and resolved artifact paths,
+`patch_hyperplanes.pt`, and `training_state.json` with completed
+steps. Real mode also saves `patch_mean_pdf.pt`. Profiling includes reference generation
+or real loading/selection, normalization, and hyperplane
 ranges; `--profile-only` skips durable model artifacts and map materialization.
 After normal training, export and map-pool materialization follow the existing
 workflow. Generator architecture, noise inputs, receptive field, tiled geometry,
-and inference/export signatures are unchanged by the switch to real targets.
-The real shards and calibration are training-only dependencies.
+and inference/export signatures are independent of the reference source.
+The reference source and calibration are training-only dependencies.

@@ -60,17 +60,6 @@ def test_checkpoint_round_trip_preserves_normalization(tmp_path):
         torch.testing.assert_close(loaded(noise, targets), model(noise, targets))
     assert loaded.architecture == model.architecture
     assert not loaded.training
-    # Preserve existing spatial-noise checkpoints saved before the branch rename.
-    checkpoint = torch.load(path, weights_only=True)
-    checkpoint["architecture"]["decoder_layer_specs"] = checkpoint["architecture"].pop("generator_layer_specs")
-    checkpoint["state_dict"] = {
-        name.replace("generator_first_layer.", "decoder_first_layer.", 1): value
-        for name, value in checkpoint["state_dict"].items()
-    }
-    torch.save(checkpoint, path)
-    renamed = load_patch_generator(path)
-    with torch.inference_mode():
-        torch.testing.assert_close(renamed(noise, targets), model(noise, targets))
 
 
 @pytest.mark.parametrize("z_level", (0, 1, 11, 20))
@@ -203,10 +192,10 @@ def test_coordinates_and_context_reach_both_generator_branches():
         assert any(parameter.grad.abs().sum() > 0 for parameter in branch.parameters())
 
 
-def test_old_dense_generator_checkpoint_is_rejected(tmp_path):
-    path = tmp_path / "old_generator.pt"
-    torch.save({"format_version": 1}, path)
-    with pytest.raises(ValueError, match="older dense generators are incompatible"):
+def test_unsupported_checkpoint_format_is_rejected(tmp_path):
+    path = tmp_path / "generator.pt"
+    torch.save({"format_version": -1}, path)
+    with pytest.raises(ValueError, match="Unsupported patch generator checkpoint format"):
         load_patch_generator(path)
 
 

@@ -82,7 +82,7 @@ def test_output_patch_is_sampled_from_the_metric_crop_doubled_footprint() -> Non
     for output_map, footprint, row, column in zip(output_maps, output_footprints, rows, columns):
         output_map[..., row:row + 6, column:column + 6] = footprint
 
-    patches = sample_patches_from_regions(
+    patches, _, _ = sample_patches_from_regions(
         output_maps,
         rows=rows,
         columns=columns,

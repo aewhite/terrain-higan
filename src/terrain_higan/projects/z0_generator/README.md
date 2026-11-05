@@ -1,7 +1,7 @@
 # Z0 field generator
 
-Train the continuous field generator after preparing the z0 ETOPO shards and
-analysis artifacts:
+Train the continuous field generator after training the z0 patch generator and
+preparing the analysis artifacts:
 
 ```sh
 python -m terrain_higan.projects.z0_generator.train --device cuda:0
@@ -10,19 +10,26 @@ python -m terrain_higan.projects.z0_generator.train --device cuda:0
 Training requires CUDA. Inference and export also support CPU. Paths use the
 project roots configured through `terrain_higan.paths` and local overrides.
 
-The trainer reads z0 3x3 shards from the ETOPO dataset root, plus
-`analysis/z0_patch_mean_pdf.pt` and `analysis/z0_patch_hyperplanes.pt` under the
-data root. Override these with `--base-dir`, `--patch-mean-pdf-path`, and
-`--hyperplanes-path`. A patch-generator checkpoint is no longer required.
+By default, `--reference-source frozen` generates reference patches with
+`<models>/patch_generator_etopo/z0/latest/generator.pt`. Override this checkpoint
+with `--patch-generator-path`. Each reference gets independent spatial noise and
+a target elevation sampled from the saved z0 patch-mean PDF. The reference model
+is frozen. Its level, patch size, and deviation calibration must match training.
+Frozen mode does not read ETOPO shards.
 
-Each step loads 16,384 real candidates and selects `patches_per_batch` using the
+Both sources require `analysis/z0_patch_mean_pdf.pt` and
+`analysis/z0_patch_hyperplanes.pt` under the data root. Override them with
+`--patch-mean-pdf-path` and `--hyperplanes-path`.
+
+With `--reference-source real`, each step loads 16,384 real candidates from the
+ETOPO root (`--base-dir`) and selects `patches_per_batch` using the
 existing capped inverse-PDF weights to approximately balance patch mean elevations.
 Configure the pool with `--real-candidates-per-batch`, and the weighting with
 `--inverse-pdf-weight-central-fraction` and `--inverse-pdf-weight-cap-stddevs`.
 The selected patches retain their actual pixel elevations; they are not shifted
 or regenerated. Every real distribution, including the elevation loss, uses this
 selected batch. The shared selection stage also serves upscaler training.
-After selection, every real patch independently receives a uniformly sampled
+For either source, every reference patch independently receives a uniformly sampled
 quarter-turn rotation and reflection. These eight orientations preserve its
 pixel elevations and mean without interpolation.
 
@@ -104,10 +111,10 @@ at the normal logging interval. Probe values come from the same pre-update batch
 used by the hyperplane loss. It also keeps full-field
 previews, and reference/generated patch grids. Both patch grids select random
 patches using a separate preview RNG, without changing the training RNG stream.
-The `real_patches` image tag shows the selected ETOPO patches.
+The `real_patches` image tag shows reference patches from the selected source.
 
 Successful training exports safetensors, PT2, and ONNX artifacts, updates the
 z0 model's `latest` link, and rebuilds the z0 input-map pool for upscaling. The
-real shards and analysis artifacts are needed only for training.
+reference source and analysis artifacts are needed only for training.
 New eager inference and exports apply the same global elevation limits; existing PT2/ONNX
 files retain the behavior captured when they were exported.

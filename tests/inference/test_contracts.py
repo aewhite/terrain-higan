@@ -12,7 +12,7 @@ from terrain_higan.inference import InferenceConfig, Region, TerrainWorld
 from terrain_higan.inference._geometry import child_slices, parent_region, tile_coordinates
 from terrain_higan.inference.cache import TensorCache
 from terrain_higan.inference.noise import _philox4x32
-from terrain_higan.inference.weights import _layer_channels, checkpoint_path
+from terrain_higan.inference.weights import checkpoint_path
 
 FIXTURES = json.loads((Path(__file__).parents[1] / "fixtures/terrain-contract.json").read_text())
 
@@ -102,12 +102,9 @@ def test_batch_order_shapes_and_cache_metrics() -> None:
     ]
 
 
-def test_weight_paths_and_invalid_convolution_rank() -> None:
+def test_weight_paths() -> None:
     assert checkpoint_path(0).as_posix() == "z0_generator/latest/generator.safetensors"
     assert checkpoint_path(20).as_posix() == "zn_map_upscaler/z20s/latest/upscaler.safetensors"
-    state = {f"_network.0.{index}.weight": torch.tensor(1.0) for index in (0, 2, 5, 7)}
-    with pytest.raises(ValueError, match="rank-four"):
-        _layer_channels(state)
 
 
 def test_release_and_runtime_use_the_same_model_catalog() -> None:

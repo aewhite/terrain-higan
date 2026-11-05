@@ -8,6 +8,7 @@ from torch.utils.tensorboard import SummaryWriter
 
 from terrain_higan.training.patch_hyperplanes import PatchHyperplanes, sorted_hyperplane_loss
 from terrain_higan.training.patch_losses import critic_loss_components, generator_adversarial_loss
+from terrain_higan.constants import DEFAULT_HYPERPLANE_LOSS_WEIGHT
 from terrain_higan.training.loss_trend import LossTrendStage
 from terrain_higan.training import TrainingContext
 from terrain_higan.visualization.grids import make_logging_image_grid
@@ -67,7 +68,7 @@ class GANTrainStage:
         generator_optimizer: torch.optim.Optimizer, discriminator_optimizer: torch.optim.Optimizer,
         probes: PatchHyperplanes, noise_size: int, patch_size: int,
         generator_adversarial_loss_weight: float, generator_elevation_loss_weight: float,
-        generator_hyperplane_loss_weight: float = 0.1, critic_center_loss_weight: float = 0.001,
+        generator_hyperplane_loss_weight: float = DEFAULT_HYPERPLANE_LOSS_WEIGHT, critic_center_loss_weight: float = 0.001,
         critic_l1_loss_weight: float = 1e-5, generated_images_per_batch: int = 1, device: torch.device,
     ) -> None:
         self._generator, self._discriminator = generator, discriminator

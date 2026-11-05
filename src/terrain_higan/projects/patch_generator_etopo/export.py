@@ -50,23 +50,15 @@ def load_patch_generator(
 ) -> PatchGenerator:
     checkpoint = torch.load(path, map_location="cpu", weights_only=True)
     if checkpoint["format_version"] != 2:
-        raise ValueError("Expected spatial-noise patch generator checkpoint version 2; older dense generators are incompatible")
+        raise ValueError("Unsupported patch generator checkpoint format")
     if expected_z_level is not None and checkpoint["z_level"] != expected_z_level:
         raise ValueError("Patch generator checkpoint has the wrong zoom level")
     if (checkpoint["elevation_mean_m"], checkpoint["elevation_std_m"]) != (ELEVATION_MEAN_M, ELEVATION_STD_M):
         raise ValueError("Patch generator elevation normalization differs from the dataset")
-    # Earlier spatial-noise checkpoints called the local generator a decoder.
-    architecture = dict(checkpoint["architecture"])
     state_dict = checkpoint["state_dict"]
-    if "decoder_layer_specs" in architecture:
-        architecture["generator_layer_specs"] = architecture.pop("decoder_layer_specs")
-        state_dict = {
-            name.replace("decoder_first_layer.", "generator_first_layer.", 1): value
-            for name, value in state_dict.items()
-        }
     model = PatchGenerator(
         z_level=checkpoint["z_level"],
-        **architecture,
+        **checkpoint["architecture"],
         patch_deviation_divisor=state_dict["patch_deviation_divisor"].item(),
     )
     model.load_state_dict(state_dict)

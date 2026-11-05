@@ -1,4 +1,5 @@
 import unittest
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -6,6 +7,7 @@ import numpy as np
 import onnx
 import pytest
 import torch
+from safetensors import safe_open
 from onnx.reference import ReferenceEvaluator
 from safetensors.torch import load_file
 
@@ -19,9 +21,12 @@ pytestmark = pytest.mark.export
 
 class ZnUpscalerExportTest(unittest.TestCase):
     def test_export_preserves_artifacts_interfaces_and_live_model(self) -> None:
-        for z_level in (1, 11):
+        for z_level, layer_specs in (
+            (1, "8/3 c8/k3/d2 shuffle/2 4/3 2/3 1/1"),
+            (11, "8/3 c8/k3/d2 shuffle/2 4/1 3/3 2/3 1/1"),
+        ):
             with self.subTest(z_level=z_level), TemporaryDirectory() as directory:
-                model = ZnUpscalerModel(z_level=z_level, layer_channels=(8, 8, 4, 2))
+                model = ZnUpscalerModel(z_level=z_level, layer_specs=layer_specs)
                 for parameter in model.parameters():
                     parameter.grad = torch.full_like(parameter, 0.01)
                 original = {name: tensor.detach().clone() for name, tensor in model.state_dict().items()}
@@ -40,10 +45,15 @@ class ZnUpscalerExportTest(unittest.TestCase):
                     self.assertEqual(parameter.device.type, "cpu")
                     torch.testing.assert_close(parameter.grad, gradient, rtol=0, atol=0)
                 saved = load_file(paths[0])
+                with safe_open(paths[0], framework="pt", device="cpu") as checkpoint:
+                    self.assertEqual(checkpoint.metadata()["layer_specs"], layer_specs)
+                    self.assertEqual(json.loads(checkpoint.metadata()["sin_cos_frequencies"]), list(model.sin_cos_frequencies))
                 self.assertEqual(saved.keys(), original.keys())
                 for name, tensor in saved.items():
                     torch.testing.assert_close(tensor, original[name], rtol=0, atol=0)
                 loaded = load_zn_map_upscaler(paths[0])
+                self.assertEqual(loaded.layer_specs, layer_specs)
+                self.assertEqual(loaded.sin_cos_frequencies, model.sin_cos_frequencies)
                 self.assertEqual(loaded._z_level, z_level)
                 self.assertFalse(loaded.training)
                 exported = torch.export.load(paths[1]).module()

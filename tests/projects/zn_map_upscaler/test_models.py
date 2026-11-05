@@ -4,23 +4,36 @@ import pytest
 import torch
 import torch.nn.functional as F
 
-from terrain_higan.constants import TERRAIN_STATS
+from terrain_higan.constants import TERRAIN_STATS, upscaler_sin_cos_frequencies
 from terrain_higan.etopo.normalization import level_elevation_clip_range
 from terrain_higan.inference.models import Upscaler
 from terrain_higan.models.upscaling import mean_preserving_bilinear_2x
 from terrain_higan.models.zn_training_constants import PATCH_SIZES
 from terrain_higan.projects.patch_generator_etopo.models import PatchGenerator
-from terrain_higan.projects.zn_map_upscaler.models import SIN_COS_FREQUENCIES, ZnUpscalerModel
+from terrain_higan.projects.zn_map_upscaler.models import ZnUpscalerModel
+from terrain_higan.projects.zn_map_upscaler.config import ZnUpscalerConfig
 
 
 class ZnUpscalerModelTest(unittest.TestCase):
+    def test_frequency_period_spans_critic_minus_one_to_plus_one_at_each_level(self) -> None:
+        frequencies = []
+        for z_level in range(1, 21):
+            divisor = TERRAIN_STATS[z_level].patch_deviation_divisor
+            low, high = ZnUpscalerConfig(z_level=z_level).sin_cos_frequencies
+            endpoints = torch.tensor([-1., 1.], dtype=torch.float64).sinh() * divisor
+            torch.testing.assert_close(torch.asinh(endpoints / divisor), torch.tensor([-1., 1.], dtype=torch.float64))
+            self.assertAlmostEqual(high * (endpoints[1] - endpoints[0]).item(), 1.)
+            self.assertEqual(low, high / 8.)
+            frequencies.append(high)
+        self.assertTrue(all(right > left for left, right in zip(frequencies, frequencies[1:])))
+
     def test_sinh_input_clipping_keeps_outputs_and_corrective_gradients_finite(self) -> None:
         input_map = torch.zeros(1, 1, 12, 15)
         noise = torch.zeros(1, 4, 12, 15)
         for z_level in range(1, 21):
             for value in (-100.0, 100.0):
                 with self.subTest(z_level=z_level, value=value):
-                    model = ZnUpscalerModel(z_level=z_level, layer_channels=(8, 8, 4, 2))
+                    model = ZnUpscalerModel(z_level=z_level, layer_specs="c8/k3 c8/k3/d2 shuffle/2 c4/k3 c2/k3 c1/k1")
                     with torch.no_grad():
                         for parameter in model.parameters():
                             parameter.zero_()
@@ -32,7 +45,7 @@ class ZnUpscalerModelTest(unittest.TestCase):
                     residuals.square().mean().backward()
                     self.assertTrue(all(torch.isfinite(parameter.grad).all() for parameter in model.parameters()))
                     self.assertGreater(value * model._network[-1].bias.grad.item(), 0)
-                    inference = Upscaler(checkpoint_zoom=z_level, layer_channels=(8, 8, 4, 2))
+                    inference = Upscaler(checkpoint_zoom=z_level, layer_specs="c8/k3 c8/k3/d2 shuffle/2 c4/k3 c2/k3 c1/k1")
                     inference.load_state_dict(model.state_dict())
                     torch.testing.assert_close(
                         inference(input_map, noise, destination_zoom=z_level), output,
@@ -46,16 +59,16 @@ class ZnUpscalerModelTest(unittest.TestCase):
         nearest = F.interpolate(input_map, scale_factor=2, mode="nearest")
         base = mean_preserving_bilinear_2x(input_map)
         self.assertGreater((base - nearest).abs().max().item(), 0)
-        expected_features = [input_map]
-        for frequency in SIN_COS_FREQUENCIES:
-            phase = frequency * 2.0 * torch.pi * input_map
-            expected_features.extend((phase.sin(), phase.cos()))
-        expected_features = torch.cat(expected_features, dim=1)
-        expected_features = torch.cat((expected_features, noise.clamp(-5, 5)), dim=1)
         for z_level in (1, 10, 11, 20):
             with self.subTest(z_level=z_level):
-                training = ZnUpscalerModel(z_level=z_level, layer_channels=(8, 8, 4, 2))
-                inference = Upscaler(checkpoint_zoom=z_level, layer_channels=(8, 8, 4, 2))
+                expected_features = [input_map]
+                for frequency in upscaler_sin_cos_frequencies(TERRAIN_STATS[z_level].patch_deviation_divisor):
+                    phase = frequency * 2.0 * torch.pi * input_map
+                    expected_features.extend((phase.sin(), phase.cos()))
+                expected_features.append(noise.clamp(-5, 5))
+                expected_features = torch.cat(expected_features, dim=1)
+                training = ZnUpscalerModel(z_level=z_level, layer_specs="c8/k3 c8/k3/d2 shuffle/2 c4/k3 c2/k3 c1/k1")
+                inference = Upscaler(checkpoint_zoom=z_level, layer_specs="c8/k3 c8/k3/d2 shuffle/2 c4/k3 c2/k3 c1/k1")
                 inference.load_state_dict(training.state_dict())
                 observed = []
                 for model in (training, inference):
@@ -71,7 +84,7 @@ class ZnUpscalerModelTest(unittest.TestCase):
     def test_training_and_evaluation_outputs(self) -> None:
         for z_level in (1, 10, *range(11, 21)):
             with self.subTest(z_level=z_level):
-                model = ZnUpscalerModel(z_level=z_level, layer_channels=(8, 8, 4, 2))
+                model = ZnUpscalerModel(z_level=z_level, layer_specs="c8/k3 c8/k3/d2 shuffle/2 c4/k3 c2/k3 c1/k1")
                 input_map = torch.randn(2, 1, 12, 15) * 0.01
                 noise = torch.randn(2, 4, 12, 15)
                 training_maps = model(input_map, noise)
@@ -87,9 +100,9 @@ class ZnUpscalerModelTest(unittest.TestCase):
                 torch.testing.assert_close(output_map, expected, rtol=0, atol=0)
                 model.eval()
                 torch.testing.assert_close(model(input_map, noise), output_map, rtol=0, atol=0)
-                self.assertEqual(model._network[0][0].in_channels, 9)
-                self.assertIn("_network.0.0.weight", model.state_dict())
-                self.assertIn("_network.1.weight", model.state_dict())
+                self.assertEqual(model._network[0].in_channels, 9)
+                self.assertIsInstance(model._network[-1], torch.nn.Conv2d)
+                self.assertEqual(model._network[-1].out_channels, 1)
 
     def test_level_output_bounds_match_patch_generator_and_allow_correction(self) -> None:
         for z_level in range(1, 21):
@@ -101,7 +114,7 @@ class ZnUpscalerModelTest(unittest.TestCase):
                     parameter.zero_()
             for bound, direction in ((lower, -1.0), (upper, 1.0)):
                 with self.subTest(z_level=z_level, bound=bound):
-                    model = ZnUpscalerModel(z_level=z_level, layer_channels=(8, 8, 4, 2))
+                    model = ZnUpscalerModel(z_level=z_level, layer_specs="c8/k3 c8/k3/d2 shuffle/2 c4/k3 c2/k3 c1/k1")
                     with torch.no_grad():
                         for parameter in model.parameters():
                             parameter.zero_()
@@ -121,7 +134,7 @@ class ZnUpscalerModelTest(unittest.TestCase):
                     self.assertGreater(direction * gradient, 0)
                     model.eval()
                     torch.testing.assert_close(model(input_map, noise), output, rtol=0, atol=0)
-                    inference = Upscaler(checkpoint_zoom=z_level, layer_channels=(8, 8, 4, 2))
+                    inference = Upscaler(checkpoint_zoom=z_level, layer_specs="c8/k3 c8/k3/d2 shuffle/2 c4/k3 c2/k3 c1/k1")
                     inference.load_state_dict(model.state_dict())
                     torch.testing.assert_close(
                         inference(input_map, noise, destination_zoom=z_level), output, rtol=0, atol=0,
@@ -135,7 +148,7 @@ class ZnUpscalerModelTest(unittest.TestCase):
         bilinear_parent = mean_preserving_bilinear_2x(input_map)[..., 8:-8, 8:-8]
         for z_level in range(1, 21):
             with self.subTest(z_level=z_level):
-                model = ZnUpscalerModel(z_level=z_level, layer_channels=(8, 8, 4, 2))
+                model = ZnUpscalerModel(z_level=z_level, layer_specs="c8/k3 c8/k3/d2 shuffle/2 c4/k3 c2/k3 c1/k1")
                 with torch.no_grad():
                     for parameter in model.parameters():
                         parameter.zero_()
@@ -163,7 +176,7 @@ class ZnUpscalerModelTest(unittest.TestCase):
 
     @pytest.mark.export
     def test_dynamic_model_export(self) -> None:
-        model = ZnUpscalerModel(z_level=20, layer_channels=(8, 8, 4, 2)).eval()
+        model = ZnUpscalerModel(z_level=20, layer_specs="c8/k3 c8/k3/d2 shuffle/2 c4/k3 c2/k3 c1/k1").eval()
         with torch.no_grad():
             model._network[-1].bias.fill_(100.0)
         batch = torch.export.Dim("batch", min=1)
@@ -186,7 +199,7 @@ class ZnUpscalerModelTest(unittest.TestCase):
                 self.assertTrue((output <= upper).all())
 
     def test_noise_clipping(self) -> None:
-        model = ZnUpscalerModel(z_level=1, layer_channels=(8, 8, 4, 2)).eval()
+        model = ZnUpscalerModel(z_level=1, layer_specs="c8/k3 c8/k3/d2 shuffle/2 c4/k3 c2/k3 c1/k1").eval()
         input_map = torch.zeros(1, 1, 12, 12)
         for value in (-6.0, 6.0):
             noise = torch.full((1, 4, 12, 12), value)

@@ -19,6 +19,7 @@ from terrain_higan.projects.patch_generator_etopo.models import PatchCritic, Pat
 from terrain_higan.projects.patch_generator_etopo.visualization import make_mean_delta_image_grid
 from terrain_higan.training.training_loop import TrainingContext
 from terrain_higan.training.loss_trend import LossTrendStage
+from terrain_higan.training.real_patches import random_rotate_and_flip
 
 
 @dataclass
@@ -69,7 +70,7 @@ class SelectPatchesStage:
             central_fraction=self.config.inverse_pdf_weight_central_fraction,
             cap_stddevs=self.config.inverse_pdf_weight_cap_stddevs,
         )
-        data.real_patches = candidates[indices]
+        data.real_patches = random_rotate_and_flip(candidates[indices])
         data.target_elevation = data.real_patches.mean(dim=(2, 3))
 
 

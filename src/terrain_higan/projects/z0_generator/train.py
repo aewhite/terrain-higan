@@ -14,6 +14,8 @@ from terrain_higan.models.patch_critic import PatchCritic, CRITIC_LAYER_SPECS_BY
 from terrain_higan.etopo.analyze_patches import load_patch_mean_pdf
 from terrain_higan.etopo.dataloader import _discover_shards
 from terrain_higan.training.patch_loader_stage import PatchLoaderStage
+from terrain_higan.etopo.sampling import PatchMeanSampler
+from terrain_higan.training.generated_patches import GenerateReferencePatchesStage, load_reference_generator
 from terrain_higan.training.real_patches import SelectRealPatchesStage
 from terrain_higan.training.patch_hyperplanes import PatchHyperplanes
 from terrain_higan.projects.z0_generator.stages import (
@@ -42,13 +44,20 @@ def train_z0_generator(
     torch.cuda.set_device(device)
     torch.manual_seed(config.seed)
     config = replace(
-        config, base_dir=config.base_dir.resolve(strict=True),
+        config, base_dir=config.base_dir.resolve(strict=config.reference_source == "real"),
         patch_mean_pdf_path=config.patch_mean_pdf_path.resolve(strict=True),
         hyperplanes_path=config.hyperplanes_path.resolve(strict=True),
     )
     probes = PatchHyperplanes.load(config.hyperplanes_path, z_level=0, patch_size=3).to(device)
-    _discover_shards(config.base_dir, config.z_level, config.patch_size)
     pdf = load_patch_mean_pdf(config.patch_mean_pdf_path, device=device)
+    if config.reference_source == "frozen":
+        config = replace(config, patch_generator_path=config.patch_generator_path.resolve(strict=True))
+        reference_generator = load_reference_generator(
+            config.patch_generator_path, z_level=config.z_level, patch_size=config.patch_size,
+            probes=probes, device=device,
+        )
+    else:
+        _discover_shards(config.base_dir, config.z_level, config.patch_size)
     generator = Z0Generator(output_clip_range=config.generator_output_clip_range).to(device)
     discriminator = PatchCritic(CRITIC_LAYER_SPECS_BY_PATCH_SIZE[3]).to(device)
 
@@ -78,17 +87,25 @@ def train_z0_generator(
             config.loss_lookback_steps, minimum_steps=config.minimum_steps,
             elevation_min_improvement_percent=config.elevation_min_improvement_percent,
         )
+        if config.reference_source == "frozen":
+            reference_stages = [GenerateReferencePatchesStage(
+                reference_generator, patches_per_batch=config.patches_per_batch, mean_sampler=PatchMeanSampler(pdf),
+            )]
+        else:
+            reference_stages = [
+                PatchLoaderStage(
+                    z_level=config.z_level, patch_size=config.patch_size,
+                    patches_per_batch=config.real_candidates_per_batch, target_attr="candidate_patches",
+                    base_dir=config.base_dir, device=device,
+                ),
+                SelectRealPatchesStage(
+                    z_level=config.z_level, patch_mean_pdf=pdf, patches_per_batch=config.patches_per_batch,
+                    central_fraction=config.inverse_pdf_weight_central_fraction,
+                    cap_stddevs=config.inverse_pdf_weight_cap_stddevs,
+                ),
+            ]
         stages = [
-            PatchLoaderStage(
-                z_level=config.z_level, patch_size=config.patch_size,
-                patches_per_batch=config.real_candidates_per_batch, target_attr="candidate_patches",
-                base_dir=config.base_dir, device=device,
-            ),
-            SelectRealPatchesStage(
-                z_level=config.z_level, patch_mean_pdf=pdf, patches_per_batch=config.patches_per_batch,
-                central_fraction=config.inverse_pdf_weight_central_fraction,
-                cap_stddevs=config.inverse_pdf_weight_cap_stddevs,
-            ),
+            *reference_stages,
             GANTrainStage(
                 generator=generator,
                 discriminator=discriminator,
@@ -182,7 +199,8 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--loss-lookback-steps", type=int, default=defaults.loss_lookback_steps)
     parser.add_argument("--elevation-min-improvement-percent", type=float, default=defaults.elevation_min_improvement_percent)
     parser.add_argument("--real-candidates-per-batch", type=int, default=defaults.real_candidates_per_batch)
-    for name in ("base_dir", "patch_mean_pdf_path", "hyperplanes_path"):
+    parser.add_argument("--reference-source", choices=("frozen", "real"), default=defaults.reference_source)
+    for name in ("base_dir", "patch_mean_pdf_path", "hyperplanes_path", "patch_generator_path"):
         parser.add_argument("--" + name.replace("_", "-"), type=Path, default=getattr(defaults, name))
     parser.add_argument("--seed", type=int, default=defaults.seed)
     for name in ("generator_adversarial_loss_weight", "generator_elevation_loss_weight",

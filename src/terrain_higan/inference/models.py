@@ -4,14 +4,14 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as functional
 
-from terrain_higan.constants import TERRAIN_STATS
+from terrain_higan.constants import TERRAIN_STATS, upscaler_sin_cos_frequencies
 from terrain_higan.models import deep_conv2d
 from terrain_higan.models.upscaling import (
-    UPSCALER_LAYER_SPECS,
+    build_upscaler_network,
     mean_preserving_bilinear_2x,
 )
 
-from .constants import SIN_COS_FREQUENCIES, UPSCALER_SHRINK, Z0_OUTPUT_RANGE_M, residual_scale
+from .constants import UPSCALER_SHRINK, Z0_OUTPUT_RANGE_M, residual_scale
 from .units import normalize_elevation
 
 
@@ -38,19 +38,18 @@ class Upscaler(nn.Module):
         self,
         *,
         checkpoint_zoom: int,
-        layer_channels: tuple[int, ...],
+        layer_specs: str,
+        sin_cos_frequencies: tuple[float, float] | None = None,
     ) -> None:
         super().__init__()
         if not 1 <= checkpoint_zoom <= 20:
             raise ValueError("checkpoint_zoom must be in 1..20")
-        if len(layer_channels) != 4:
-            raise ValueError("layer_channels must contain four entries")
-        self._network = nn.Sequential(
-            deep_conv2d(9, UPSCALER_LAYER_SPECS.format(*layer_channels), activation=nn.LeakyReLU),
-            nn.Conv2d(layer_channels[-1], 1, kernel_size=1),
-        )
+        self.layer_specs = layer_specs
+        self._network = build_upscaler_network(self.layer_specs)
         self._checkpoint_zoom = checkpoint_zoom
         stats = TERRAIN_STATS[checkpoint_zoom]
+        self.sin_cos_frequencies = (sin_cos_frequencies if sin_cos_frequencies is not None
+                                    else upscaler_sin_cos_frequencies(stats.patch_deviation_divisor))
         self._output_min = stats.dataset_minimum_value
         self._output_max = stats.dataset_maximum_value
         self._residual_min = stats.dataset_minimum_raw_residual
@@ -61,7 +60,7 @@ class Upscaler(nn.Module):
             raise ValueError("noise must have four channels")
         noise = torch.clamp(noise, -5.0, 5.0)
         features = [input_map]
-        for frequency in SIN_COS_FREQUENCIES:
+        for frequency in self.sin_cos_frequencies:
             phase = frequency * 2.0 * torch.pi * input_map
             features.extend((torch.sin(phase), torch.cos(phase)))
         features.append(noise)

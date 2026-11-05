@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import copy
+import json
 from pathlib import Path
 from uuid import uuid4
 
 import torch
+from safetensors import safe_open
 from safetensors.torch import load_file, save_file
 
 from terrain_higan.projects.zn_map_upscaler.config import (
@@ -14,7 +16,6 @@ from terrain_higan.projects.zn_map_upscaler.config import (
     Z_LEVEL_CONFIGS,
     ZnUpscalerConfig,
 )
-from terrain_higan.models.upscaling import upscaler_convolution_weights
 from terrain_higan.projects.zn_map_upscaler.models import ZnUpscalerModel
 
 
@@ -64,7 +65,10 @@ def save_zn_map_upscaler(
             )
         if onnx_program is None:
             raise RuntimeError("ONNX export did not produce a program")
-        save_file(export_model.state_dict(), temporary_model_path)
+        save_file(export_model.state_dict(), temporary_model_path, metadata={
+            "layer_specs": model.layer_specs,
+            "sin_cos_frequencies": json.dumps(model.sin_cos_frequencies),
+        })
         torch.export.save(exported_program, temporary_pt2_path)
         onnx_program.save(temporary_onnx_path)
         temporary_model_path.replace(model_path)
@@ -83,30 +87,18 @@ def load_zn_map_upscaler(
         model_path: Path,
         *,
         z_level: int | None = None,
-        layer_channels: tuple[int, ...] | None = None,
 ) -> ZnUpscalerModel:
-    resolved_model_path = _resolve_model_path(model_path)
-    if resolved_model_path.suffix == ".safetensors":
-        state_dict = load_file(resolved_model_path, device="cpu")
-    else:
-        state_dict = torch.load(resolved_model_path, map_location="cpu", weights_only=True)
+    state_dict = load_file(model_path, device="cpu")
+    with safe_open(model_path, framework="pt", device="cpu") as checkpoint:
+        metadata = checkpoint.metadata() or {}
     if z_level is None:
         z_level = _stats_z_level_from_model_path(model_path)
-    if layer_channels is None:
-        layer_channels = _layer_channels_from_state_dict(state_dict)
-    model = ZnUpscalerModel(z_level=z_level, layer_channels=layer_channels)
+    model = ZnUpscalerModel(
+        z_level=z_level, layer_specs=metadata["layer_specs"],
+        sin_cos_frequencies=tuple(json.loads(metadata["sin_cos_frequencies"])),
+    )
     model.load_state_dict(state_dict)
     return model.eval()
-
-
-def _resolve_model_path(model_path: Path) -> Path:
-    if model_path.is_file() or model_path.suffix != ".safetensors":
-        return model_path
-
-    legacy_model_path = model_path.with_suffix(".pt")
-    if legacy_model_path.is_file():
-        return legacy_model_path
-    return model_path
 
 
 def _stats_z_level_from_model_path(model_path: Path) -> int:
@@ -117,10 +109,6 @@ def _stats_z_level_from_model_path(model_path: Path) -> int:
     raise ValueError(
         f"Cannot infer stats z level from {model_path}; pass z_level when loading this artifact"
     )
-
-
-def _layer_channels_from_state_dict(state_dict: dict[str, torch.Tensor]) -> tuple[int, ...]:
-    return tuple(weight.shape[0] for weight in upscaler_convolution_weights(state_dict))
 
 
 def _update_latest_symlink(model_dir: Path, model_run_dir: Path) -> None:

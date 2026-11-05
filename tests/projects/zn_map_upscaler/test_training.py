@@ -29,6 +29,7 @@ from terrain_higan.training.patch_losses import critic_loss_components
 SCALAR_TAGS = [
     "loss/generator", "loss/generator_adversarial", "loss/generator_hyperplane",
     "loss/generator_residual_bounds",
+    "loss/generator_parent_mean",
     "loss/generator_residual_block_mean",
     "loss/generator_residual_block_mean_weighted", "loss/critic", "loss/critic_adversarial", "loss/critic_center", "loss/critic_l1",
     "residuals/block_mean_meters_mean", "residuals/block_mean_meters_rms",
@@ -151,10 +152,12 @@ class ZnUpscalerTrainingTest(unittest.TestCase):
         expected_gradient = torch.autograd.grad(expected.sum(), maps)[0]
         torch.manual_seed(17)
         with patch.object(stages, "_extract_patches", wraps=stages._extract_patches) as extract:
-            patches = stages.sample_patches_from_regions(
+            patches, sampled_rows, sampled_columns = stages.sample_patches_from_regions(
                 maps, rows=rows, columns=columns, region_size=6, patch_size=4,
             )
         self.assertEqual(extract.call_count, 1)
+        torch.testing.assert_close(sampled_rows, output_rows)
+        torch.testing.assert_close(sampled_columns, output_columns)
         torch.testing.assert_close(patches, expected, rtol=0, atol=0)
         torch.testing.assert_close(torch.autograd.grad(patches.sum(), maps)[0], expected_gradient)
         self.assertTrue(torch.equal(torch.get_rng_state(), expected_rng))
@@ -233,7 +236,7 @@ class ZnUpscalerTrainingTest(unittest.TestCase):
             torch.testing.assert_close(call.args[1], scores.mean(dim=1)[indices])
 
     def test_export_failure_cleans_temporary_artifacts_without_publishing(self) -> None:
-        model = ZnUpscalerModel(z_level=1, layer_channels=(8, 8, 4, 2))
+        model = ZnUpscalerModel(z_level=1, layer_specs="c8/k3 c8/k3/d2 shuffle/2 c4/k3 c2/k3 c1/k1")
         with TemporaryDirectory() as directory:
             config = ZnUpscalerConfig(model_dir=Path(directory))
             onnx = Mock()
@@ -251,7 +254,7 @@ class ZnUpscalerTrainingTest(unittest.TestCase):
             self.assertFalse((config.model_dir / "z1/latest").exists())
             self.assertTrue(model.training)
 
-    def test_startup_probe_checks_all_artifacts_and_reloads_explicit_configuration(self) -> None:
+    def test_startup_probe_checks_all_artifacts_and_reloads_checkpoint(self) -> None:
         config = ZnUpscalerConfig(z_level=11)
         model = Mock()
 
@@ -267,7 +270,7 @@ class ZnUpscalerTrainingTest(unittest.TestCase):
         with patch("terrain_higan.projects.zn_map_upscaler.train.save_zn_map_upscaler", side_effect=fake_save), \
                 patch("terrain_higan.projects.zn_map_upscaler.train.load_zn_map_upscaler") as load:
             _probe_model_save(model, config)
-            self.assertEqual(load.call_args.kwargs, {"z_level": 11, "layer_channels": config.model_layer_channels})
+            self.assertEqual(load.call_args.kwargs, {"z_level": 11})
             self.assertFalse(load.call_args.args[0].exists())
 
         def empty_save(*args, **kwargs):
@@ -285,11 +288,12 @@ class ZnUpscalerTrainingTest(unittest.TestCase):
 def _check_training(z_level, device_name, block_mean_loss_weight=0.3):
     torch.manual_seed(7)
     device = torch.device(device_name)
-    config = ZnUpscalerConfig(z_level=z_level, generator_residual_block_mean_loss_weight=block_mean_loss_weight)
+    config = ZnUpscalerConfig(z_level=z_level, generator_residual_block_mean_loss_weight=block_mean_loss_weight,
+                             generator_parent_mean_loss_weight=0.23)
     size = config.patch_size
     artifact = fit_patch_hyperplanes(torch.randn(16, 1, size, size) * 0.1, z_level, count=4)
     probes = PatchHyperplanes(artifact, z_level=z_level, patch_size=size).to(device)
-    model = ZnUpscalerModel(z_level=z_level, layer_channels=(8, 8, 4, 2)).to(device)
+    model = ZnUpscalerModel(z_level=z_level, layer_specs="c8/k3 c8/k3/d2 shuffle/2 c4/k3 c2/k3 c1/k1").to(device)
     critic = PatchCritic("4/3 2/1").to(device)
     initial_model = [parameter.detach().clone() for parameter in model.parameters()]
     initial_critic = [parameter.detach().clone() for parameter in critic.parameters()]
@@ -303,20 +307,25 @@ def _check_training(z_level, device_name, block_mean_loss_weight=0.3):
     data.output_metric_columns = torch.zeros(2, dtype=torch.long, device=device)
     context = TrainingContext(step_number=1, step_data=data)
     bounds = (-0.001, 0.001)
-    effective_mean_weight = block_mean_loss_weight * config.level_config.residual_block_mean_loss_multiplier
+    effective_mean_weight = config.generator_residual_block_mean_loss_weight
     stage = stages.ZnUpscalerTrainStage(
         model=model, critic=critic, probes=probes, z_level=z_level,
         model_optimizer=torch.optim.AdamW(model.parameters(), lr=1e-4, betas=(0.0, 0.9)),
         critic_optimizer=torch.optim.AdamW(critic.parameters(), lr=1e-4, betas=(0.0, 0.9)),
         patch_size=size, patches_per_batch=2, hyperplane_loss_weight=0.7, residual_bounds_loss_weight=0.4,
         residual_block_mean_loss_weight=effective_mean_weight, residual_limits=bounds,
+        parent_mean_loss_weight=config.generator_parent_mean_loss_weight,
+        critic_center_loss_weight=config.critic_center_loss_weight,
+        critic_l1_loss_weight=config.critic_l1_loss_weight,
     )
-    full_residuals, critic_forwards = [], []
+    full_residuals, full_outputs, critic_forwards = [], [], []
     handles = [
         model.register_forward_hook(lambda module, inputs, output: full_residuals.append(output[:, :1].detach().clone())),
+        model.register_forward_hook(lambda module, inputs, output: full_outputs.append(output[:, 1:].detach().clone())),
         critic.register_forward_hook(lambda module, inputs, output: critic_forwards.append(output.detach().clone())),
     ]
-    stage.run(context)
+    with patch.object(stages, "_extract_patches", wraps=stages._extract_patches) as extract:
+        stage.run(context)
     for handle in handles:
         handle.remove()
     torch.testing.assert_close(data.real_patches, real_before, rtol=0, atol=0)
@@ -327,13 +336,24 @@ def _check_training(z_level, device_name, block_mean_loss_weight=0.3):
         F.relu(bounds[0] - residuals).square() + F.relu(residuals - bounds[1]).square()
     ).mean() / TERRAIN_STATS[z_level].residual_divisor ** 2
     expected_mean = (full_residuals[0].mean((-2, -1)) / TERRAIN_STATS[z_level].residual_divisor).square().mean()
+    patch_rows, patch_columns = extract.call_args_list[0].args[2:4]
+    parent_errors = []
+    for index, (row, column) in enumerate(zip(patch_rows.tolist(), patch_columns.tolist())):
+        first_row, first_column = (row + 1) // 2, (column + 1) // 2
+        last_row, last_column = (row + size) // 2, (column + size) // 2
+        children = full_outputs[0][index:index + 1, :, 2 * first_row:2 * last_row, 2 * first_column:2 * last_column]
+        parents = data.input_map[index:index + 1, :, 4 + first_row:4 + last_row, 4 + first_column:4 + last_column]
+        parent_errors.append((F.avg_pool2d(children, 2, 2) - parents).square().flatten())
+    expected_parent_mean = torch.cat(parent_errors).mean()
     torch.testing.assert_close(data.generator_hyperplane_loss, expected_hyperplane)
     torch.testing.assert_close(data.generator_residual_bounds_loss, expected_bounds)
     torch.testing.assert_close(data.generator_residual_block_mean_loss, expected_mean)
     torch.testing.assert_close(data.generator_residual_block_mean_loss_weighted, effective_mean_weight * expected_mean)
+    torch.testing.assert_close(data.generator_parent_mean_loss, expected_parent_mean)
     torch.testing.assert_close(data.generator_adversarial_loss, F.elu(-critic_forwards[1]).mean())
     torch.testing.assert_close(data.generator_loss, data.generator_adversarial_loss + 0.7 * expected_hyperplane
-                               + 0.4 * expected_bounds + effective_mean_weight * expected_mean)
+                               + 0.4 * expected_bounds + effective_mean_weight * expected_mean
+                               + config.generator_parent_mean_loss_weight * expected_parent_mean)
     critic_adversarial, center, l1 = critic_loss_components(data.real_scores, data.fake_scores)
     torch.testing.assert_close(data.critic_loss, critic_adversarial + center + 0.01 * l1)
     assert data.real_patches.shape == data.generated_patches.shape == (2, 1, size, size)

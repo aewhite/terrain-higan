@@ -21,6 +21,8 @@ scales. Re-run analysis after changing preprocessing; do not mix artifacts fitte
 with different normalization settings.
 
 Each selected real patch supplies its mean elevation as the generator condition.
+Before training, each selected real patch independently receives one of the eight
+quarter-turn rotation/reflection orientations, preserving its pixel values and mean.
 Selection uses capped inverse patch-mean density, approximating uniform sampling
 by elevation. Independent standard-normal noise has shape `[B,1,H+4,W+4]`.
 Two coordinate channels span [-2, 2], including endpoints: x increases across

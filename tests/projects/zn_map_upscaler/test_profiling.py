@@ -11,7 +11,6 @@ import torch
 import pytest
 from torch.utils.tensorboard import SummaryWriter
 
-from terrain_higan.projects.zn_map_upscaler import config as config_module
 from terrain_higan.projects.zn_map_upscaler import profiling
 from terrain_higan.projects.zn_map_upscaler.config import ZnUpscalerConfig
 from terrain_higan.projects.zn_map_upscaler.models import ZnUpscalerModel
@@ -172,7 +171,7 @@ class ZnUpscalerProfilingTest(unittest.TestCase):
             root = Path(directory)
             config = profiling_config(
                 root / "run", profile_only=True, analysis_dir=root,
-                input_maps_per_batch=32, patches_per_batch=3, base_dir=root / "dataset",
+                input_maps_per_batch=32, patches_per_batch=3, base_dir=root / "dataset", reference_source="real",
             )
             artifact = fit_patch_hyperplanes(torch.randn(16, 1, 4, 4), 1, count=4)
             torch.save(artifact, config.hyperplanes_path)
@@ -209,11 +208,10 @@ class ZnUpscalerProfilingTest(unittest.TestCase):
     def test_cuda_capture_includes_training_prefetch_and_periodic_logging(self):
         with TemporaryDirectory() as directory, ExitStack() as stack:
             root = Path(directory)
-            level = replace(config_module.Z_LEVEL_CONFIGS[0], model_layer_channels=(8, 8, 4, 2))
-            stack.enter_context(patch.object(config_module, "Z_LEVEL_CONFIGS", [level]))
             config = profiling_config(root / "run", profile_only=True, num_steps=5,
                                       input_maps_per_batch=32, patches_per_batch=4, input_map_size=16,
-                                      log_every_steps=4, image_every_steps=5, base_dir=root / "dataset")
+                                      log_every_steps=4, image_every_steps=5, base_dir=root / "dataset",
+                                      model_layer_specs="8/3 c8/k3/d2 shuffle/2 4/3 2/3 1/1")
             config = replace(config, device="cuda")
             object.__setattr__(config, "run_dir", root / "run")
             device = torch.device("cuda")
@@ -221,7 +219,7 @@ class ZnUpscalerProfilingTest(unittest.TestCase):
             source.mkdir(parents=True)
             np.save(source / "maps_000000.npy", np.random.default_rng(7).normal(0, 0.01, (32, 1, 16, 16)).astype(np.float32))
             pdf = torch.tensor(((-1.0, 1.0), (1.0, 1.0)), device=device)
-            model = ZnUpscalerModel(z_level=1, layer_channels=config.model_layer_channels).to(device)
+            model = ZnUpscalerModel(z_level=1, layer_specs=config.model_layer_specs).to(device)
             critic = PatchCritic(config.critic_layer_specs).to(device)
             artifact = fit_patch_hyperplanes(torch.randn(16, 1, 4, 4), 1, count=4)
             probes = PatchHyperplanes(artifact, z_level=1, patch_size=4).to(device)
@@ -247,6 +245,9 @@ class ZnUpscalerProfilingTest(unittest.TestCase):
                     probes=probes, patch_size=4, patches_per_batch=4,
                     hyperplane_loss_weight=1.0, residual_bounds_loss_weight=1.0,
                     residual_block_mean_loss_weight=0.01, residual_limits=config.residual_limits,
+                    critic_center_loss_weight=config.critic_center_loss_weight,
+                    critic_l1_loss_weight=config.critic_l1_loss_weight,
+                    parent_mean_loss_weight=config.generator_parent_mean_loss_weight,
                 ),
                 ZnUpscalerTensorBoardStage(writer, z_level=1, log_every_steps=4, image_every_steps=5),
                 ZnUpscalerLargeMapPreviewStage(writer, z_level=1, model=model, z0_pt2_path=Path("unused.pt2"),

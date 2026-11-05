@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+import json
 from unittest.mock import patch
 
 import numpy as np
@@ -69,10 +70,12 @@ def test_super_checkpoint_loads_with_its_own_residual_statistics(tmp_path) -> No
     input_map = torch.randn(1, 1, 16, 16)
     noise = torch.randn(1, 4, 16, 16)
     for z_level in (11, 20):
-        model = ZnUpscalerModel(z_level=z_level, layer_channels=(8, 8, 4, 2)).eval()
+        model = ZnUpscalerModel(z_level=z_level, layer_specs="c8/k3 c8/k3/d2 shuffle/2 c4/k3 c2/k3 c1/k1").eval()
         path = tmp_path / f"z{z_level}s" / "latest/upscaler.safetensors"
         path.parent.mkdir(parents=True)
-        save_file(model.state_dict(), path)
+        save_file(model.state_dict(), path, metadata={
+            "layer_specs": model.layer_specs, "sin_cos_frequencies": json.dumps(model.sin_cos_frequencies),
+        })
 
         loaded = load_zn_map_upscaler(path)
 

@@ -1,24 +1,19 @@
 """Terrain upscaling from local slopes with parent-mean preservation."""
 
 import torch
+from torch import nn
 import torch.nn.functional as F
 
 from terrain_higan.constants import UPSCALER_SHRINK
+from terrain_higan.models.builders import deep_conv2d
 
 
-UPSCALER_LAYER_SPECS = "{0}/3 c{1}/k3/d2 shuffle/2 {2}/3 {3}/3"
-
-
-def upscaler_convolution_weights(state_dict: dict[str, torch.Tensor]) -> tuple[torch.Tensor, ...]:
-    """Read the four convolution weights defined by the current layer spec."""
-    names = ("_network.0.0.weight", "_network.0.2.weight", "_network.0.5.weight", "_network.0.7.weight")
-    try:
-        weights = tuple(state_dict[name] for name in names)
-    except KeyError as error:
-        raise ValueError("Checkpoint does not match the current upscaler layer spec") from error
-    if any(weight.ndim != 4 for weight in weights):
-        raise ValueError("Upscaler convolution weights must be rank-four tensors")
-    return weights
+def build_upscaler_network(layer_specs: str) -> nn.Sequential:
+    """Build the configured network with a linear, single-channel output."""
+    layers = deep_conv2d(9, layer_specs, activation=nn.LeakyReLU)
+    if not isinstance(layers[-2], nn.Conv2d) or layers[-2].out_channels != 1:
+        raise ValueError("Upscaler layer_specs must end with a single-channel convolution")
+    return layers[:-1]
 
 
 def mean_preserving_bilinear_2x(input_map: torch.Tensor) -> torch.Tensor:

@@ -74,11 +74,13 @@ def test_cli_and_invalid_stopping_configuration():
 
 @pytest.mark.cuda
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA host required")
-def test_trainer_early_stops_and_exports_completed_run(tmp_path):
+@pytest.mark.parametrize("source", ["real", "frozen"])
+def test_trainer_early_stops_and_exports_completed_run(tmp_path, source):
     from terrain_higan.etopo.analyze_patches import fit_patch_hyperplanes
     from terrain_higan.projects.z0_generator import train
 
     config = Z0GeneratorConfig(
+        reference_source=source,
         device="cuda:0", generated_size=48, num_steps=10, minimum_steps=4, loss_lookback_steps=2,
         model_dir=tmp_path / "models", run_dir=tmp_path / "runs/z0_test",
         base_dir=tmp_path / "dataset", patch_mean_pdf_path=tmp_path / "pdf.pt",
@@ -87,9 +89,17 @@ def test_trainer_early_stops_and_exports_completed_run(tmp_path):
     artifact = fit_patch_hyperplanes(torch.randn(8, 1, 3, 3), 0, count=4)
     torch.save(artifact, config.hyperplanes_path)
     torch.save(torch.tensor([[-1., 0., 1.], [1., 1., 1.]]), config.patch_mean_pdf_path)
-    shard = config.base_dir / "z0/3x3/shard-000000"
-    shard.parent.mkdir(parents=True)
-    shard.write_bytes(bytes(3 * 3 * 4))
+    if source == "real":
+        shard = config.base_dir / "z0/3x3/shard-000000"
+        shard.parent.mkdir(parents=True)
+        shard.write_bytes(bytes(3 * 3 * 4))
+    else:
+        from terrain_higan.projects.patch_generator_etopo.models import PatchGenerator
+        from terrain_higan.projects.patch_generator_etopo.export import save_generator_checkpoint
+
+        reference = PatchGenerator(z_level=0, patch_size=3,
+                                   patch_deviation_divisor=artifact["patch_deviation_divisor"])
+        save_generator_checkpoint(reference, config.patch_generator_path, z_level=0)
 
     class ConstantLosses:
         def run(self, context):
@@ -99,7 +109,7 @@ def test_trainer_early_stops_and_exports_completed_run(tmp_path):
     paths = (config.state_dict_path, config.pt2_path, config.onnx_path, config.metadata_path)
     with (
         patch.object(train, "_probe_generator_export"),
-        patch("terrain_higan.projects.z0_generator.train.PatchLoaderStage"),
+        patch("terrain_higan.projects.z0_generator.train.PatchLoaderStage") as loader,
         patch("terrain_higan.projects.z0_generator.train.SelectRealPatchesStage"),
         patch("terrain_higan.projects.z0_generator.train.GANTrainStage", return_value=ConstantLosses()),
         patch("terrain_higan.projects.z0_generator.train.TensorBoardLogStage"),
@@ -110,6 +120,9 @@ def test_trainer_early_stops_and_exports_completed_run(tmp_path):
         train.train_z0_generator(input_map_config=Mock(), config=config)
     state = json.loads((config.model_run_dir / "training_state.json").read_text())
     assert state == {"steps": 4, "stopped_early": True}
+    if source == "frozen":
+        loader.assert_not_called()
+        assert not config.base_dir.exists()
     export.assert_called_once()
     materialize.assert_called_once()
 

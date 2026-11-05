@@ -394,12 +394,14 @@ def test_cli_exposes_reference_artifacts_and_loss_weights():
     with patch.object(train, "train_z0_generator") as launch:
         train.main([
             "--base-dir", "data/dataset", "--real-candidates-per-batch", "8192",
+            "--reference-source", "real", "--patch-generator-path", "models/reference.pt",
             "--patch-mean-pdf-path", "data/pdf.pt", "--hyperplanes-path", "data/planes.pt",
             "--generator-hyperplane-loss-weight", "2.5", "--seed", "13",
             "--generated-images-per-batch", "8", "--patches-per-batch", "2048",
         ])
     config = launch.call_args.kwargs["config"]
     assert config.base_dir == Path("data/dataset") and config.real_candidates_per_batch == 8192
+    assert config.reference_source == "real" and config.patch_generator_path == Path("models/reference.pt")
     assert config.patch_mean_pdf_path == Path("data/pdf.pt")
     assert config.hyperplanes_path == Path("data/planes.pt")
     assert config.generator_hyperplane_loss_weight == 2.5 and config.seed == 13

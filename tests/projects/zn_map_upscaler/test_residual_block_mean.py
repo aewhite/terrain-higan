@@ -18,11 +18,36 @@ from terrain_higan.projects.zn_map_upscaler.stages import (
     ZnUpscalerStepData,
     ZnUpscalerTensorBoardStage,
     residual_block_mean_loss,
+    parent_mean_loss,
 )
 from terrain_higan.training import TrainingContext
 
 
 class ResidualBlockMeanTest(unittest.TestCase):
+    def test_parent_mean_alignment_detail_local_biases_and_gradients(self) -> None:
+        parents = torch.arange(30.0).reshape(1, 1, 5, 6).expand(4, -1, -1, -1)
+        input_map = F.pad(parents, (4, 4, 4, 4), value=999.).requires_grad_()
+        detail = torch.tensor([[[[0.75, -0.25], [-0.25, -0.25]]]]).repeat(4, 1, 5, 6)
+        output = F.interpolate(parents, scale_factor=2, mode="nearest") + detail
+        rows, columns = torch.tensor([2, 3, 2, 3]), torch.tensor([2, 2, 3, 3])
+        kwargs = dict(rows=rows, columns=columns, patch_size=4)
+        self.assertEqual(parent_mean_loss(output, input_map, **kwargs).item(), 0.)
+        biases = torch.ones_like(parents)
+        biases[1::2].neg_()
+        output = (output + F.interpolate(biases, scale_factor=2, mode="nearest")).requires_grad_()
+        self.assertEqual(biases.mean().item(), 0.)
+        loss = parent_mean_loss(output, input_map, **kwargs)
+        torch.testing.assert_close(loss, torch.tensor(1.))
+        loss.backward()
+        expected_gradient = torch.zeros_like(output)
+        # Nine complete parent blocks across the four possible start phases.
+        for index, (row, column) in enumerate(zip(rows.tolist(), columns.tolist())):
+            first_row, first_column = 2 * ((row + 1) // 2), 2 * ((column + 1) // 2)
+            last_row, last_column = 2 * ((row + 4) // 2), 2 * ((column + 4) // 2)
+            expected_gradient[index, :, first_row:last_row, first_column:last_column] = (-1 if index % 2 else 1) / 18
+        torch.testing.assert_close(output.grad, expected_gradient)
+        self.assertIsNone(input_map.grad)
+
     def test_zero_sum_detail_and_opposing_local_biases(self) -> None:
         detail = torch.tensor([[[[3.0, -1.0], [-1.0, -1.0]]]])
         self.assertEqual(residual_block_mean_loss(detail, 0.5).item(), 0.0)
@@ -72,7 +97,7 @@ class ResidualBlockMeanTest(unittest.TestCase):
             torch.testing.assert_close(gradient, gradients[0])
 
     def test_rectangular_output_alignment_and_meter_diagnostics_after_clipping(self) -> None:
-        model = ZnUpscalerModel(z_level=20, layer_channels=(8, 8, 4, 2))
+        model = ZnUpscalerModel(z_level=20, layer_specs="c8/k3 c8/k3/d2 shuffle/2 c4/k3 c2/k3 c1/k1")
         with torch.no_grad():
             for parameter in model.parameters():
                 parameter.zero_()
@@ -95,6 +120,10 @@ class ResidualBlockMeanTest(unittest.TestCase):
         )
         expected_drift = F.avg_pool2d(expected_output, 2, 2) - parent_map
         torch.testing.assert_close(F.avg_pool2d(output_map, 2, 2) - parent_map, expected_drift, atol=1e-8, rtol=1e-4)
+        torch.testing.assert_close(
+            parent_mean_loss(output_map, input_map, rows=torch.tensor([0]), columns=torch.tensor([0]), patch_size=4),
+            expected_drift[..., :2, :2].square().mean(),
+        )
 
         data = ZnUpscalerStepData()
         data.input_map = input_map
@@ -105,6 +134,7 @@ class ResidualBlockMeanTest(unittest.TestCase):
                 "generator_loss", "generator_adversarial_loss", "generator_hyperplane_loss",
                 "generator_residual_bounds_loss", "generator_residual_block_mean_loss",
                 "generator_residual_block_mean_loss_weighted", "critic_loss",
+                "generator_parent_mean_loss",
                 "critic_adversarial_loss", "critic_center_loss", "critic_l1_loss",
         ):
             setattr(data, name, torch.tensor(0.0))

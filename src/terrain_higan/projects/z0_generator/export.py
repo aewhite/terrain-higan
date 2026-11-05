@@ -161,8 +161,9 @@ def _write_metadata(
             "std_m": ELEVATION_STD_M,
         },
         "reference_source": {
-            "type": "etopo_shards",
-            "base_dir": str(config.base_dir),
+            "type": "frozen_patch_generator" if config.reference_source == "frozen" else "etopo_shards",
+            **({"checkpoint": str(config.patch_generator_path)} if config.reference_source == "frozen"
+               else {"base_dir": str(config.base_dir)}),
             "z_level": config.z_level,
             "patch_mean_pdf": str(config.patch_mean_pdf_path),
             "hyperplanes": str(config.hyperplanes_path),
