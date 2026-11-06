@@ -123,6 +123,7 @@ class TrainStage:
             self.generator_optimizer.zero_grad(set_to_none=True)
             generator_scores = self.critic(normalized, data.target_elevation)
             adversarial_loss = generator_adversarial_loss(generator_scores)
+            self.probes.refresh(real_normalized)
             generated_probes = self.probes(normalized)
             real_probes = self.probes(real_normalized).detach()
             probe_loss = sorted_hyperplane_loss(generated_probes, real_probes)

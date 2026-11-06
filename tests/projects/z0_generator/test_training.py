@@ -177,7 +177,9 @@ def _check_training(device_name: str, constant_field: bool) -> None:
     real_patches = context.step_data.real_patches.clone()
     critic_forwards = []
     handle = discriminator.register_forward_hook(lambda module, inputs, output: critic_forwards.append(output.detach().clone()))
-    stage.run(context)
+    with patch.object(stage._probes, "refresh", wraps=stage._probes.refresh) as refresh:
+        stage.run(context)
+    refresh.assert_called_once()
     handle.remove()
     data = context.step_data
 
@@ -220,7 +222,7 @@ def _check_training(device_name: str, constant_field: bool) -> None:
         "elevations/real", "elevations/generated", "scores/critic_real", "scores/critic_fake",
         "loss/generator_histogram", "loss/critic_histogram",
     } | {f"probes/{index}/{population}" for index in range(9) for population in ("real", "generated")}
-    probes = make_probes(device)
+    probes = stage._probes
     for population, patches in (("real", data.real_patches), ("generated", data.generated_norm_patches)):
         expected_scores = probes(probes.normalize(patches))
         for index in range(9):

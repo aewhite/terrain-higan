@@ -1,8 +1,9 @@
-"""Use analysis-exported hyperplanes as a fixed patch-distribution objective.
+"""Compare patch distributions using fresh, real-calibrated hyperplanes.
 
 This module loads calibration into nontrainable buffers and compares sorted
 real/generated probe scores. It accepts canonical asinh inputs, preserving
-generator gradients without importing the analysis script or refitting probes.
+generator gradients. Training refreshes directions and projection moments each batch;
+the exported patch-deviation divisor and hyperplane count remain unchanged.
 """
 
 import math
@@ -16,7 +17,7 @@ from terrain_higan.etopo.normalization import ELEVATION_MEAN_M, ELEVATION_STD_M
 
 
 class PatchHyperplanes(nn.Module):
-    """Frozen calibrated projections of canonical asinh inputs, not raw elevations."""
+    """Nontrainable projections of canonical asinh inputs, not raw elevations."""
 
     def __init__(self, artifact: dict, *, z_level: int, patch_size: int) -> None:
         super().__init__()
@@ -52,6 +53,20 @@ class PatchHyperplanes(nn.Module):
     def forward(self, normalized_patches: torch.Tensor) -> torch.Tensor:
         projected = normalized_patches.flatten(1) @ self.directions.T
         return (projected - self.projection_means) / self.projection_stds
+
+    @torch.no_grad()
+    def refresh(self, real_normalized: torch.Tensor) -> None:
+        """Draw one set of unit directions and calibrate it on this real batch.
+
+        Call once before scoring both populations. The std floor keeps flat or
+        nearly flat real projections finite without changing patch preprocessing.
+        """
+        directions = F.normalize(torch.randn_like(self.directions), dim=1)
+        projections = real_normalized.flatten(1) @ directions.T
+        variance, means = torch.var_mean(projections, dim=0, correction=0)
+        self.directions.copy_(directions)
+        self.projection_means.copy_(means)
+        self.projection_stds.copy_(variance.sqrt().clamp_min(1e-4))
 
 
 def sorted_hyperplane_loss(generated_scores: torch.Tensor, real_scores: torch.Tensor) -> torch.Tensor:

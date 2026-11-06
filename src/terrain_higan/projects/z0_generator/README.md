@@ -55,7 +55,8 @@ weights together; existing standalone exports keep their captured topology.
 The shared critic also uses LeakyReLU hidden activations.
 Generated 3x3 crops and reference patches use the same
 mean-centered asinh representation for the shared elevation-conditioned critic
-and fixed hyperplanes. The generator combines `mean(ELU(-fake_scores))`,
+and hyperplanes redrawn each batch and calibrated on its real references
+(projection std floor `1e-4`). The generator combines `mean(ELU(-fake_scores))`,
 sorted hyperplane-score MSE, and the existing sorted pixel-elevation loss. The
 critic uses `mean(ELU(fake_scores)) + mean(ELU(-real_scores))`, score centering,
 and score L1 regularization. Critic weights are not spectrally normalized.

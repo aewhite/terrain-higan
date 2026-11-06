@@ -67,8 +67,10 @@ real/generated probe-score columns (weight 0.1), and a drift loss on the per-pat
 after inverse sinh: `mean((drift / patch_deviation_divisor)**2)`. Its configurable
 weight defaults to 1.0. Mean correction enforces the requested patch mean before
 the final zoom-specific clip, while this loss penalizes the offset it would otherwise hide.
-Probe calibration is fixed; real minibatch
-scores are not required to have mean zero or std one after elevation reweighting.
+Each batch draws fresh unit-length hyperplane directions and calibrates projection
+means and standard deviations on that batch's real references. Both populations
+use the same directions and statistics, with a projection std floor of `1e-4`.
+The analysis-exported probe count and patch-deviation divisor remain unchanged.
 
 The critic also receives small centering and score-magnitude penalties:
 `critic = critic_adversarial + critic_center_loss_weight * critic_center + critic_l1_loss_weight * critic_l1`,

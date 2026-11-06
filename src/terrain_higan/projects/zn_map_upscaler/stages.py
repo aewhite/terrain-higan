@@ -547,6 +547,7 @@ class ZnUpscalerTrainStage:
             with profile_range("train/generator_adversarial"):
                 adversarial = generator_adversarial_loss(self._critic(normalized, fake_means))
             with profile_range("train/hyperplanes"):
+                self._probes.refresh(real_normalized)
                 generated_probes = self._probes(normalized)
                 real_probes = self._probes(real_normalized).detach()
                 hyperplane = sorted_hyperplane_loss(generated_probes, real_probes)

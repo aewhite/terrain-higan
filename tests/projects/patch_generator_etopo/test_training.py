@@ -85,7 +85,9 @@ def run_training_step(device, z_level):
     handle = critic.register_forward_hook(capture_critic)
     generator_inputs = []
     noise_handle = generator.register_forward_pre_hook(lambda module, args: generator_inputs.append(args[0].shape))
-    stage.run(TrainingContext(1, data))
+    with patch.object(probes, "refresh", wraps=probes.refresh) as refresh:
+        stage.run(TrainingContext(1, data))
+    refresh.assert_called_once_with(data.real_normalized)
     noise_handle.remove()
     assert generator_inputs == [(8, 1, size + 4, size + 4)]
     handle.remove()

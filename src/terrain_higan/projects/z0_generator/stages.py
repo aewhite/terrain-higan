@@ -111,6 +111,7 @@ class GANTrainStage:
         try:
             self._generator_optimizer.zero_grad(set_to_none=True)
             generator_adversarial = generator_adversarial_loss(self._discriminator(normalized, fake_means))
+            self._probes.refresh(real_normalized)
             generated_probes = self._probes(normalized)
             real_probes = self._probes(real_normalized).detach()
             hyperplane = sorted_hyperplane_loss(generated_probes, real_probes)

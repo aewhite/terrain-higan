@@ -324,8 +324,12 @@ def _check_training(z_level, device_name, block_mean_loss_weight=0.3):
         model.register_forward_hook(lambda module, inputs, output: full_outputs.append(output[:, 1:].detach().clone())),
         critic.register_forward_hook(lambda module, inputs, output: critic_forwards.append(output.detach().clone())),
     ]
-    with patch.object(stages, "_extract_patches", wraps=stages._extract_patches) as extract:
+    with (
+        patch.object(stages, "_extract_patches", wraps=stages._extract_patches) as extract,
+        patch.object(probes, "refresh", wraps=probes.refresh) as refresh,
+    ):
         stage.run(context)
+    refresh.assert_called_once_with(data.real_normalized)
     for handle in handles:
         handle.remove()
     torch.testing.assert_close(data.real_patches, real_before, rtol=0, atol=0)

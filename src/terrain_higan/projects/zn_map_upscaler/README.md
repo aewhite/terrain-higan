@@ -79,7 +79,8 @@ preserves its pixel elevations and mean without interpolation.
 Training samples final generated elevation patches using the existing output
 coordinates. Both populations use canonical
 `asinh((patch - mean(patch)) / divisor)` inputs for the shared `PatchCritic` and
-fixed hyperplane projections. Each population's actual mean is a separate critic
+hyperplane projections redrawn each batch and calibrated on its real references
+(projection std floor `1e-4`). Each population's actual mean is a separate critic
 feature. Fake means remain differentiable during the upscaler update; real targets
 are detached. The critic uses the shared patch-size layer specifications, ordinary
 unnormalized weights, LeakyReLU hidden activations, and an unrestricted score head.
