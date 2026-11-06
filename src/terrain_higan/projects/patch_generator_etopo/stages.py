@@ -42,6 +42,7 @@ class PatchGeneratorStepData:
     generator_adversarial_loss: torch.Tensor = field(init=False)
     hyperplane_loss: torch.Tensor = field(init=False)
     drift_loss: torch.Tensor = field(init=False)
+    clip_range_loss: torch.Tensor = field(init=False)
     generator_loss: torch.Tensor = field(init=False)
 
 
@@ -130,6 +131,8 @@ class TrainStage:
             drift_loss = patch_drift_loss(drift, self.generator.patch_deviation_divisor)
             generator_loss = (adversarial_loss + self.hyperplane_loss_weight * probe_loss
                               + self.drift_loss_weight * drift_loss)
+            clip_range_loss = self.generator.clip_range_loss(data.real_patches)
+            generator_loss = generator_loss + clip_range_loss
             generator_loss.backward()
             self.generator_optimizer.step()
         finally:
@@ -145,7 +148,7 @@ class TrainStage:
             ("critic_adversarial_loss", critic_adversarial_loss), ("critic_center_loss", centering_loss),
             ("critic_l1_loss", l1_loss),
             ("generator_adversarial_loss", adversarial_loss), ("hyperplane_loss", probe_loss),
-            ("generator_loss", generator_loss),
+            ("clip_range_loss", clip_range_loss), ("generator_loss", generator_loss),
         ):
             setattr(data, name, value.detach())
 
@@ -189,7 +192,7 @@ class LogStage:
                               ("critic_center", "critic_center_loss"),
                               ("critic_l1", "critic_l1_loss"),
                               ("generator_adversarial", "generator_adversarial_loss"),
-                              ("hyperplane_loss", "hyperplane_loss"), ("drift", "drift_loss")):
+                              ("hyperplane_loss", "hyperplane_loss"), ("drift", "drift_loss"), ("clip_range", "clip_range_loss")):
                 self.writer.add_scalar(f"loss/{tag}", getattr(data, name).item(), step)
             drift_rms = data.generated_drift.square().mean().sqrt()
             self.writer.add_scalar("drift/rms", drift_rms.item(), step)

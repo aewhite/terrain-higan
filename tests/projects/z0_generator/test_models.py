@@ -11,7 +11,7 @@ from terrain_higan.projects.z0_generator.models import Z0Generator
 
 
 def positive_model(model_class):
-    """Keep every path active and outputs inside the global clip."""
+    """Keep every path active."""
     model = model_class().double()
     with torch.no_grad():
         for layer in model.modules():

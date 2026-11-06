@@ -1,5 +1,7 @@
 """Neural models for map-based z(n) terrain upscaling."""
 
+import math
+
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -8,9 +10,8 @@ from terrain_higan.constants import TERRAIN_STATS, upscaler_sin_cos_frequencies
 from terrain_higan.etopo.normalization import (
     apply_sin_cos_filters_at_frequencies,
     denormalize_residuals,
-    level_elevation_clip_range,
 )
-from terrain_higan.models.responsive_clipper import ResponsiveClipper
+from terrain_higan.models.soft_clipper import SoftClipper
 from terrain_higan.models.upscaling import (
     build_upscaler_network,
     UPSCALER_SHRINK as _CONVOLUTION_SHRINK,
@@ -35,12 +36,11 @@ class ZnUpscalerModel(nn.Module):
         stats = TERRAIN_STATS[z_level]
         self.sin_cos_frequencies = (sin_cos_frequencies if sin_cos_frequencies is not None
                                     else upscaler_sin_cos_frequencies(stats.patch_deviation_divisor))
-        self._normalized_residual_clipper = ResponsiveClipper(-5.0, 5.0)
-        self._residual_clipper = ResponsiveClipper(
-            stats.dataset_minimum_raw_residual,
-            stats.dataset_maximum_raw_residual,
+        self.global_clipper = SoftClipper(stats.dataset_minimum_value, stats.dataset_maximum_value)
+        self.residual_clipper = SoftClipper(
+            math.asinh(stats.dataset_minimum_raw_residual / stats.residual_divisor),
+            math.asinh(stats.dataset_maximum_raw_residual / stats.residual_divisor),
         )
-        self._output_clipper = ResponsiveClipper(*level_elevation_clip_range(z_level))
         self._z_level = z_level
 
     def forward(
@@ -53,7 +53,7 @@ class ZnUpscalerModel(nn.Module):
         normalized_residuals = self._network(torch.cat((input_map, sin_cos_filters, noise), dim=1))
         upscaled_input_map = upscale_input_map_2x(input_map)
         denormalized_residuals = denormalize_residuals(
-            self._normalized_residual_clipper(normalized_residuals), self._z_level,
+            self.residual_clipper(normalized_residuals), self._z_level,
         )
         crop_size = _CONVOLUTION_SHRINK // 2
         base_input_map = mean_preserving_bilinear_2x(input_map)[
@@ -66,10 +66,12 @@ class ZnUpscalerModel(nn.Module):
         denormalized_residuals = denormalized_residuals + (
             base_input_map - reference_input_map
         )
-        denormalized_corrected_residuals = self._residual_clipper(denormalized_residuals)
-        output_map = self._output_clipper(
-            reference_input_map + denormalized_corrected_residuals
-        )
+        output_map = self.global_clipper(reference_input_map + denormalized_residuals)
         if self.training:
             return torch.cat((denormalized_residuals, output_map), dim=1)
         return output_map
+
+    def clip_range_loss(self, real: torch.Tensor) -> torch.Tensor:
+        parent = F.interpolate(F.avg_pool2d(real, 2, 2), scale_factor=2, mode="nearest")
+        residual = torch.asinh((real - parent) / TERRAIN_STATS[self._z_level].residual_divisor)
+        return self.global_clipper.range_loss(real) + self.residual_clipper.range_loss(residual)

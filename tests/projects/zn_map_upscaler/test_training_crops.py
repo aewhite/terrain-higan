@@ -29,7 +29,7 @@ from terrain_higan.training.patch_hyperplanes import PatchHyperplanes, sorted_hy
 
 class ZnUpscalerTrainingCropsTest(unittest.TestCase):
     def test_tiled_preview_respects_z0_export_minimum_at_partial_edges(self):
-        generator = Z0Generator((-5.0, 5.0)).eval()
+        generator = Z0Generator().eval()
         program = torch.export.export(
             Z0GeneratorExportModule(generator).eval(),
             (torch.randn(2, 1, 64, 64),),
@@ -138,7 +138,7 @@ class ZnUpscalerTrainingCropsTest(unittest.TestCase):
                     for index, source_index in enumerate(selected.tolist())
                 ])
                 torch.testing.assert_close(cropped_values, reference_values, rtol=1e-10, atol=1e-12)
-                parameters = tuple(model.parameters())
+                parameters = tuple(model._network.parameters())
                 full_gradients = torch.autograd.grad(reference_values.square().mean(), parameters)
                 crop_gradients = torch.autograd.grad(cropped_values.square().mean(), parameters)
                 for cropped, reference in zip(crop_gradients, full_gradients):
@@ -151,6 +151,9 @@ class ZnUpscalerTrainingCropsTest(unittest.TestCase):
                 values = torch.full((1, 1, 10, 12), 100.0)
                 values[..., 2:8, 3:9] = torch.linspace(-0.4, 0.7, 36).reshape(6, 6)
                 self.values = torch.nn.Parameter(values)
+
+            def clip_range_loss(self, real):
+                return real.new_zeros(())
 
             def forward(self, input_map, noise):
                 residuals = self.values.expand(input_map.shape[0], -1, -1, -1)

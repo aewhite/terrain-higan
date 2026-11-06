@@ -35,7 +35,6 @@ class PatchCritic(nn.Module):
         )
         # Activate elevation conditioning from the start of training.
         nn.init.normal_(self.first_layer.linear.weight, std=0.02)
-
     def forward(self, normalized_patches: torch.Tensor, target_elevation: torch.Tensor) -> torch.Tensor:
         """Return [B, C*H*W] scores, preserving all configured output positions."""
         features = self.first_layer(normalized_patches, target_elevation)

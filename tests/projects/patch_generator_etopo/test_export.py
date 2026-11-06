@@ -1,7 +1,7 @@
 """Check that saved generators preserve the live model and inference contract.
 
 Export-marked tests exercise PT2/ONNX creation, checkpoint reconstruction,
-dynamic batches, and zoom-specific output bounds at representative zoom levels.
+dynamic batches, and unrestricted outputs at representative zoom levels.
 """
 
 import json
@@ -11,7 +11,7 @@ import pytest
 import torch
 
 from terrain_higan.models.zn_training_constants import PATCH_SIZES
-from terrain_higan.etopo.normalization import denormalize_elevation, level_elevation_clip_range
+from terrain_higan.etopo.normalization import level_elevation_clip_range
 from terrain_higan.projects.patch_generator_etopo.export import export_patch_generator, load_patch_generator
 from terrain_higan.projects.patch_generator_etopo.models import PatchGenerator
 
@@ -46,14 +46,10 @@ def test_both_exports_dynamic_batches_and_live_model_preservation(tmp_path, z_le
             noise, target = torch.randn(count, *model.noise_shape), torch.randn(count, 1)
             expected, _, _ = loaded(noise, target)
             torch.testing.assert_close(exported(noise, target), expected)
-            lower, upper = level_elevation_clip_range(z_level)
-            assert (expected >= lower).all() and (expected <= upper).all()
     metadata = json.loads(paths["metadata"].read_text())
     assert metadata["z_level"] == z_level
     assert metadata["architecture"]["patch_size"] == PATCH_SIZES[z_level]
     assert metadata["format_version"] == 2
-    assert metadata["output_clip_range_normalized"] == list(level_elevation_clip_range(z_level))
-    assert metadata["output_clip_range_m"] == [denormalize_elevation(value) for value in level_elevation_clip_range(z_level)]
     assert metadata["inputs"]["noise"] == ["batch", *model.noise_shape]
     assert metadata["coordinates"]["channels"] == ["x", "y"]
     assert not list(tmp_path.glob(".export-*"))
@@ -66,7 +62,7 @@ def test_export_rejects_a_zoom_different_from_the_model(tmp_path):
 
 
 @pytest.mark.parametrize("z_level", (0, 1, 3, 10, 11, 20))
-def test_exports_clip_out_of_range_target_elevations(tmp_path, z_level):
+def test_exports_preserve_soft_compressed_out_of_range_elevations(tmp_path, z_level):
     from onnx.reference import ReferenceEvaluator
     size = PATCH_SIZES[z_level]
     model = PatchGenerator(z_level=z_level, patch_size=size, patch_deviation_divisor=0.1)
@@ -86,5 +82,5 @@ def test_exports_clip_out_of_range_target_elevations(tmp_path, z_level):
         "noise": noise.numpy(), "target_elevation": targets.numpy(),
     })[0])
     torch.testing.assert_close(actual, expected)
-    torch.testing.assert_close(actual[0], torch.full((1, size, size), lower))
-    torch.testing.assert_close(actual[1], torch.full((1, size, size), upper))
+    torch.testing.assert_close(actual[0], model.global_clipper(torch.full((1, size, size), lower - 2.)))
+    torch.testing.assert_close(actual[1], model.global_clipper(torch.full((1, size, size), upper + 2.)))

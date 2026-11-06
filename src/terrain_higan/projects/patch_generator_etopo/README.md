@@ -51,12 +51,7 @@ initialization; the encoder starts receiving gradients once generator modulation
 weights learn to use it.
 
 Inverse sinh outputs are centered in elevation space before adding the requested
-mean. The final elevation patch is then responsively clipped to its target zoom's
-dataset pixel minimum/maximum from `TERRAIN_STATS[z_level]`, matching that zoom's
-upscaler. Synthetic z11-z20 use their own statistics. This final clip takes priority
-over exact mean preservation: clipping pixels can shift the
-returned patch mean, and requested means outside the limits cannot be attained.
-Gradients that move saturated pixels back inside the range still pass.
+mean. Learned soft compression acts on residual predictions and the composed elevation patch.
 Target elevations and elevation outputs use universal normalized units,
 not meters. Noise remains unit Gaussian.
 
@@ -66,7 +61,7 @@ Training uses an ELU critic objective:
 real/generated probe-score columns (weight 0.1), and a drift loss on the per-patch mean removed
 after inverse sinh: `mean((drift / patch_deviation_divisor)**2)`. Its configurable
 weight defaults to 1.0. Mean correction enforces the requested patch mean before
-the final zoom-specific clip, while this loss penalizes the offset it would otherwise hide.
+global soft compression, while this loss penalizes the offset it would otherwise hide.
 Each batch draws fresh unit-length hyperplane directions and calibrates projection
 means and standard deviations on that batch's real references. Both populations
 use the same directions and statistics, with a projection std floor of `1e-4`.
@@ -127,9 +122,24 @@ supported. Every score participates in the existing mean adversarial losses.
 Convolution-token parsing is shared with `deep_conv2d` through
 `terrain_higan.models.builders.parse_conv2d_layer_spec`.
 
-`--normalized-clip` bounds generator outputs before sinh for numerical
-stability; it does not impose physical elevation limits. Corrected asinh outputs
-can exceed this network-output bound.
+Generators use learned soft ranges: two global bounds for z0, and four bounds
+(global and residual min/max) for patch generators and upscalers. A weight-one
+range MSE fits detached current real-batch extrema. Global targets are individual
+pixel elevations in universal normalized units. Patch-generator residual targets
+are asinh-normalized deviations from the patch mean; upscaler residual targets
+are asinh-normalized differences from the real patch's nearest-upsampled 2x2
+pooled parent. Bounds receive gradients only from this MSE, not other losses.
+TensorBoard records `loss/clip_range`.
+
+Soft clipping leaves the learned interval unchanged. Above the upper bound `b`,
+it returns `b + s * log1p((x - b) / s)`, with a mirrored lower tail and
+`s = 0.01 * (max - min)` (floored at dtype epsilon for a collapsed range).
+This is monotonic, unbounded, continuous with slope one at each boundary, and
+keeps out-of-range values beyond the corresponding bound. Residual compression
+occurs before inverse sinh; global compression follows elevation composition.
+Global compression can shift a patch's requested mean. Critic inputs are unrestricted.
+The learned bounds are saved in checkpoints and exports; older checkpoints
+without bound parameters initialize them from model defaults.
 
 The default minimum is 50,000 steps, with a hard cap of 500,000 per level. At each
 10,000-step boundary, compare the completed window's mean losses with the
@@ -198,7 +208,7 @@ with torch.inference_mode():
 and the differentiable mean removed before adding the target. Drift has shape
 `[B,1,1,1]` and uses universal normalized elevation units. The inverse-sinh mean
 correction changes the normalized representation, so asinh is recomputed from
-the final zoom-clipped patch to keep the critic and probe inputs consistent.
+the final soft-compressed patch to keep the critic and probe inputs consistent.
 
 PT2 and ONNX take `noise: [B, 1, H+4, W+4]` and `target_elevation: [B, 1]` and return
 `elevation_normalized: [B, 1, H, W]`. Spatial sizes and latent width are fixed per

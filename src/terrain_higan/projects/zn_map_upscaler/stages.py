@@ -72,6 +72,7 @@ class ZnUpscalerStepData:
     generator_residual_block_mean_loss: torch.Tensor = field(init=False)
     generator_residual_block_mean_loss_weighted: torch.Tensor = field(init=False)
     generator_parent_mean_loss: torch.Tensor = field(init=False)
+    clip_range_loss: torch.Tensor | None = None
     generator_loss: torch.Tensor = field(init=False)
     critic_loss: torch.Tensor = field(init=False)
     input_metric_patches: torch.Tensor = field(init=False)
@@ -555,6 +556,8 @@ class ZnUpscalerTrainStage:
                                   + self._residual_bounds_loss_weight * bounds + map_mean_weighted
                                   + self._parent_mean_loss_weight * parent_mean)
             with profile_range("train/generator_gradients"):
+                clip_range_loss = self._model.clip_range_loss(real_patches)
+                generator_loss = generator_loss + clip_range_loss
                 generator_loss.backward()
             with profile_range("train/generator_optimizer"):
                 self._model_optimizer.step()
@@ -575,7 +578,7 @@ class ZnUpscalerTrainStage:
             ("generator_residual_bounds_loss", bounds), ("generator_residual_block_mean_loss", map_mean),
             ("generator_residual_block_mean_loss_weighted", map_mean_weighted),
             ("generator_parent_mean_loss", parent_mean),
-            ("generator_loss", generator_loss), ("critic_loss", critic_loss),
+            ("clip_range_loss", clip_range_loss), ("generator_loss", generator_loss), ("critic_loss", critic_loss),
             ("critic_adversarial_loss", critic_adversarial), ("critic_center_loss", center), ("critic_l1_loss", l1),
         ):
             setattr(data, name, value.detach())
@@ -628,6 +631,9 @@ class ZnUpscalerTensorBoardStage:
         )
         for tag, loss in losses:
             self._writer.add_scalar(tag, loss.item(), step_number)
+
+        if step_data.clip_range_loss is not None:
+            self._writer.add_scalar("loss/clip_range", step_data.clip_range_loss.item(), step_number)
 
         block_means_meters = F.avg_pool2d(step_data.denormalized_residuals, 2, 2) * ELEVATION_STD_M
         parent_height, parent_width = (size // 2 for size in step_data.output_map.shape[-2:])

@@ -29,9 +29,8 @@ from terrain_higan.training.patch_losses import critic_loss_components
 SCALAR_TAGS = [
     "loss/generator", "loss/generator_adversarial", "loss/generator_hyperplane",
     "loss/generator_residual_bounds",
-    "loss/generator_parent_mean",
     "loss/generator_residual_block_mean",
-    "loss/generator_residual_block_mean_weighted", "loss/critic", "loss/critic_adversarial", "loss/critic_center", "loss/critic_l1",
+    "loss/generator_residual_block_mean_weighted", "loss/generator_parent_mean", "loss/critic", "loss/critic_adversarial", "loss/critic_center", "loss/critic_l1", "loss/clip_range",
     "residuals/block_mean_meters_mean", "residuals/block_mean_meters_rms",
     "consistency/output_parent_drift_meters_mean", "consistency/output_parent_drift_meters_rms",
 ]
@@ -329,7 +328,8 @@ def _check_training(z_level, device_name, block_mean_loss_weight=0.3):
         patch.object(probes, "refresh", wraps=probes.refresh) as refresh,
     ):
         stage.run(context)
-    refresh.assert_called_once_with(data.real_normalized)
+    refresh.assert_called_once()
+    torch.testing.assert_close(refresh.call_args.args[0], data.real_normalized)
     for handle in handles:
         handle.remove()
     torch.testing.assert_close(data.real_patches, real_before, rtol=0, atol=0)
@@ -355,7 +355,7 @@ def _check_training(z_level, device_name, block_mean_loss_weight=0.3):
     torch.testing.assert_close(data.generator_residual_block_mean_loss_weighted, effective_mean_weight * expected_mean)
     torch.testing.assert_close(data.generator_parent_mean_loss, expected_parent_mean)
     torch.testing.assert_close(data.generator_adversarial_loss, F.elu(-critic_forwards[1]).mean())
-    torch.testing.assert_close(data.generator_loss, data.generator_adversarial_loss + 0.7 * expected_hyperplane
+    torch.testing.assert_close(data.generator_loss, data.clip_range_loss + data.generator_adversarial_loss + 0.7 * expected_hyperplane
                                + 0.4 * expected_bounds + effective_mean_weight * expected_mean
                                + config.generator_parent_mean_loss_weight * expected_parent_mean)
     critic_adversarial, center, l1 = critic_loss_components(data.real_scores, data.fake_scores)

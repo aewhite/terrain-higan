@@ -217,11 +217,11 @@ def test_drift_loss_penalizes_the_offset_hidden_by_mean_correction():
     torch.testing.assert_close(patch_drift_loss(opposite, torch.tensor(2.)), torch.tensor(1.))
 
 
-def test_level_clip_follows_mean_correction_and_normalization_uses_clipped_patch():
+def test_soft_compression_preserves_outside_values_and_normalization():
     class FixedPrediction(torch.nn.Module):
         def __init__(self):
             super().__init__()
-            values = torch.tensor([-5., -1., 0., -1., 0., 1., 0., 1., 5.]).reshape(1, 1, 3, 3)
+            values = torch.tensor([-6., -1., 0., -1., 0., 1., 0., 1., 6.]).reshape(1, 1, 3, 3)
             self.prediction = torch.nn.Parameter(values)
 
         def forward(self, features):
@@ -232,7 +232,10 @@ def test_level_clip_follows_mean_correction_and_normalization_uses_clipped_patch
     target = torch.zeros(1, 1)
     patch, normalized, drift = model(torch.zeros(1, *model.noise_shape), target)
     lower, upper = level_elevation_clip_range(0)
-    assert patch.min() == lower and patch.max() == upper
+    assert patch.min() < lower and patch.max() > upper
+    raw = model.convolutions.prediction.sinh() * model.patch_deviation_divisor
+    assert patch.abs().max() < raw.abs().max()
+    # Global compression can shift the corrected mean.
     assert not torch.allclose(patch.mean((2, 3)), target)
     torch.testing.assert_close(normalized, torch.asinh(
         (patch - patch.mean((2, 3), keepdim=True)) / model.patch_deviation_divisor,
@@ -242,7 +245,7 @@ def test_level_clip_follows_mean_correction_and_normalization_uses_clipped_patch
 
 @pytest.mark.parametrize("z_level", range(21))
 @pytest.mark.parametrize("direction", (1., -1.))
-def test_level_clip_keeps_recovery_gradients_for_out_of_range_targets(z_level, direction):
+def test_out_of_range_targets_are_soft_compressed_with_gradients(z_level, direction):
     size = PATCH_SIZES[z_level]
     model = PatchGenerator(z_level=z_level, patch_size=size, patch_deviation_divisor=0.1)
     with torch.no_grad():
@@ -253,34 +256,38 @@ def test_level_clip_keeps_recovery_gradients_for_out_of_range_targets(z_level, d
     assert (lower, upper) == (stats.dataset_minimum_value, stats.dataset_maximum_value)
     targets = torch.tensor([[lower - 1.], [upper + 1.]], requires_grad=True)
     patch, normalized, _ = model(torch.zeros(2, *model.noise_shape), targets)
-    torch.testing.assert_close(patch[0], torch.full((1, size, size), lower))
-    torch.testing.assert_close(patch[1], torch.full((1, size, size), upper))
+    torch.testing.assert_close(patch[0], model.global_clipper(torch.full((1, size, size), lower - 1.)))
+    torch.testing.assert_close(patch[1], model.global_clipper(torch.full((1, size, size), upper + 1.)))
     torch.testing.assert_close(normalized, torch.zeros_like(normalized), atol=1e-5, rtol=0)
     (direction * (patch[1].sum() - patch[0].sum())).backward()
-    expected_gradient = [-float(size**2), float(size**2)] if direction > 0 else [0., 0.]
-    torch.testing.assert_close(targets.grad.flatten(), torch.tensor(expected_gradient))
+    assert (direction * targets.grad[0] < 0).all()
+    assert (direction * targets.grad[1] > 0).all()
+    assert torch.isfinite(targets.grad).all()
 
 
 @pytest.mark.parametrize("z_level", (1, 2, 10, 11, 20))
-def test_checkpoint_zoom_restores_level_bounds_without_changing_state_layout(tmp_path, z_level):
+def test_checkpoint_zoom_preserves_learned_soft_ranges_and_state_layout(tmp_path, z_level):
     size = PATCH_SIZES[z_level]
     model = PatchGenerator(z_level=z_level, patch_size=size, patch_deviation_divisor=0.1)
     with torch.no_grad():
-        for parameter in model.parameters():
-            parameter.zero_()
+        for name, parameter in model.named_parameters():
+            if "clipper" not in name:
+                parameter.zero_()
     path = tmp_path / "generator.pt"
     save_generator_checkpoint(model, path, z_level=z_level)
     # Version-2 checkpoints already store zoom outside the architecture and did
     # not store clipper parameters, including when they used the global clip.
     checkpoint = torch.load(path, weights_only=True)
     assert "z_level" not in checkpoint["architecture"]
+    checkpoint["architecture"]["normalized_clip"] = 5.0
+    torch.save(checkpoint, path)
     loaded = load_patch_generator(path, expected_z_level=z_level)
     assert loaded.z_level == z_level
     assert loaded.state_dict().keys() == model.state_dict().keys()
     lower, upper = level_elevation_clip_range(z_level)
     with torch.inference_mode():
         patch, _, _ = loaded(torch.zeros(2, *loaded.noise_shape), torch.tensor([[lower - 1.], [upper + 1.]]))
-    torch.testing.assert_close(patch[0], torch.full((1, size, size), lower), rtol=0, atol=0)
-    torch.testing.assert_close(patch[1], torch.full((1, size, size), upper), rtol=0, atol=0)
+    torch.testing.assert_close(patch[0], loaded.global_clipper(torch.full((1, size, size), lower - 1.)), rtol=0, atol=0)
+    torch.testing.assert_close(patch[1], loaded.global_clipper(torch.full((1, size, size), upper + 1.)), rtol=0, atol=0)
     with pytest.raises(ValueError, match="zoom level"):
         save_generator_checkpoint(model, tmp_path / "wrong.pt", z_level=0)

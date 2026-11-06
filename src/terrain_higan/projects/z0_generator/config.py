@@ -6,7 +6,6 @@ from terrain_higan.constants import DEFAULT_HYPERPLANE_LOSS_WEIGHT
 from terrain_higan.etopo.dataloader import DEFAULT_ETOPO_BASE_DIR
 from terrain_higan.etopo.normalization import (
     GENERATOR_OUTPUT_RANGE_M as Z0_OUTPUT_RANGE_M,
-    generator_output_clip_range as default_generator_output_clip_range,
 )
 from terrain_higan.paths import DEFAULT_DATA_DIR, DEFAULT_MODELS_DIR, DEFAULT_RUNS_DIR
 
@@ -59,7 +58,6 @@ class Z0GeneratorConfig:
     image_every_steps: int = 2500
     run_dir: Path = field(default_factory=default_run_dir)
     model_dir: Path = DEFAULT_MODELS_DIR / "z0_generator"
-    generator_output_clip_range: tuple[float, float] = field(default_factory=default_generator_output_clip_range)
 
     def __post_init__(self) -> None:
         if self.reference_source not in ("frozen", "real"):

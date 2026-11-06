@@ -27,23 +27,24 @@ class ZnUpscalerModelTest(unittest.TestCase):
             frequencies.append(high)
         self.assertTrue(all(right > left for left, right in zip(frequencies, frequencies[1:])))
 
-    def test_sinh_input_clipping_keeps_outputs_and_corrective_gradients_finite(self) -> None:
+    def test_sinh_predictions_are_soft_compressed_and_keep_tail_gradients(self) -> None:
         input_map = torch.zeros(1, 1, 12, 15)
         noise = torch.zeros(1, 4, 12, 15)
         for z_level in range(1, 21):
-            for value in (-100.0, 100.0):
+            for value in (-6.0, 6.0):
                 with self.subTest(z_level=z_level, value=value):
                     model = ZnUpscalerModel(z_level=z_level, layer_specs="c8/k3 c8/k3/d2 shuffle/2 c4/k3 c2/k3 c1/k1")
                     with torch.no_grad():
-                        for parameter in model.parameters():
-                            parameter.zero_()
+                        for name, parameter in model.named_parameters():
+                            if "clipper" not in name:
+                                parameter.zero_()
                         model._network[-1].bias.fill_(value)
                     residuals, output = model(input_map, noise).split(1, dim=1)
-                    expected = torch.tensor(value).clamp(-5, 5).sinh() * TERRAIN_STATS[z_level].residual_divisor
+                    expected = model.residual_clipper(torch.tensor(value)).sinh() * TERRAIN_STATS[z_level].residual_divisor
                     torch.testing.assert_close(residuals, torch.full_like(residuals, expected))
                     self.assertTrue(torch.isfinite(output).all())
                     residuals.square().mean().backward()
-                    self.assertTrue(all(torch.isfinite(parameter.grad).all() for parameter in model.parameters()))
+                    self.assertTrue(all(torch.isfinite(parameter.grad).all() for parameter in model._network.parameters()))
                     self.assertGreater(value * model._network[-1].bias.grad.item(), 0)
                     inference = Upscaler(checkpoint_zoom=z_level, layer_specs="c8/k3 c8/k3/d2 shuffle/2 c4/k3 c2/k3 c1/k1")
                     inference.load_state_dict(model.state_dict())
@@ -95,29 +96,31 @@ class ZnUpscalerModelTest(unittest.TestCase):
                 upscaled_input = F.interpolate(input_map, scale_factor=2, mode="nearest")
                 expected = (
                         upscaled_input[..., 8:-8, 8:-8]
-                        + residuals.clamp(stats.dataset_minimum_raw_residual, stats.dataset_maximum_raw_residual)
-                ).clamp(*level_elevation_clip_range(z_level))
-                torch.testing.assert_close(output_map, expected, rtol=0, atol=0)
+                        + residuals
+                )
+                torch.testing.assert_close(output_map, model.global_clipper(expected), rtol=0, atol=0)
                 model.eval()
                 torch.testing.assert_close(model(input_map, noise), output_map, rtol=0, atol=0)
                 self.assertEqual(model._network[0].in_channels, 9)
                 self.assertIsInstance(model._network[-1], torch.nn.Conv2d)
                 self.assertEqual(model._network[-1].out_channels, 1)
 
-    def test_level_output_bounds_match_patch_generator_and_allow_correction(self) -> None:
+    def test_outputs_can_exceed_dataset_bounds_and_retain_gradients(self) -> None:
         for z_level in range(1, 21):
             lower, upper = level_elevation_clip_range(z_level)
             size = PATCH_SIZES[z_level]
             reference = PatchGenerator(z_level=z_level, patch_size=size, patch_deviation_divisor=0.1).eval()
             with torch.no_grad():
-                for parameter in reference.parameters():
-                    parameter.zero_()
+                for name, parameter in reference.named_parameters():
+                    if "clipper" not in name:
+                        parameter.zero_()
             for bound, direction in ((lower, -1.0), (upper, 1.0)):
                 with self.subTest(z_level=z_level, bound=bound):
                     model = ZnUpscalerModel(z_level=z_level, layer_specs="c8/k3 c8/k3/d2 shuffle/2 c4/k3 c2/k3 c1/k1")
                     with torch.no_grad():
-                        for parameter in model.parameters():
-                            parameter.zero_()
+                        for name, parameter in model.named_parameters():
+                            if "clipper" not in name:
+                                parameter.zero_()
                         model._network[-1].bias.fill_(direction)
                         reference_patch, _, _ = reference(
                             torch.zeros(1, *reference.noise_shape), torch.tensor([[bound + direction]]),
@@ -125,8 +128,10 @@ class ZnUpscalerModelTest(unittest.TestCase):
                     input_map = torch.full((1, 1, 12, 15), bound)
                     noise = torch.zeros(1, 4, 12, 15)
                     _, output = model(input_map, noise).split(1, dim=1)
-                    torch.testing.assert_close(output, torch.full_like(output, bound), rtol=0, atol=0)
-                    torch.testing.assert_close(reference_patch, torch.full_like(reference_patch, bound), rtol=0, atol=0)
+                    expected_residual = model.residual_clipper(torch.tensor(direction)).sinh() * TERRAIN_STATS[z_level].residual_divisor
+                    expected = model.global_clipper(torch.full_like(output, bound) + expected_residual)
+                    torch.testing.assert_close(output, expected)
+                    torch.testing.assert_close(reference_patch, reference.global_clipper(torch.full_like(reference_patch, bound + direction)), rtol=0, atol=0)
                     # Gradient descent must still move saturated predictions inward.
                     (direction * output.mean()).backward()
                     gradient = model._network[-1].bias.grad.item()
@@ -150,8 +155,9 @@ class ZnUpscalerModelTest(unittest.TestCase):
             with self.subTest(z_level=z_level):
                 model = ZnUpscalerModel(z_level=z_level, layer_specs="c8/k3 c8/k3/d2 shuffle/2 c4/k3 c2/k3 c1/k1")
                 with torch.no_grad():
-                    for parameter in model.parameters():
-                        parameter.zero_()
+                    for name, parameter in model.named_parameters():
+                        if "clipper" not in name:
+                            parameter.zero_()
                 network_outputs = []
 
                 def capture_network_output(module, inputs, output):
@@ -178,7 +184,7 @@ class ZnUpscalerModelTest(unittest.TestCase):
     def test_dynamic_model_export(self) -> None:
         model = ZnUpscalerModel(z_level=20, layer_specs="c8/k3 c8/k3/d2 shuffle/2 c4/k3 c2/k3 c1/k1").eval()
         with torch.no_grad():
-            model._network[-1].bias.fill_(100.0)
+            model._network[-1].bias.fill_(6.0)
         batch = torch.export.Dim("batch", min=1)
         height = torch.export.Dim("height", min=9)
         width = torch.export.Dim("width", min=9)
@@ -194,9 +200,7 @@ class ZnUpscalerModelTest(unittest.TestCase):
                 noise = torch.randn(batch_size, 4, h, w)
                 output = exported(x, noise)
                 torch.testing.assert_close(output, model(x, noise))
-                lower, upper = level_elevation_clip_range(20)
-                self.assertTrue((output >= lower).all())
-                self.assertTrue((output <= upper).all())
+                self.assertTrue(torch.isfinite(output).all())
 
     def test_noise_clipping(self) -> None:
         model = ZnUpscalerModel(z_level=1, layer_specs="c8/k3 c8/k3/d2 shuffle/2 c4/k3 c2/k3 c1/k1").eval()

@@ -124,7 +124,7 @@ class Z0GeneratorExportTest(unittest.TestCase):
 
     def test_pt2_supports_minimum_and_rectangular_dynamic_shapes(self) -> None:
         program = torch.export.load(self.config.pt2_path)
-        assert all(name.startswith(("generator.context_network.", "generator.finalization_network.")) for name in program.state_dict)
+        assert all(name.startswith(("generator.context_network.", "generator.finalization_network.", "generator.global_clipper.")) for name in program.state_dict)
         exported_model = program.module()
         onnx_model = ReferenceEvaluator(str(self.config.onnx_path))
         with torch.inference_mode():

@@ -33,16 +33,33 @@ For either source, every reference patch independently receives a uniformly samp
 quarter-turn rotation and reflection. These eight orientations preserve its
 pixel elevations and mean without interpolation.
 
-The field generator uses LeakyReLU throughout its hidden layers, retains its
-convolution geometry and input-noise clamp, and uses a global responsive output
-clip at -6,146.4 to 5,075.4 meters (converted to normalized elevation units).
-At either bound, gradients that move outputs back inside the range still pass.
+The field generator uses LeakyReLU throughout its hidden layers and retains its
+convolution geometry and input-noise clamp.
+
+Generators use learned soft ranges: two global bounds for z0, and four bounds
+(global and residual min/max) for patch generators and upscalers. A weight-one
+range MSE fits detached current real-batch extrema. Global targets are individual
+pixel elevations in universal normalized units. Patch-generator residual targets
+are asinh-normalized deviations from the patch mean; upscaler residual targets
+are asinh-normalized differences from the real patch's nearest-upsampled 2x2
+pooled parent. Bounds receive gradients only from this MSE, not other losses.
+TensorBoard records `loss/clip_range`.
+
+Soft clipping leaves the learned interval unchanged. Above the upper bound `b`,
+it returns `b + s * log1p((x - b) / s)`, with a mirrored lower tail and
+`s = 0.01 * (max - min)` (floored at dtype epsilon for a collapsed range).
+This is monotonic, unbounded, continuous with slope one at each boundary, and
+keeps out-of-range values beyond the corresponding bound. Residual compression
+occurs before inverse sinh; global compression follows elevation composition.
+Global compression can shift a patch's requested mean. Critic inputs are unrestricted.
+The learned bounds are saved in checkpoints and exports; older checkpoints
+without bound parameters initialize them from model defaults.
 
 The context network is `c32/k3 c64/k3/d3 c128/k3/d2`, with valid stride-one
 convolutions and a dense 13x13 receptive field. Crop six pixels from each edge
 of the clamped input noise and concatenate it with the context's 128 channels.
 The 129-channel tensor feeds finalization layers `c64/k3 c16/k3 c4/k1 c1/k1`.
-Hidden layers use LeakyReLU; the last 1x1 layer is linear before output clipping.
+Hidden layers use LeakyReLU; the last 1x1 layer is linear.
 Each output depends on exactly a 17x17 input window through the context branch
 and a centered 5x5 window through the direct noise branch. There is no spatial
 normalization or pooling that could introduce dependencies outside that window.

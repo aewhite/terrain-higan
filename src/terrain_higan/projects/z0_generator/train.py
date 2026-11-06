@@ -58,7 +58,7 @@ def train_z0_generator(
         )
     else:
         _discover_shards(config.base_dir, config.z_level, config.patch_size)
-    generator = Z0Generator(output_clip_range=config.generator_output_clip_range).to(device)
+    generator = Z0Generator().to(device)
     discriminator = PatchCritic(CRITIC_LAYER_SPECS_BY_PATCH_SIZE[3]).to(device)
 
     _probe_generator_export(generator, config)

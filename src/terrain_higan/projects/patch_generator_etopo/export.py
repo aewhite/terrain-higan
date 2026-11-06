@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 import torch
 
 from terrain_higan.etopo.normalization import (
-    ELEVATION_MEAN_M, ELEVATION_STD_M, denormalize_elevation, level_elevation_clip_range,
+    ELEVATION_MEAN_M, ELEVATION_STD_M,
 )
 from terrain_higan.projects.patch_generator_etopo.models import PatchGenerator
 
@@ -56,9 +56,11 @@ def load_patch_generator(
     if (checkpoint["elevation_mean_m"], checkpoint["elevation_std_m"]) != (ELEVATION_MEAN_M, ELEVATION_STD_M):
         raise ValueError("Patch generator elevation normalization differs from the dataset")
     state_dict = checkpoint["state_dict"]
+    architecture = dict(checkpoint["architecture"])
+    architecture.pop("normalized_clip", None)  # Older checkpoints stored generator clip limits.
     model = PatchGenerator(
         z_level=checkpoint["z_level"],
-        **checkpoint["architecture"],
+        **architecture,
         patch_deviation_divisor=state_dict["patch_deviation_divisor"].item(),
     )
     model.load_state_dict(state_dict)
@@ -118,9 +120,6 @@ def export_patch_generator(generator: PatchGenerator, output_dir: Path, *, z_lev
                     "noise": test_noise.numpy(), "target_elevation": test_target.numpy(),
                 })[0])
                 torch.testing.assert_close(actual, expected, rtol=1e-4, atol=2e-6)
-                lower, upper = level_elevation_clip_range(z_level)
-                if not ((actual >= lower - 2e-6) & (actual <= upper + 2e-6)).all():
-                    raise RuntimeError("Exported patch elevations exceed the zoom's output limits")
         save_generator_checkpoint(model, staging / paths["checkpoint"].name, z_level=z_level)
         metadata = {
             "format_version": 2, "model_type": "patch_generator_etopo", "z_level": z_level,
@@ -132,8 +131,6 @@ def export_patch_generator(generator: PatchGenerator, output_dir: Path, *, z_lev
             "coordinates": {"channels": ["x", "y"], "range": [-2, 2], "endpoints_included": True,
                             "branches": ["encoder", "generator"]},
             "output": {"elevation_normalized": ["batch", 1, model.patch_size, model.patch_size]},
-            "output_clip_range_m": [denormalize_elevation(value) for value in level_elevation_clip_range(z_level)],
-            "output_clip_range_normalized": list(level_elevation_clip_range(z_level)),
             "artifacts": {name: path.name for name, path in paths.items()},
         }
         (staging / paths["metadata"].name).write_text(json.dumps(metadata, indent=2) + "\n")

@@ -8,7 +8,6 @@ from terrain_higan.constants import TERRAIN_STATS
 from terrain_higan.inference.models import Upscaler, Z0Generator
 from terrain_higan.inference.constants import residual_scale
 from terrain_higan.inference.weights import load_upscaler
-from terrain_higan.etopo.normalization import level_elevation_clip_range
 from terrain_higan.projects.zn_map_upscaler.models import ZnUpscalerModel
 
 
@@ -75,9 +74,6 @@ def test_inference_uses_shared_terrain_statistics(zoom: int) -> None:
     model = Upscaler(checkpoint_zoom=zoom, layer_specs="c8/k3 c8/k3/d2 shuffle/2 c8/k3 c8/k3 c1/k1")
     stats = TERRAIN_STATS[zoom]
     assert residual_scale(zoom) == stats.residual_divisor
-    assert model._residual_min == stats.dataset_minimum_raw_residual
-    assert model._residual_max == stats.dataset_maximum_raw_residual
-    assert (model._output_min, model._output_max) == level_elevation_clip_range(zoom)
 
 
 @pytest.mark.parametrize("zoom", range(1, 21))

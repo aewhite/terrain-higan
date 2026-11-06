@@ -17,6 +17,13 @@ from terrain_higan.training import TrainingContext
 from terrain_higan.visualization.grids import make_logging_image_grid
 
 
+class TestField(torch.nn.Conv2d):
+    __test__ = False
+
+    def clip_range_loss(self, real):
+        return real.new_zeros(())
+
+
 class Z0GeneratorTrainingTest(unittest.TestCase):
     def test_cpu(self) -> None:
         _check_training("cpu", constant_field=False)
@@ -145,7 +152,7 @@ class Z0GeneratorTrainingTest(unittest.TestCase):
 def _check_training(device_name: str, constant_field: bool) -> None:
     device = torch.device(device_name)
     torch.manual_seed(7)
-    generator = torch.nn.Conv2d(1, 1, kernel_size=1).to(device)
+    generator = TestField(1, 1, kernel_size=1).to(device)
     if constant_field:
         with torch.no_grad():
             generator.weight.zero_()
@@ -210,6 +217,7 @@ def _check_training(device_name: str, constant_field: bool) -> None:
     TensorBoardLogStage(writer=writer, patch_size=3, log_every_steps=1, image_every_steps=1).run(context)
     logged_scalars = {call.args[0]: call.args[1] for call in writer.add_scalar.call_args_list}
     assert set(logged_scalars) == {
+        "loss/clip_range",
         "loss/generator", "loss/generator_adversarial", "loss/generator_elevation",
         "loss/critic", "loss/critic_adversarial", "loss/critic_center", "loss/critic_l1", "loss/generator_hyperplane",
         "scores/critic_real_mean", "scores/critic_fake_mean",
@@ -278,13 +286,12 @@ def test_hyperplane_loss_reaches_field_without_constraining_its_mean():
     torch.testing.assert_close(probes.normalize(patches + 3), probes.normalize(patches), atol=2e-6, rtol=1e-5)
 
 
-@pytest.mark.parametrize("raw_value, gradient, passes_gradient", [
-    (100., 1., True), (100., -1., False),
-    (-100., -1., True), (-100., 1., False),
+@pytest.mark.parametrize("raw_value, gradient", [
+    (100., 1.), (100., -1.),
+    (-100., -1.), (-100., 1.),
 ])
-def test_z0_global_clip_matches_inference_and_passes_only_recovery_gradients(raw_value, gradient, passes_gradient):
+def test_z0_soft_compression_matches_inference_and_has_tail_gradients(raw_value, gradient):
     from terrain_higan.projects.z0_generator.models import Z0Generator
-    from terrain_higan.projects.z0_generator.config import default_generator_output_clip_range
     from terrain_higan.inference.models import Z0Generator as InferenceGenerator
     model = Z0Generator()
     head = model.finalization_network[-1]
@@ -295,18 +302,20 @@ def test_z0_global_clip_matches_inference_and_passes_only_recovery_gradients(raw
     inference.load_state_dict(model.state_dict())
     noise = torch.zeros(1, 1, 19, 19)
     output = model(noise)
-    lower, upper = default_generator_output_clip_range()
-    expected = upper if raw_value > upper else lower
+    lower, upper = (value.detach() for value in model.global_clipper.ordered_bounds())
+    scale = (upper - lower) * 0.01
+    excess = raw_value - upper if raw_value > upper else lower - raw_value
+    expected = model.global_clipper(torch.tensor(raw_value)).item()
     torch.testing.assert_close(output, torch.full((1, 1, 3, 3), expected))
     torch.testing.assert_close(inference(noise), output)
     (gradient * output.sum()).backward()
-    expected_gradient = 9 * gradient if passes_gradient else 0.
+    expected_gradient = 9 * gradient / (1 + excess / scale)
     torch.testing.assert_close(head.bias.grad, torch.tensor([expected_gradient]))
 
 
 def test_updates_isolate_critic_weights():
     torch.manual_seed(34)
-    generator = torch.nn.Conv2d(1, 1, 1)
+    generator = TestField(1, 1, 1)
     critic = PatchCritic("8/3 4/1 1/1")
     generator_optimizer = torch.optim.SGD(generator.parameters(), lr=0.01)
     critic_optimizer = torch.optim.SGD(critic.parameters(), lr=0.01)
@@ -508,10 +517,13 @@ def test_mean_conditioning_supplies_adversarial_gradients_to_generator_elevation
             super().__init__()
             self.scale = torch.nn.Parameter(torch.tensor(1.))
 
+        def refresh_clip_bounds(self, real_normalized, real_elevation):
+            pass
+
         def forward(self, patches, means):
             return self.scale * means
 
-    generator = torch.nn.Conv2d(1, 1, 1)
+    generator = TestField(1, 1, 1)
     with torch.no_grad():
         generator.weight.zero_()
         generator.bias.zero_()

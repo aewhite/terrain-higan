@@ -42,7 +42,6 @@ def train_patch_generator(config: PatchGeneratorConfig) -> dict[str, Path]:
     generator = PatchGenerator(
         z_level=config.z_level, patch_size=config.patch_size, patch_deviation_divisor=probes.patch_deviation_divisor.item(),
         encoder_layer_specs=config.encoder_layer_specs, generator_layer_specs=config.generator_layer_specs,
-        normalized_clip=config.normalized_clip,
     ).to(device)
     critic = PatchCritic(config.critic_layer_specs).to(device)
     probes = probes.to(device)
@@ -106,7 +105,7 @@ def main(argv: list[str] | None = None) -> None:
                  "checkpoint_every_steps", "seed"):
         parser.add_argument("--" + name.replace("_", "-"), type=int, default=getattr(defaults, name))
     for name in ("learning_rate", "hyperplane_loss_weight", "drift_loss_weight", "critic_center_loss_weight",
-                 "critic_l1_loss_weight", "normalized_clip",
+                 "critic_l1_loss_weight",
                  "inverse_pdf_weight_central_fraction", "inverse_pdf_weight_cap_stddevs"):
         parser.add_argument("--" + name.replace("_", "-"), type=float, default=getattr(defaults, name))
     parser.add_argument("--critic-layer-specs", default=None,

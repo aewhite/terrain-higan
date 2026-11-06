@@ -80,8 +80,6 @@ def test_super_checkpoint_loads_with_its_own_residual_statistics(tmp_path) -> No
         loaded = load_zn_map_upscaler(path)
 
         assert loaded._z_level == z_level
-        assert loaded._residual_clipper.min_x == TERRAIN_STATS[z_level].dataset_minimum_raw_residual
-        assert loaded._output_clipper.max_x == TERRAIN_STATS[z_level].dataset_maximum_value
         with torch.inference_mode():
             assert torch.equal(loaded(input_map, noise), model(input_map, noise))
 

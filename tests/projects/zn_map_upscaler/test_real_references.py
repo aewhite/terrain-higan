@@ -22,6 +22,9 @@ class FieldModel(torch.nn.Module):
         super().__init__()
         self.values = torch.nn.Parameter(torch.linspace(-0.1, 0.1, (size + 2)**2).reshape(1, 1, size + 2, size + 2))
 
+    def clip_range_loss(self, real):
+        return real.new_zeros(())
+
     def forward(self, inputs, noise):
         residuals = self.values.expand(len(inputs), -1, -1, -1)
         return torch.cat((residuals, (residuals + 0.4).clamp(0.38, 0.42)), dim=1)
@@ -105,6 +108,9 @@ def test_generator_can_receive_adversarial_gradients_through_mean_context_alone(
         def __init__(self):
             super().__init__()
             self.scale = torch.nn.Parameter(torch.tensor(1.))
+
+        def refresh_clip_bounds(self, real_normalized, real_elevation):
+            pass
 
         def forward(self, patches, means):
             return self.scale * means

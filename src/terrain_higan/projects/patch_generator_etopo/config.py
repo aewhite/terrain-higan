@@ -59,7 +59,6 @@ class PatchGeneratorConfig:
     encoder_layer_specs: str | None = None
     generator_layer_specs: str = DEFAULT_GENERATOR_LAYER_SPECS
     critic_layer_specs: str | None = None
-    normalized_clip: float = 5.0
     candidates_per_batch: int = 16_384 * 4
     patches_per_batch: int = 512 * 4
     num_steps: int = 500_000
@@ -115,8 +114,8 @@ class PatchGeneratorConfig:
             raise ValueError("Layer sizes, counts, and logging/checkpoint intervals must be positive")
         if self.patches_per_batch > self.candidates_per_batch:
             raise ValueError("patches_per_batch must not exceed candidates_per_batch")
-        if self.learning_rate <= 0 or not 0 < self.normalized_clip <= 10:
-            raise ValueError("learning_rate must be positive and normalized_clip must be in (0, 10]")
+        if self.learning_rate <= 0:
+            raise ValueError("learning_rate must be positive")
         if self.hyperplane_loss_weight < 0:
             raise ValueError("hyperplane_loss_weight must be nonnegative")
         if self.drift_loss_weight < 0:

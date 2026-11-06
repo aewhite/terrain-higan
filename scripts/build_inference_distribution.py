@@ -52,7 +52,7 @@ def stage_project(stage: Path, weights_dir: Path, license_file: Path | None = No
     )
     models = package / "models"
     models.mkdir()
-    for name in ("__init__.py", "builders.py", "upscaling.py"):
+    for name in ("__init__.py", "builders.py", "upscaling.py", "soft_clipper.py"):
         shutil.copy2(ROOT / "src/terrain_higan/models" / name, models / name)
     demos = package / "demos"
     demos.mkdir()
@@ -97,7 +97,7 @@ def inspect_wheel(wheel: Path) -> None:
             if name.startswith("terrain_higan/") and not (
                 name in {"terrain_higan/__init__.py", "terrain_higan/constants.py", "terrain_higan/demos/__init__.py"}
                 or name.startswith("terrain_higan/inference/")
-                or name in {"terrain_higan/models/__init__.py", "terrain_higan/models/builders.py", "terrain_higan/models/upscaling.py"}
+                or name in {"terrain_higan/models/__init__.py", "terrain_higan/models/builders.py", "terrain_higan/models/upscaling.py", "terrain_higan/models/soft_clipper.py"}
                 or name.startswith("terrain_higan/demos/map_to_image/")
             ):
                 raise ValueError(f"Unexpected package file in wheel: {name}")

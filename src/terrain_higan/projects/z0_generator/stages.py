@@ -29,6 +29,7 @@ class Z0GeneratorStepData:
     generator_adversarial_loss: torch.Tensor | None = None
     generator_elevation_loss: torch.Tensor | None = None
     generator_hyperplane_loss: torch.Tensor | None = None
+    clip_range_loss: torch.Tensor | None = None
     generator_loss: torch.Tensor | None = None
     discriminator_adversarial_loss: torch.Tensor | None = None
     discriminator_output_mean_loss: torch.Tensor | None = None
@@ -121,6 +122,8 @@ class GANTrainStage:
                 + self._generator_hyperplane_loss_weight * hyperplane
                 + self._generator_elevation_loss_weight * elevation
             )
+            clip_range_loss = self._generator.clip_range_loss(real)
+            generator_loss = generator_loss + clip_range_loss
             generator_loss.backward()
             self._generator_optimizer.step()
         finally:
@@ -130,7 +133,7 @@ class GANTrainStage:
             ("real_scores", real_scores), ("fake_scores", fake_scores),
             ("real_probe_scores", real_probes), ("generated_probe_scores", generated_probes),
             ("generator_adversarial_loss", generator_adversarial), ("generator_elevation_loss", elevation),
-            ("generator_hyperplane_loss", hyperplane), ("generator_loss", generator_loss),
+            ("generator_hyperplane_loss", hyperplane), ("clip_range_loss", clip_range_loss), ("generator_loss", generator_loss),
             ("discriminator_adversarial_loss", adversarial), ("discriminator_output_mean_loss", center),
             ("discriminator_l1_loss", l1), ("discriminator_loss", critic_loss),
         ):
@@ -224,6 +227,7 @@ class TensorBoardLogStage:
                 ("loss/critic", step_data.discriminator_loss),
                 ("loss/critic_adversarial", step_data.discriminator_adversarial_loss),
                 ("loss/critic_center", step_data.discriminator_output_mean_loss),
+                ("loss/clip_range", step_data.clip_range_loss),
         ):
             if loss is not None:
                 self._writer.add_scalar(tag, loss.item(), step_number)

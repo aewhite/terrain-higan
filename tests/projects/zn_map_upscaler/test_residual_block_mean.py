@@ -96,11 +96,12 @@ class ResidualBlockMeanTest(unittest.TestCase):
             torch.testing.assert_close(loss, losses[0])
             torch.testing.assert_close(gradient, gradients[0])
 
-    def test_rectangular_output_alignment_and_meter_diagnostics_after_clipping(self) -> None:
+    def test_rectangular_output_alignment_and_meter_diagnostics(self) -> None:
         model = ZnUpscalerModel(z_level=20, layer_specs="c8/k3 c8/k3/d2 shuffle/2 c4/k3 c2/k3 c1/k1")
         with torch.no_grad():
-            for parameter in model.parameters():
-                parameter.zero_()
+            for name, parameter in model.named_parameters():
+                if "clipper" not in name:
+                    parameter.zero_()
             model._network[-1].bias.fill_(1.0)
         input_map = torch.linspace(0.0, 0.02, 12 * 15).reshape(1, 1, 12, 15)
         input_map[..., 4, 4] = 2 * TERRAIN_STATS[20].dataset_maximum_value
@@ -111,13 +112,7 @@ class ResidualBlockMeanTest(unittest.TestCase):
         reference_parent = F.interpolate(input_map, scale_factor=2, mode="nearest")[..., 8:-8, 8:-8]
         expected_residuals = learned_residual + (expected_parent - reference_parent)
         torch.testing.assert_close(residuals, expected_residuals, rtol=0, atol=0)
-        corrected_residuals = expected_residuals.clamp(
-            TERRAIN_STATS[20].dataset_minimum_raw_residual,
-            TERRAIN_STATS[20].dataset_maximum_raw_residual,
-        )
-        expected_output = (reference_parent + corrected_residuals).clamp(
-            *level_elevation_clip_range(20),
-        )
+        expected_output = model.global_clipper(reference_parent + expected_residuals)
         expected_drift = F.avg_pool2d(expected_output, 2, 2) - parent_map
         torch.testing.assert_close(F.avg_pool2d(output_map, 2, 2) - parent_map, expected_drift, atol=1e-8, rtol=1e-4)
         torch.testing.assert_close(

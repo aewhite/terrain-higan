@@ -108,7 +108,7 @@ The parent-mean loss compares complete parent-aligned 2x2 blocks inside each sel
 output patch with their input parent pixels. Odd patch offsets leave partial blocks
 at patch edges; those blocks are excluded, so this loss has no gradients outside
 the selected patch. It uses MSE in universal normalized elevation
-units, after output clipping, with `generator_parent_mean_loss_weight=0.1` in the
+units, with `generator_parent_mean_loss_weight=0.1` in the
 config. TensorBoard logs the unweighted term as `loss/generator_parent_mean`.
 
 TensorBoard logs individual loss terms (including `loss/critic_adversarial` for
@@ -120,13 +120,25 @@ Normalized previews use the same calibrated tensors as training. Critic-extreme
 previews and output-parent drift diagnostics remain available. The former
 reference-generator target/error diagnostics have been removed.
 
-Upscaler outputs retain the responsive clip at
-`TERRAIN_STATS[z_level].dataset_minimum_value` through `dataset_maximum_value`.
-The frozen generator uses the same target-level pixel bounds.
-The canonical table is in `terrain_higan/constants.py`. Real patch values are
-preserved after the synthetic-level transform; residual changes retain their
-separate per-level limits. Distribution matching does not enforce a paired
-reconstruction of parent terrain. The parent-mean penalty softly encourages each
+Generators use learned soft ranges: two global bounds for z0, and four bounds
+(global and residual min/max) for patch generators and upscalers. A weight-one
+range MSE fits detached current real-batch extrema. Global targets are individual
+pixel elevations in universal normalized units. Patch-generator residual targets
+are asinh-normalized deviations from the patch mean; upscaler residual targets
+are asinh-normalized differences from the real patch's nearest-upsampled 2x2
+pooled parent. Bounds receive gradients only from this MSE, not other losses.
+TensorBoard records `loss/clip_range`.
+
+Soft clipping leaves the learned interval unchanged. Above the upper bound `b`,
+it returns `b + s * log1p((x - b) / s)`, with a mirrored lower tail and
+`s = 0.01 * (max - min)` (floored at dtype epsilon for a collapsed range).
+This is monotonic, unbounded, continuous with slope one at each boundary, and
+keeps out-of-range values beyond the corresponding bound. Residual compression
+occurs before inverse sinh; global compression follows elevation composition.
+Global compression can shift a patch's requested mean. Critic inputs are unrestricted.
+The learned bounds are saved in checkpoints and exports; older checkpoints
+without bound parameters initialize them from model defaults.
+Distribution matching does not enforce a paired reconstruction of parent terrain. The parent-mean penalty softly encourages each
 2x2 child block to retain its parent elevation; it does not impose exact equality.
 
 Normal runs save `training_config.json` with the selected source and resolved artifact paths,

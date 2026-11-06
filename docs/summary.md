@@ -92,7 +92,7 @@ Training is organized as explicit stage pipelines.
 
 - `src/terrain_higan/models/builders.py` provides simple `deep_linear()` and `deep_conv2d()` builders.
 - `src/terrain_higan/constants.py` is the canonical source for elevation mean/std, synthetic scales, `TERRAIN_STATS[z_level]` records of pixel/patch/residual statistics, and shared model geometry. Analysis, patch generators, field generators, and inference read the same `TerrainStats` records. Standalone distributions ship the same file.
-- `src/terrain_higan/models/responsive_clipper.py` provides the output clipping module used by current generators and discriminators.
+- `src/terrain_higan/models/soft_clipper.py` provides learned generator ranges with logarithmic tails.
 - `src/terrain_higan/models/zn_training_constants.py` stores shared patch sizes, output ranges, patch statistics, and zoom-difference statistics.
 - `src/terrain_higan/visualization/terrain.py` converts elevation tensors into terrain-colored RGB images.
 - `src/terrain_higan/visualization/grids.py` builds TensorBoard image grids.
@@ -104,9 +104,8 @@ Training is organized as explicit stage pipelines.
 
 Independent elevation-conditioned patch generators for z0-z20. Flat normal noise
 and a target mean feed an MLP, a dense spatial reshape, and two valid convolutions.
-The generator enforces the target mean before a responsive elevation clip using
-the target zoom's dataset pixel bounds; clipping can shift the final mean. It returns both
-bounded elevation-space patches and canonical asinh inputs during
+The generator corrects the target mean before learned global soft compression. It returns both
+elevation-space patches and canonical asinh inputs during
 training, plus the removed mean for a drift penalty. A conditional critic,
 sorted hyperplane-score distribution loss, and divisor-scaled drift loss
 train against approximately elevation-balanced real patches. z11-z20 use scaled
@@ -134,7 +133,7 @@ This is the coarse generator required before training the upscaler chain.
   adversarial loss falls, or elevation loss falls by at least 1% relative to the
   preceding window (configurable). Completed steps and early-stop
   status are saved in `training_state.json` with the model artifacts.
-- `stages.py` implements GAN training and TensorBoard logging. The field generator uses a global responsive elevation clip and combines ELU adversarial, calibrated hyperplane-distribution, and pixel-elevation distribution losses. The critic uses the symmetric ELU adversarial loss with per-column score centering and score L1 regularization. See the [z0 README](../src/terrain_higan/projects/z0_generator/README.md) for prerequisites and options.
+- `stages.py` implements GAN training and TensorBoard logging. The field generator uses learned global soft compression and combines ELU adversarial, calibrated hyperplane-distribution, and pixel-elevation distribution losses. The critic uses the symmetric ELU adversarial loss with per-column score centering and score L1 regularization. See the [z0 README](../src/terrain_higan/projects/z0_generator/README.md) for prerequisites and options.
 - TensorBoard logs score histograms under `scores/critic_real` and `scores/critic_fake`, with separate `_mean` scalar tags. Elevation histograms use `elevations/real` and `elevations/generated`; total-loss histograms over each logging interval use `loss/generator_histogram` and `loss/critic_histogram`, distinct from scalar loss tags. Images use the upscaler names `images/output_maps`, `images/generated_patches`, and `images/real_patches`.
 - Runs are written directly under `runs` in timestamped directories like:
 
@@ -353,9 +352,24 @@ cover the minimum for normal training. See `ZnUpscalerConfig` for current defaul
 Loss sums stay on the training device and only transfer to CPU at window
 boundaries. Profiling completes its capture before applying the stopping decision.
 
-Upscalers clip normalized residual predictions to [-5, 5] before applying sinh.
-Training uses the responsive clipper so gradients can move saturated predictions
-back into range; inference applies the same limits. The residual bounds loss is
+Generators use learned soft ranges: two global bounds for z0, and four bounds
+(global and residual min/max) for patch generators and upscalers. A weight-one
+range MSE fits detached current real-batch extrema. Global targets are individual
+pixel elevations in universal normalized units. Patch-generator residual targets
+are asinh-normalized deviations from the patch mean; upscaler residual targets
+are asinh-normalized differences from the real patch's nearest-upsampled 2x2
+pooled parent. Bounds receive gradients only from this MSE, not other losses.
+TensorBoard records `loss/clip_range`.
+
+Soft clipping leaves the learned interval unchanged. Above the upper bound `b`,
+it returns `b + s * log1p((x - b) / s)`, with a mirrored lower tail and
+`s = 0.01 * (max - min)` (floored at dtype epsilon for a collapsed range).
+This is monotonic, unbounded, continuous with slope one at each boundary, and
+keeps out-of-range values beyond the corresponding bound. Residual compression
+occurs before inverse sinh; global compression follows elevation composition.
+Global compression can shift a patch's requested mean. Critic inputs are unrestricted.
+The learned bounds are saved in checkpoints and exports; older checkpoints
+without bound parameters initialize them from model defaults. The residual bounds loss is
 the mean squared violation divided by the level's residual divisor squared, making
 its weight independent of batch size, patch size, and residual units. PDF selection
 floors evaluated densities at the dtype's machine epsilon before inversion.
