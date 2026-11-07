@@ -6,7 +6,6 @@ import torch.nn.functional as F
 
 from terrain_higan.constants import TERRAIN_STATS
 from terrain_higan.etopo.normalization import (
-    ELEVATION_STD_M,
     SYNTHETIC_STD_SCALES,
     denormalize_residuals,
     level_elevation_clip_range,
@@ -137,10 +136,10 @@ class ResidualBlockMeanTest(unittest.TestCase):
         logger = ZnUpscalerTensorBoardStage(writer, z_level=20, log_every_steps=1, image_every_steps=100)
         logger._log_scalars(data, 1)
         values = {call.args[0]: call.args[1] for call in writer.add_scalar.call_args_list}
-        expected_block_means_meters = F.avg_pool2d(expected_residuals, 2, 2) * ELEVATION_STD_M
+        expected_block_means_meters = F.avg_pool2d(expected_residuals, 2, 2) * TERRAIN_STATS[0].elevation_std_m
         self.assertEqual(values["residuals/block_mean_meters_mean"], expected_block_means_meters.mean().item())
         self.assertEqual(values["residuals/block_mean_meters_rms"], expected_block_means_meters.square().mean().sqrt().item())
-        drift_meters = (F.avg_pool2d(data.output_map, 2, 2) - parent_map) * ELEVATION_STD_M
+        drift_meters = (F.avg_pool2d(data.output_map, 2, 2) - parent_map) * TERRAIN_STATS[0].elevation_std_m
         self.assertEqual(values["consistency/output_parent_drift_meters_mean"], drift_meters.mean().item())
         self.assertEqual(values["consistency/output_parent_drift_meters_rms"], drift_meters.square().mean().sqrt().item())
         self.assertLess(values["consistency/output_parent_drift_meters_mean"], values["residuals/block_mean_meters_mean"])

@@ -74,16 +74,24 @@ class TerrainWorld:
         invalid_zooms = set(upscaler_paths) - set(range(1, 21))
         if invalid_zooms:
             raise ValueError(f"upscaler paths only support checkpoint zooms 1..20, got {sorted(invalid_zooms)}")
+        z0_model = load_z0(Path(z0_path))
+        upscalers = {zoom: load_upscaler(Path(path), checkpoint_zoom=zoom) for zoom, path in upscaler_paths.items()}
+        if any(model.normalization != z0_model.normalization for model in upscalers.values()):
+            raise ValueError("All checkpoints must use the same z0 elevation normalization")
         return cls(
             seed=seed,
-            z0_model=load_z0(Path(z0_path)),
-            upscalers={zoom: load_upscaler(Path(path), checkpoint_zoom=zoom) for zoom, path in upscaler_paths.items()},
+            z0_model=z0_model,
+            upscalers=upscalers,
             config=config,
         )
 
     @property
     def cache_stats(self) -> CacheStats:
         return self._cache.stats
+
+    def elevation_normalization(self):
+        """Return calibration captured by the loaded model, independent of local datasets."""
+        return self._z0_model.normalization
 
     def clear_cache(self) -> None:
         self._cache.clear()

@@ -40,7 +40,7 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
             const generation = this.generation;
             setTimeout(() => {
               if (generation !== this.generation) return;
-              const normalized = (100 + 2342.974207789) / 2439.687062251;
+              const normalized = 100;
               const data = {
                 type: "tile",
                 id: request.id,
@@ -91,8 +91,8 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
     const minimap = page.locator(".walk-minimap canvas");
     assert(await minimap.isVisible());
     const initial = await page.locator("#walk-world").evaluate((canvas) => ({ ...canvas.dataset }));
-    assert.equal(initial.maxModelLevel, "14");
-    assert.equal(initial.targetModelLevel, "14");
+    assert.equal(initial.maxModelLevel, "10");
+    assert.equal(initial.targetModelLevel, "10");
     assert.equal(Number(await page.locator("#walk-speed").getAttribute("max")), 50);
     await page.locator("#walk-speed").evaluate((input) => {
       input.value = "50";
@@ -114,7 +114,7 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
     const moved = await page.locator("#walk-world").evaluate((canvas) => ({ ...canvas.dataset }));
     assert(
       await page.evaluate(() =>
-        [...walkInstance.renderer.patchTiles.values()].every((tile) => tile.source.level <= 14),
+        [...walkInstance.renderer.patchTiles.values()].every((tile) => tile.source.level <= 10),
       ),
     );
     assert(
@@ -125,16 +125,16 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
           walk.renderer.camera.far * TerrainHiGAN.globe.RADIUS > 500000 &&
           walk.renderer.patchTiles.size < 6000 &&
           [...walk.renderer.patchTiles.values()].some(
-            (tile) => walk.distance(tile.bounds).nearest <= 20000 && tile.source.level < 14,
+            (tile) => walk.distance(tile.bounds).nearest > 20000 && tile.source.level < 10,
           ) &&
           [...walk.renderer.patchTiles.values()].every(
             (tile) =>
               walk.distance(tile.bounds).nearest > TerrainHiGAN.globe.WALK_FINE_RADIUS ||
-              tile.source.level === 14,
+              tile.source.level === 10,
           )
         );
       }),
-      "z14s covers the entry area with bounded, progressively coarser scenery",
+      "z10 covers the entry area with bounded, progressively coarser scenery",
     );
     assert.equal(moved.modelRuns, initial.modelRuns, "motion/rotation never infer new terrain");
     assert.equal(moved.walkSceneTiles, initial.walkSceneTiles);

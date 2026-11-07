@@ -1,3 +1,4 @@
+from terrain_higan.dataset_stats import TERRAIN_STATS
 """Real reference selection preserves the upscaler's loss and gradient contracts."""
 
 import json
@@ -7,7 +8,6 @@ import numpy as np
 import pytest
 import torch
 
-from terrain_higan.constants import ELEVATION_MEAN_M, ELEVATION_STD_M
 from terrain_higan.etopo.normalization import normalize_elevation
 from terrain_higan.models.patch_critic import PatchCritic, CRITIC_LAYER_SPECS_BY_PATCH_SIZE
 from terrain_higan.projects.zn_map_upscaler.config import ZnUpscalerConfig
@@ -33,13 +33,7 @@ class FieldModel(torch.nn.Module):
 def make_stage(z_level=1, critic=None, **weights):
     config = ZnUpscalerConfig(z_level=z_level)
     size = config.patch_size
-    probes = PatchHyperplanes({
-        "format_version": 1, "preprocessing": "asinh_patch_deviations", "z_level": z_level,
-        "patch_shape": [1, size, size], "hyperplane_count": size * size,
-        "directions": torch.eye(size * size), "projection_means": torch.zeros(size * size),
-        "projection_stds": torch.ones(size * size), "patch_deviation_divisor": 0.1,
-        "elevation_mean_m": ELEVATION_MEAN_M, "elevation_std_m": ELEVATION_STD_M,
-    }, z_level=z_level, patch_size=size)
+    probes = PatchHyperplanes(z_level=z_level, patch_size=size)
     model = FieldModel(size)
     critic = critic if critic is not None else PatchCritic("4/3 2/1")
     options = dict(hyperplane_loss_weight=1., residual_bounds_loss_weight=0., residual_block_mean_loss_weight=0.,
@@ -137,8 +131,7 @@ def test_elevation_histograms_use_identical_population_counts():
 @pytest.mark.parametrize("z_level", [1, 3, 5, 10, 11, 20])
 def test_artifact_dataset_and_critic_selection_follow_target_level(tmp_path, z_level):
     config = ZnUpscalerConfig(z_level=z_level, model_dir=tmp_path / "models/zn_map_upscaler", analysis_dir=tmp_path)
-    assert config.patch_mean_pdf_path == tmp_path / f"z{z_level}_patch_mean_pdf.pt"
-    assert config.hyperplanes_path == tmp_path / f"z{z_level}_patch_hyperplanes.pt"
+    assert config.patch_mean_pdf_path == tmp_path / f"z{z_level}" / "patch_mean_pdf.pt"
     assert config.patch_generator_path == tmp_path / f"models/patch_generator_etopo/z{z_level}/latest/generator.pt"
     assert config.dataset_z_level == min(z_level, 10)
     assert config.critic_layer_specs == CRITIC_LAYER_SPECS_BY_PATCH_SIZE[config.patch_size]
@@ -147,7 +140,6 @@ def test_artifact_dataset_and_critic_selection_follow_target_level(tmp_path, z_l
 @pytest.mark.parametrize("z_level", [1, 11, 20])
 @pytest.mark.parametrize("source", ["real", "frozen"])
 def test_training_reference_sources_only_require_their_own_artifacts(tmp_path, z_level, source):
-    from terrain_higan.etopo.analyze_patches import fit_patch_hyperplanes
     from terrain_higan.projects.zn_map_upscaler import train
 
     config = ZnUpscalerConfig(
@@ -162,10 +154,9 @@ def test_training_reference_sources_only_require_their_own_artifacts(tmp_path, z
     )
     object.__setattr__(config, "run_dir", tmp_path / "run")
     size = config.patch_size
-    artifact = fit_patch_hyperplanes(torch.randn(16, 1, size, size) * 0.1, z_level, count=4)
-    torch.save(artifact, config.hyperplanes_path)
     shard = config.base_dir / f"z{config.dataset_z_level}" / f"{size}x{size}" / "shard-000000"
     if source == "real":
+        config.patch_mean_pdf_path.parent.mkdir(parents=True, exist_ok=True)
         torch.save(torch.tensor([[-1., 1.], [1., 1.]]), config.patch_mean_pdf_path)
         shard.parent.mkdir(parents=True)
         np.linspace(-3000., -1000., 4 * size * size, dtype=np.float32).tofile(shard)
@@ -174,7 +165,7 @@ def test_training_reference_sources_only_require_their_own_artifacts(tmp_path, z
         from terrain_higan.projects.patch_generator_etopo.export import save_generator_checkpoint
 
         reference = PatchGenerator(z_level=z_level, patch_size=size,
-                                   patch_deviation_divisor=artifact["patch_deviation_divisor"])
+                                   patch_deviation_divisor=TERRAIN_STATS[z_level].patch_deviation_divisor)
         save_generator_checkpoint(reference, config.patch_generator_path, z_level=z_level)
 
     class Inputs:
@@ -189,10 +180,10 @@ def test_training_reference_sources_only_require_their_own_artifacts(tmp_path, z
     class Candidates:
         def run(self, context):
             context.step_data.candidate_patches = normalize_elevation(
-                torch.from_numpy(np.fromfile(shard, dtype=np.float32)).reshape(4, 1, size, size),
-            )
+                torch.from_numpy(np.fromfile(shard, dtype=np.float32)).reshape(4, 1, size, size))
 
     def analyze(config, device):
+        config.input_map_patch_mean_pdf_path.parent.mkdir(parents=True, exist_ok=True)
         torch.save(torch.tensor([[-1., 1.], [1., 1.]]), config.input_map_patch_mean_pdf_path)
 
     inputs = Inputs()
@@ -263,8 +254,7 @@ def test_cli_keeps_explicit_counts_and_resolves_pdf_to_selected_level():
             "--critic-l1-loss-weight", "0.02",
         ])
     config = launch.call_args.args[0]
-    assert config.patch_mean_pdf_path.name == "z20_patch_mean_pdf.pt"
-    assert config.hyperplanes_path.name == "z20_patch_hyperplanes.pt"
+    assert config.patch_mean_pdf_path.name == "patch_mean_pdf.pt"
     assert config.reference_source == "real" and str(config.patch_generator_path) == "models/custom.pt"
     assert (config.input_maps_per_batch, config.patches_per_batch) == (8, 2)
     assert (config.generator_hyperplane_loss_weight, config.critic_center_loss_weight, config.critic_l1_loss_weight) == (2.5, 0.7, 0.02)
@@ -276,22 +266,16 @@ def test_negative_objective_weights_are_rejected(field):
         ZnUpscalerConfig(**{field: -1.})
 
 
-@pytest.mark.parametrize("mismatch", ["missing_shards", "probe_level", "probe_shape"])
-def test_missing_reals_or_wrong_calibration_fail_before_input_analysis(tmp_path, mismatch):
-    from terrain_higan.etopo.analyze_patches import fit_patch_hyperplanes
+
+def test_missing_reals_fail_before_input_analysis(tmp_path):
     from terrain_higan.projects.zn_map_upscaler import train
 
     config = ZnUpscalerConfig(device="cpu", model_dir=tmp_path / "models/zn_map_upscaler", analysis_dir=tmp_path,
                              base_dir=tmp_path / "dataset", reference_source="real")
-    artifact = fit_patch_hyperplanes(torch.randn(16, 1, 4, 4), 1, count=4)
-    if mismatch == "probe_level":
-        artifact["z_level"] = 2
-    if mismatch == "probe_shape":
-        artifact["patch_shape"] = [1, 6, 6]
-    torch.save(artifact, config.hyperplanes_path)
+    config.patch_mean_pdf_path.parent.mkdir(parents=True, exist_ok=True)
     torch.save(torch.tensor([[-1., 1.], [1., 1.]]), config.patch_mean_pdf_path)
     config.base_dir.mkdir()
-    error = FileNotFoundError if mismatch == "missing_shards" else ValueError
+    error = FileNotFoundError
     with patch.object(train, "analyze_training_input_maps") as analyze, pytest.raises(error):
         train._train_and_save(config)
     analyze.assert_not_called()

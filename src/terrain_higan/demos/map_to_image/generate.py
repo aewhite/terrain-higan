@@ -14,7 +14,7 @@ import matplotlib.image as mpl_image
 import numpy as np
 import torch
 
-from terrain_higan.inference import InferenceConfig, Region, TerrainWorld, denormalize_elevation, meters_per_pixel
+from terrain_higan.inference import InferenceConfig, Region, TerrainWorld, meters_per_pixel
 
 from .colormaps import FROST_LINE_M, render
 
@@ -98,8 +98,8 @@ def output_basename(region: Region, seed: int) -> str:
     return f"terrain_z{region.zoom}_seed{encode_seed(seed)}_x{region.x}_y{region.y}_{region.width}x{region.height}"
 
 
-def save_renderings(normalized: np.ndarray, *, output_dir: Path, basename: str, colormaps: list[str]) -> dict[str, Path]:
-    meters = np.asarray(denormalize_elevation(normalized), dtype=np.float32)
+def save_renderings(normalized: np.ndarray, *, output_dir: Path, basename: str, colormaps: list[str], stats) -> dict[str, Path]:
+    meters = np.asarray(normalized * stats.std_m + stats.mean_m, dtype=np.float32)
     paths: dict[str, Path] = {}
     for colormap in colormaps:
         path = output_dir / f"{basename}.{colormap}.png"
@@ -128,7 +128,7 @@ def build_metadata(
         "tile_size": config.tile_size,
         "cache_mib": config.cache_bytes // (1024 * 1024),
         "data_file": data_file.name,
-        "data_units": "universal_normalized_elevation",
+        "data_units": "z0_normalized_elevation",
         "images": {name: path.name for name, path in images.items()},
         "realistic_frost_line_m": FROST_LINE_M,
     }
@@ -149,12 +149,14 @@ def main(argv: list[str] | None = None) -> None:
     normalized_path = args.output_dir / f"{basename}.normalized.npy"
     normalized = generate_normalized_map(world, region, normalized_path)
     render_paths = save_renderings(
-        normalized,
+        normalized, stats=world.elevation_normalization(),
         output_dir=args.output_dir,
         basename=basename,
         colormaps=args.colormaps,
     )
     metadata = build_metadata(region, seed, config, data_file=normalized_path, images=render_paths)
+    stats = world.elevation_normalization()
+    metadata["elevation_normalization"] = {"mean_m": stats.mean_m, "std_m": stats.std_m}
     metadata_path = args.output_dir / f"{basename}.json"
     metadata_path.write_text(json.dumps(metadata, indent=2) + "\n")
     print(f"Seed: {seed} ({encode_seed(seed)})")

@@ -22,7 +22,7 @@ work from any working directory after an editable install:
 | Weight-sync source argument | `data/models/` under the checkout                                        |
 
 Datasets are under `<data>/datasets/etopo2022/15s/`, generated training maps under
-`<data>/maps/`, and PDF/statistics analysis under `<data>/analysis/`. Model files
+`<data>/maps/`, training calibration under `<data>/stats/zN/`, and research reports under `<data>/analysis/`. Model files
 use the `z0_generator/latest/` and `zn_map_upscaler/zN/latest/` layouts.
 Raw data, weights, logs, generated browser assets, and local overrides are ignored
 by Git. Supply the raw ETOPO VRT and its referenced rasters before preprocessing;
@@ -84,7 +84,7 @@ Dataset maintenance scripts accept `--base-dir` and share the same dataset root.
 The training shard reader requires exactly one DataLoader worker and uses CUDA
 prefetching.
 Z0 defaults to frozen patch-generator references with PDF-sampled target means.
-It requires the analysis-exported z0 mean PDF and hyperplanes. Use
+It requires the generated z0 stats and mean PDF under `<data>/stats/z0/`. Use
 `--reference-source real` for capped inverse-PDF selection from ETOPO shards.
 See the [z0 training README](../src/terrain_higan/projects/z0_generator/README.md)
 for source-artifact overrides. Z0 exposes `--generated-size`,
@@ -101,7 +101,7 @@ post-training map-generation batches of 512; smaller GPUs may require smaller va
 Upscaler references default to the target zoom's frozen patch generator, conditioned
 on detached means of selected predecessor metric crops. Use `--reference-source real`
 for PDF-selected ETOPO patches; synthetic z11-z20 real targets use scaled z10 patches.
-Both sources require matching zN hyperplanes. Frozen checkpoints default to
+Both sources require the matching zN dataset stats. Frozen checkpoints default to
 `<models>/patch_generator_etopo/zN/latest/generator.pt`; use `--patch-generator-path`
 to override. Real mode does not require a frozen checkpoint.
 See the [upscaler README](../src/terrain_higan/projects/zn_map_upscaler/README.md)
@@ -192,3 +192,43 @@ existing server; otherwise the browser test runner starts a loopback server on
 exports; run `npm run sync-models` first. Diagnostics default to the local demo
 URL and write screenshots under `runs/diagnostics/` beneath the checkout. Pass
 `--runs-dir` to choose another diagnostics output root.
+
+## Dataset training calibration
+
+Build each level's calibration before constructing or training its models:
+
+```sh
+python -m terrain_higan.etopo.generate_dataset_stats 0
+```
+
+The Python entry point is
+`terrain_higan.etopo.generate_dataset_stats.generate_dataset_stats(z)`.
+It replaces `<data>/stats/zN/stats.json` and `patch_mean_pdf.pt` in one call.
+The data root follows `DATA_DIR` in the local override file. Physical levels
+read their configured patch geometry; z11–z20 read z10 and apply the configured
+mean-preserving synthetic scaling internally. No prior stats files are required
+to build a level.
+
+Counts, pixel-weighted population mean/std, pixel bounds, and residual bounds
+use every patch, including the final partial batch. Divisors and the smoothed
+patch-mean PDF use a deterministic uniform sample of up to 64,000 patches.
+Divisors calibrate the population standard deviation of asinh-transformed values
+to one. Z0 residuals are deviations from each patch mean; other levels measure
+residuals against the nearest-upsampled pooled source, including the preceding
+synthetic source for z11–z20.
+
+All levels use z0's elevation mean/std for normalization. Per-level files retain
+their observed meter-space mean/std as dataset summaries; their bounds, divisors,
+and PDFs are computed in shared z0-normalized units. Upscalers accept and emit
+these same units, so predecessor maps and conditioning means pass through without
+inter-level conversion. If z0 stats are missing or use the previous format,
+`generate_dataset_stats(z)` builds z0 first from its shards.
+
+After changing z0 calibration, regenerate all level stats, rebuild predecessor map
+pools, retrain, and re-export the chain. This rebuild is also required when moving
+from per-level normalization to shared z0 normalization. Normalization APIs need only the values:
+`normalize_elevation(values)` and `denormalize_elevation(values)`. Exports capture
+the shared calibration for inference; weight bundles must use the same z0
+normalization throughout. Static hyperplane files are no longer used: training
+samples and calibrates projections from each real batch. `analyze_patches` remains
+a separate research/reporting workflow.

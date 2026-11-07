@@ -1,6 +1,8 @@
 """Release staging checks that need no model runtime or real checkpoints."""
 
 import importlib.util
+from dataclasses import asdict
+from terrain_higan.dataset_stats import TERRAIN_STATS
 import json
 from pathlib import Path
 import subprocess
@@ -40,6 +42,14 @@ class DistributionTests(unittest.TestCase):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(name.encode())
                 path.with_suffix(".onnx").write_bytes(b"not shipped")
+            (weights / "z0_generator/latest/metadata.json").write_text(json.dumps({
+                "dataset_stats": asdict(TERRAIN_STATS[0]),
+            }))
+            for z in range(1, 21):
+                label = f"z{z}s" if z > 10 else f"z{z}"
+                (weights / f"zn_map_upscaler/{label}/latest/dataset_stats.json").write_text(
+                    json.dumps({"format_version": 2, "stats": asdict(TERRAIN_STATS[z])})
+                )
             stage = root / "stage"
             stage.mkdir()
             release.stage_project(stage, weights)

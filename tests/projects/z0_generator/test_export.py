@@ -1,3 +1,5 @@
+from dataclasses import asdict
+from terrain_higan.dataset_stats import TERRAIN_STATS
 import json
 import unittest
 from pathlib import Path
@@ -10,7 +12,6 @@ import torch
 from safetensors.torch import load_file
 from onnx.reference import ReferenceEvaluator
 
-from terrain_higan.etopo.normalization import ELEVATION_MEAN_M, ELEVATION_STD_M
 from terrain_higan.projects.z0_generator.config import Z0GeneratorConfig
 from terrain_higan.projects.z0_generator.export import export_z0_generator
 from terrain_higan.projects.z0_generator.models import Z0Generator
@@ -75,6 +76,7 @@ class Z0GeneratorExportTest(unittest.TestCase):
         assert metadata == {
             "format_version": 3,
             "model_type": "z0_generator",
+            "dataset_stats": asdict(self.generator.stats),
             "architecture": {
                 "type": "context_finalization_v1",
                 "context_layer_specs": "c32/k3 c64/k3/d3 c128/k3/d2",
@@ -95,13 +97,12 @@ class Z0GeneratorExportTest(unittest.TestCase):
                 "shape": ["batch", 1, "height - generator_shrink", "width - generator_shrink"],
                 "units": "normalized",
             },
-            "elevation_normalization": {"mean_m": ELEVATION_MEAN_M, "std_m": ELEVATION_STD_M},
+            "elevation_normalization": {"mean_m": TERRAIN_STATS[0].elevation_mean_m, "std_m": TERRAIN_STATS[0].elevation_std_m},
             "reference_source": {
                 "type": "frozen_patch_generator",
                 "checkpoint": str(self.config.patch_generator_path),
                 "z_level": self.config.z_level,
                 "patch_mean_pdf": str(self.config.patch_mean_pdf_path),
-                "hyperplanes": str(self.config.hyperplanes_path),
             },
             "generator_shrink": 16,
             "torch_version": torch.__version__,

@@ -70,7 +70,7 @@ def test_paths_are_aligned_and_independent_of_working_directory(tmp_path, checko
         data, models, runs, vrt, datasets, datasets, datasets,
         models / "z0_generator", models / "zn_map_upscaler",
         models / "z0_generator/latest/generator.pt2", data / "maps",
-        data / "analysis", runs, runs / "map_to_image",
+        data / "stats", runs, runs / "map_to_image",
         checkout / ".local/weights",
     ]
 
@@ -229,10 +229,12 @@ def test_upscaler_cli_uses_config_defaults_and_explicit_level_overrides(monkeypa
 def test_training_cli_forwards_tensorboard_options_and_reference_source(monkeypatch, source):
     from terrain_higan import main
 
+    events = []
+    monkeypatch.setattr(main, "generate_dataset_stats", Mock(side_effect=lambda z: events.append(("stats", z))))
     monkeypatch.setattr(main, "setup_pytorch", Mock())
-    monkeypatch.setattr(main, "train_zn_map_upscaler", Mock())
-    monkeypatch.setattr(main, "train_z0_generator", Mock())
-    patches = Mock()
+    monkeypatch.setattr(main, "train_zn_map_upscaler", Mock(side_effect=lambda config: events.append(("upscaler", config.z_level))))
+    monkeypatch.setattr(main, "train_z0_generator", Mock(side_effect=lambda *, config: events.append(("z0", 0))))
+    patches = Mock(side_effect=lambda config: events.append(("patches", config.z_level)))
     monkeypatch.setattr(main, "train_patch_generator", patches)
     launch = Mock()
     monkeypatch.setattr(main.tensorboard_helpers, "start_tensorboard_detached", launch)
@@ -242,6 +244,10 @@ def test_training_cli_forwards_tensorboard_options_and_reference_source(monkeypa
     assert [call.args[0].z_level for call in main.train_zn_map_upscaler.call_args_list] == list(range(1, 11))
     assert main.train_z0_generator.call_args.kwargs["config"].reference_source == source
     assert all(call.args[0].reference_source == source for call in main.train_zn_map_upscaler.call_args_list)
+    expected = [("stats", 0), ("patches", 0), ("z0", 0)]
+    for z in range(1, 11):
+        expected.extend([("stats", z), ("patches", z), ("upscaler", z)])
+    assert events == expected
 
 
 @pytest.mark.parametrize("arguments,overrides,expected_source,expected_destination", [
@@ -297,3 +303,26 @@ def test_weight_sync_uses_shared_paths_without_contacting_remote_hosts(
     destination = str(tmp_path / expected_destination if expected_destination is not None else project / ".local/weights")
     assert (tmp_path / "arguments").read_text().splitlines()[-2:] == [source + "/", destination + "/"]
     assert (tmp_path / "node-arguments").read_text().splitlines()[-2:] == ["--weights-dir", destination]
+
+
+def test_weight_sync_excludes_synthetic_upscalers(tmp_path):
+    if shutil.which("rsync") is None:
+        pytest.skip("rsync unavailable")
+    source = tmp_path / "models"
+    for name in ("z0_generator", "zn_map_upscaler/z10", "zn_map_upscaler/z11s", "zn_map_upscaler/z20s"):
+        directory = source / name / "latest"
+        directory.mkdir(parents=True)
+        (directory / "weights.onnx").write_bytes(b"model")
+    binaries = tmp_path / "bin"
+    binaries.mkdir()
+    node = binaries / "node"
+    node.write_text("#!/bin/sh\nexit 0\n")
+    node.chmod(0o755)
+    destination = tmp_path / "weights"
+    environment = dict(os.environ, PATH=str(binaries) + os.pathsep + os.environ["PATH"])
+    subprocess.run(["bash", str(ROOT / "scripts/sync_latest_weights.sh"), str(source), str(destination)],
+                   env=environment, check=True)
+    assert (destination / "z0_generator/latest/weights.onnx").is_file()
+    assert (destination / "zn_map_upscaler/z10/latest/weights.onnx").is_file()
+    assert not (destination / "zn_map_upscaler/z11s").exists()
+    assert not (destination / "zn_map_upscaler/z20s").exists()

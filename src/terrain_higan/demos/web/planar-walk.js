@@ -389,7 +389,8 @@ class PlanarWalkView {
     this.renderer.resize();
     document.body.classList.add("walk-active");
     element("toggle-walk").textContent = "Exit walk";
-    element("walk-hint").textContent = "z14s near entry · 20 km walk · 500 km scenery";
+    element("walk-hint").textContent =
+      `z${WALK_MAX_LEVEL} near entry · 20 km walk · 500 km scenery`;
     element("walk-controls").hidden = false;
     this.update();
   }

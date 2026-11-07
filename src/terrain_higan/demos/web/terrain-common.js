@@ -5,13 +5,14 @@ globalThis.TerrainHiGAN ||= {};
  */
 (() => {
   const MIN_ZOOM = 0;
-  const MAX_ZOOM = 20;
+  const MAX_ZOOM = 10; // Synthetic z11+ models are temporarily disabled.
   const HALO = 8;
   const MAX_COORDINATE = 2 ** 50;
   const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
   const modelName = (zoom) => (zoom > 10 ? `z${zoom}s` : `z${zoom}`);
   const metersPerPixel = (zoom) => 512 * 2 ** (10 - zoom);
-  const elevationMeters = (value) => value * 2439.687062251 - 2342.974207789;
+  // Worker-facing terrain values are meters, independent of model normalization.
+  const elevationMeters = (value) => value;
   const parseSeed = (value) => BigInt.asUintN(64, BigInt(value?.trim() || Date.now()));
 
   function isMobileDevice(device = globalThis.navigator) {
@@ -33,7 +34,7 @@ globalThis.TerrainHiGAN ||= {};
       if (!Number.isSafeInteger(region[key])) throw new RangeError(key + " must be a safe integer");
     }
     if (region.zoom < MIN_ZOOM || region.zoom > MAX_ZOOM)
-      throw new RangeError("zoom must be in 0..20");
+      throw new RangeError(`zoom must be in 0..${MAX_ZOOM}`);
     if (region.width <= 0 || region.height <= 0)
       throw new RangeError("Region dimensions must be positive");
     // Leave room for render halos and doubled noise coordinates inside Number's exact integer range.

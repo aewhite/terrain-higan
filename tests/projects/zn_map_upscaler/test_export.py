@@ -37,7 +37,7 @@ class ZnUpscalerExportTest(unittest.TestCase):
                 self.assertEqual([path.name for path in paths], ["upscaler.safetensors", "upscaler.pt2", "upscaler.onnx"])
                 self.assertTrue(all(path.stat().st_size for path in paths))
                 self.assertEqual((config.model_dir / config.level_name / "latest").readlink(), Path(config.run_dir.name))
-                self.assertEqual(set(config.model_run_dir.iterdir()), set(paths))
+                self.assertEqual(set(config.model_run_dir.iterdir()), set(paths) | {config.model_run_dir / "dataset_stats.json"})
                 self.assertTrue(model.training)
                 for name, tensor in model.state_dict().items():
                     torch.testing.assert_close(tensor, original[name], rtol=0, atol=0)

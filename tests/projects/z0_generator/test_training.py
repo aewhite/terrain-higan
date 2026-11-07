@@ -1,3 +1,4 @@
+from terrain_higan.dataset_stats import TERRAIN_STATS
 import unittest
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
@@ -11,7 +12,6 @@ from torch.utils.tensorboard import SummaryWriter
 from terrain_higan.projects.z0_generator import stages as z0_stages
 from terrain_higan.models.patch_critic import PatchCritic
 from terrain_higan.training.patch_hyperplanes import PatchHyperplanes
-from terrain_higan.etopo.normalization import ELEVATION_MEAN_M, ELEVATION_STD_M
 from terrain_higan.projects.z0_generator.stages import GANTrainStage, TensorBoardLogStage, Z0GeneratorStepData
 from terrain_higan.training import TrainingContext
 from terrain_higan.visualization.grids import make_logging_image_grid
@@ -256,13 +256,7 @@ def _check_training(device_name: str, constant_field: bool) -> None:
 
 
 def make_probes(device="cpu"):
-    return PatchHyperplanes({
-        "format_version": 1, "preprocessing": "asinh_patch_deviations",
-        "z_level": 0, "patch_shape": [1, 3, 3],
-        "elevation_mean_m": ELEVATION_MEAN_M, "elevation_std_m": ELEVATION_STD_M,
-        "patch_deviation_divisor": 0.2, "hyperplane_count": 9,
-        "directions": torch.eye(9), "projection_means": torch.zeros(9), "projection_stds": torch.ones(9),
-    }, z_level=0, patch_size=3).to(device)
+    return PatchHyperplanes(z_level=0, patch_size=3, count=9).to(device)
 
 
 def test_elevation_loss_preserves_sorted_distribution_formula():
@@ -350,7 +344,7 @@ def test_updates_isolate_critic_weights():
     assert any(not torch.equal(value, generator_before[key]) for key, value in generator.state_dict().items())
 
 
-def test_checkpoint_loader_checks_reference_level_and_normalization(tmp_path):
+def test_checkpoint_loader_checks_reference_level_and_preserves_normalization(tmp_path):
     from terrain_higan.projects.patch_generator_etopo.models import PatchGenerator
     from terrain_higan.projects.patch_generator_etopo.export import load_patch_generator, save_generator_checkpoint
     model = PatchGenerator(z_level=0, patch_size=3, patch_deviation_divisor=0.2)
@@ -358,13 +352,9 @@ def test_checkpoint_loader_checks_reference_level_and_normalization(tmp_path):
     save_generator_checkpoint(model, path, z_level=0)
     loaded = load_patch_generator(path, expected_z_level=0)
     assert loaded.patch_size == 3
+    assert loaded.normalization == model.normalization
     with pytest.raises(ValueError, match="zoom level"):
         load_patch_generator(path, expected_z_level=1)
-    checkpoint = torch.load(path, weights_only=True)
-    checkpoint["elevation_std_m"] *= 2
-    torch.save(checkpoint, path)
-    with pytest.raises(ValueError, match="normalization"):
-        load_patch_generator(path, expected_z_level=0)
 
 
 def test_field_generator_preserves_tiled_geometry():
@@ -406,7 +396,7 @@ def test_cli_exposes_reference_artifacts_and_loss_weights():
         train.main([
             "--base-dir", "data/dataset", "--real-candidates-per-batch", "8192",
             "--reference-source", "real", "--patch-generator-path", "models/reference.pt",
-            "--patch-mean-pdf-path", "data/pdf.pt", "--hyperplanes-path", "data/planes.pt",
+            "--patch-mean-pdf-path", "data/pdf.pt",
             "--generator-hyperplane-loss-weight", "2.5", "--seed", "13",
             "--generated-images-per-batch", "8", "--patches-per-batch", "2048",
         ])
@@ -414,7 +404,6 @@ def test_cli_exposes_reference_artifacts_and_loss_weights():
     assert config.base_dir == Path("data/dataset") and config.real_candidates_per_batch == 8192
     assert config.reference_source == "real" and config.patch_generator_path == Path("models/reference.pt")
     assert config.patch_mean_pdf_path == Path("data/pdf.pt")
-    assert config.hyperplanes_path == Path("data/planes.pt")
     assert config.generator_hyperplane_loss_weight == 2.5 and config.seed == 13
     assert config.generated_images_per_batch == 8 and config.patches_per_batch == 2048
 

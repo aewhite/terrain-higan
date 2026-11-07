@@ -40,6 +40,7 @@ const { loadModules } = require("../support/test-support.cjs");
   };
   const { api, load } = loadModules({ navigator: { gpu: {} }, ort });
   const make = (query) => new api.InferenceRuntime(new URLSearchParams(query), () => {}, ort);
+  api.ModelRuntime.prototype.elevationNormalization = async () => ({ mean: 0, std: 1 });
   const gpu = make("batch=4");
   const model = await gpu.sessionFor(0);
   const inputs = (value, rows = 2) => ({
@@ -233,6 +234,21 @@ const { loadModules } = require("../support/test-support.cjs");
       ["c", "cancelled"],
     ],
   );
+  fail = false;
+  const metricRuntime = make("backend=wasm");
+  metricRuntime.runtime.elevationNormalization = async () => ({ mean: 100, std: 10 });
+  const parentMeters = new Float32Array(4).fill(120);
+  const metricOutput = await metricRuntime.run(await metricRuntime.sessionFor(1), {
+    input_map: metricRuntime.tensor(parentMeters, [1, 1, 2, 2]),
+    noise: metricRuntime.tensor(new Float32Array(4).fill(2), [1, 1, 2, 2]),
+  });
+  assert.deepEqual(Array.from(physical.at(-1).inputs.input_map.data), [2, 2, 2, 2]);
+  assert.deepEqual(
+    Array.from(parentMeters),
+    [120, 120, 120, 120],
+    "cached meters remain unchanged",
+  );
+  assert.deepEqual(Array.from(metricOutput.elevation_normalized.data), [140, 140, 140, 140]);
   console.log(
     "GPU microbatches, shape/ownership/cancellation, fallback isolation, ordered lookahead and group cancellation passed",
   );

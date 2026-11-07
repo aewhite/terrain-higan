@@ -14,7 +14,13 @@ const ort = demoRequire("onnxruntime-node");
     Tensor: ort.Tensor,
     InferenceSession: { create: (file) => ort.InferenceSession.create(path.join(demoDir, file)) },
   };
-  const runtime = new api.ModelRuntime(nodeOrt, options, (message) => messages.push(message));
+  context.fetch = async () => ({
+    ok: true,
+    json: async () =>
+      JSON.parse(fs.readFileSync(path.join(demoDir, "assets/models/manifest.json"), "utf8")),
+  });
+  const runtime = new api.InferenceRuntime(options, (message) => messages.push(message), nodeOrt);
+  const modelRuntime = runtime.runtime;
   const generator = new api.TerrainGenerator(runtime);
   const request = { seed: 4829347n, assertCurrent() {} };
   const generate = (zoom, x, y, width, height) => {
@@ -55,18 +61,18 @@ const ort = demoRequire("onnxruntime-node");
       cropped.values.subarray(row * 32, row * 32 + 32),
       base.values.subarray((row + 48) * 128 + 48, (row + 48) * 128 + 80),
     );
-  const deep = await generate(20, -7, -3, 16, 16);
+  const deep = await generate(10, -7, -3, 16, 16);
   assert([...deep.values].every(Number.isFinite));
   generator.cache.clear();
-  const freshDeep = await generate(20, -7, -3, 16, 16);
+  const freshDeep = await generate(10, -7, -3, 16, 16);
   assert.deepEqual(
     Array.from(deep.values),
     Array.from(freshDeep.values),
-    "z20 is history-invariant",
+    "z10 is history-invariant",
   );
-  assert.notEqual(await runtime.sessionFor(19), await runtime.sessionFor(20));
-  assert.equal(deep.model, "z20s");
-  console.log("Canonical blocks, cropped cache reuse, and z20 history invariance passed");
+  assert.notEqual(await runtime.sessionFor(9), await runtime.sessionFor(10));
+  assert.equal(deep.model, "z10");
+  console.log("Canonical blocks, cropped cache reuse, and z10 history invariance passed");
 
   const schema = path.resolve(
     path.dirname(demoRequire.resolve("onnxruntime-web")),
@@ -74,56 +80,14 @@ const ort = demoRequire("onnxruntime-node");
   );
   const { onnx } = require(schema);
   const noise = await api.upscalerNoise(4829347n, 10, 0, 0, 24, 24);
-  // Measured residual divisor, elevation bounds, and residual bounds from TERRAIN_STAT_ROWS.
-  const residualStats = [
-    [
-      0.0032727053800782266, -3.4554131031036377, 4.4300537109375, -1.5577173233032227,
-      1.1975839138031006,
-    ],
-    [
-      0.005331021131394116, -3.403956651687622, 4.228604316711426, -0.9458143711090088,
-      1.1941447257995605,
-    ],
-    [
-      0.0033842522091731206, -3.3716323375701904, 4.100369453430176, -0.5960838794708252,
-      0.7548511624336243,
-    ],
-    [
-      0.002113956124704955, -3.3573215007781982, 4.030477046966553, -0.3723407983779907,
-      0.471513956785202,
-    ],
-    [
-      0.0013204719862208551, -3.3483824729919434, 3.9898626804351807, -0.2325807809829712,
-      0.2945288121700287,
-    ],
-    [
-      0.0008248264235519859, -3.3427984714508057, 3.9644927978515625, -0.14528048038482666,
-      0.18397599458694458,
-    ],
-    [
-      0.000515223132090294, -3.339310646057129, 3.948645830154419, -0.09074878692626953,
-      0.11491960287094116,
-    ],
-    [
-      0.00032183232183787425, -3.337131977081299, 3.9387471675872803, -0.056685805320739746,
-      0.07178404927253723,
-    ],
-    [
-      0.00020103041098602304, -3.335771083831787, 3.9325637817382812, -0.0354083776473999,
-      0.04483950138092041,
-    ],
-    [
-      0.00012557297873446306, -3.33492112159729, 3.928701639175415, -0.02211761474609375,
-      0.02800881862640381,
-    ],
-    [
-      7.843843945034266e-5, -3.3343899250030518, 3.9262890815734863, -0.013815760612487793,
-      0.01749551296234131,
-    ],
-  ];
-  for (const [index, stats] of residualStats.entries()) {
-    const name = index === 0 ? "z10" : `z${index + 10}s`;
-    const [scale, minimum, maximum, residualMinimum, residualMaximum] = stats;
+  const manifest = JSON.parse(
+    fs.readFileSync(path.join(demoDir, "assets/models/manifest.json"), "utf8"),
+  );
+  for (let zoom = 1; zoom <= 10; zoom++) {
+    const name = api.modelName(zoom);
+    const calibration = manifest.normalization[name];
+    const scale = calibration.stats.residual_divisor;
+    const [minimum, maximum] = calibration.globalBounds;
     const model = onnx.ModelProto.decode(
       fs.readFileSync(path.join(demoDir, `assets/models/${name}.onnx`)),
     );
@@ -156,9 +120,10 @@ const ort = demoRequire("onnxruntime-node");
     const session = await ort.InferenceSession.create(onnx.ModelProto.encode(model).finish());
     const parents = [0, -3.5, 4.42].map((elevation) => new Float32Array(24 * 24).fill(elevation));
     parents.push(Float32Array.from({ length: 24 * 24 }, (_, pixel) => Math.sin(pixel * 0.7)));
-    for (const parent of parents) {
+    for (const previousParent of parents) {
+      const parent = previousParent;
       const inputs = {
-        input_map: new ort.Tensor("float32", parent, [1, 1, 24, 24]),
+        input_map: new ort.Tensor("float32", previousParent, [1, 1, 24, 24]),
         noise: new ort.Tensor("float32", noise, [1, 4, 24, 24]),
       };
       const output = await session.run(inputs);
@@ -186,14 +151,19 @@ const ort = demoRequire("onnxruntime-node");
         const totalResidual = Math.fround(
           Math.fround(value * Math.fround(scale)) + interpolationDelta,
         );
-        const residual = Math.max(residualMinimum, Math.min(residualMaximum, totalResidual));
-        return Math.max(minimum, Math.min(maximum, Math.fround(referenceElevation + residual)));
+        const elevationValue = Math.fround(referenceElevation + totalResidual);
+        const tailScale = Math.max(Math.fround(0.01 * (maximum - minimum)), 2 ** -23);
+        if (elevationValue < minimum)
+          return minimum - tailScale * Math.log1p((minimum - elevationValue) / tailScale);
+        if (elevationValue > maximum)
+          return maximum + tailScale * Math.log1p((elevationValue - maximum) / tailScale);
+        return elevationValue;
       });
-      near(output.elevation_normalized.data, expected, 1e-6);
+      near(output.elevation_normalized.data, expected, 1e-5);
     }
     await session.release();
   }
-  console.log("z10-z20 residual formula passed");
+  console.log("z1-z10 residual formula passed");
 
   const bundle = "1234567890abcdef";
   const bytes = Uint8Array.from([1, 2, 3, 4]);
@@ -201,14 +171,14 @@ const ort = demoRequire("onnxruntime-node");
   options.set("bundle", bundle);
   context.fetch = async (url) =>
     url.endsWith("manifest.json")
-      ? { ok: true, json: async () => ({ bundle, models: { z20s: hash } }) }
+      ? { ok: true, json: async () => ({ bundle, models: { z10: hash } }) }
       : { ok: true, arrayBuffer: async () => bytes.buffer };
-  assert.deepEqual(Array.from(await runtime.verifiedModelBytes(20)), Array.from(bytes));
+  assert.deepEqual(Array.from(await modelRuntime.verifiedModelBytes(10)), Array.from(bytes));
   context.fetch = async (url) =>
     url.endsWith("manifest.json")
-      ? { ok: true, json: async () => ({ bundle, models: { z20s: hash } }) }
+      ? { ok: true, json: async () => ({ bundle, models: { z10: hash } }) }
       : { ok: true, arrayBuffer: async () => Uint8Array.from([1, 2, 3, 5]).buffer };
-  await assert.rejects(runtime.verifiedModelBytes(20), /does not match model bundle/);
+  await assert.rejects(modelRuntime.verifiedModelBytes(10), /does not match model bundle/);
   assert.equal(messages[messages.length - 1].type, "bundle-changed");
 
   const providers = [];
@@ -219,14 +189,14 @@ const ort = demoRequire("onnxruntime-node");
   context.navigator.gpu = {};
   options.delete("bundle");
   options.set("backend", "webgpu");
-  runtime.sessions.clear();
-  await runtime.sessionFor(15);
-  const gpu = await runtime.sessionFor(16);
+  modelRuntime.sessions.clear();
+  await modelRuntime.sessionFor(8);
+  const gpu = await modelRuntime.sessionFor(9);
   assert.deepEqual(providers, ["webgpu", "webgpu"]);
   assert.equal(gpu.provider.name, "webgpu");
   options.set("backend", "wasm");
-  runtime.sessions.clear();
-  await runtime.sessionFor(16);
+  modelRuntime.sessions.clear();
+  await modelRuntime.sessionFor(9);
   assert.equal(providers[2], "wasm");
   console.log("Bundle integrity and actual provider routing passed");
 })().catch((error) => {

@@ -57,7 +57,6 @@ class PatchGeneratorLossTrendTest(unittest.TestCase):
 
     @unittest.skipUnless(torch.cuda.is_available(), "CUDA host required")
     def test_early_stop_saves_completed_steps_instead_of_the_cap(self):
-        from terrain_higan.etopo.analyze_patches import fit_patch_hyperplanes
         from terrain_higan.projects.patch_generator_etopo import train
 
         class ConstantLosses:
@@ -72,7 +71,7 @@ class PatchGeneratorLossTrendTest(unittest.TestCase):
                 encoder_layer_specs="c8/k3 c4/k3 c2/k3", generator_layer_specs="c8/k3 c4/k3 c1/k1",
                 critic_layer_specs="8/3 4/1", analysis_dir=root, model_dir=root / "models", run_root=root / "runs",
             )
-            torch.save(fit_patch_hyperplanes(torch.randn(8, 1, 3, 3), 0, count=4), config.hyperplanes_path)
+            config.patch_mean_pdf_path.parent.mkdir(parents=True, exist_ok=True)
             torch.save(torch.tensor([[-1., 0., 1.], [1., 1., 1.]]), config.patch_mean_pdf_path)
             with patch.object(train, "PatchLoaderStage"), patch.object(train, "SelectPatchesStage"), \
                     patch.object(train, "TrainStage", return_value=ConstantLosses()), \

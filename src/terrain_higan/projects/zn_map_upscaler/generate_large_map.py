@@ -233,7 +233,7 @@ def save_large_map(
         "seed": seed,
         "shape": list(normalized.shape),
         "data_file": normalized_path.name,
-        "data_units": "universal_normalized_elevation",
+        "data_units": "z0_normalized_elevation",
         "preview_file": preview_path.name,
         "z0_model_path": str(z0_model_path),
         "upscaler_model_dir": str(model_dir),

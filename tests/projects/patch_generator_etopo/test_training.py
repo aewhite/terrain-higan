@@ -1,3 +1,4 @@
+from terrain_higan.dataset_stats import TERRAIN_STATS
 """Check paired elevation conditioning and complete adversarial/probe updates.
 
 Small synthetic batches exercise the training stages on CPU, with separately
@@ -9,10 +10,8 @@ from unittest.mock import Mock, patch
 import pytest
 import torch
 from torch.nn import functional as F
-
-from terrain_higan.etopo.analyze_patches import fit_patch_hyperplanes
 from terrain_higan.projects.patch_generator_etopo.config import PatchGeneratorConfig
-from terrain_higan.projects.patch_generator_etopo.hyperplanes import PatchHyperplanes
+from terrain_higan.training.patch_hyperplanes import PatchHyperplanes
 from terrain_higan.projects.patch_generator_etopo.models import PatchCritic, PatchGenerator
 from terrain_higan.projects.patch_generator_etopo.stages import (
     LogStage, PatchGeneratorStepData, SelectPatchesStage, TrainStage, real_targets,
@@ -62,9 +61,8 @@ def run_training_step(device, z_level):
     torch.manual_seed(19)
     size = 3 if z_level == 0 else (4 if z_level == 1 else 10)
     real = torch.randn(8, 1, size, size) * 0.1
-    artifact = fit_patch_hyperplanes(real, z_level, count=4)
-    probes = PatchHyperplanes(artifact, z_level=z_level, patch_size=size).to(device)
-    generator = PatchGenerator(z_level=z_level, patch_size=size, patch_deviation_divisor=artifact["patch_deviation_divisor"]).to(device)
+    probes = PatchHyperplanes(count=4, z_level=z_level, patch_size=size).to(device)
+    generator = PatchGenerator(z_level=z_level, patch_size=size, patch_deviation_divisor=TERRAIN_STATS[z_level].patch_deviation_divisor).to(device)
     critic_specs = {
         3: "8/3 4/1",
         4: "8/3 4/2 4/1",
@@ -125,7 +123,7 @@ def run_training_step(device, z_level):
 
 def test_critic_l1_penalty_shrinks_large_opposite_scores():
     real = torch.randn(4, 1, 3, 3) * 0.1
-    probes = PatchHyperplanes(fit_patch_hyperplanes(real, 0, count=2), z_level=0, patch_size=3)
+    probes = PatchHyperplanes(count=2, z_level=0, patch_size=3)
     generator = PatchGenerator(z_level=0, patch_size=3, patch_deviation_divisor=probes.patch_deviation_divisor.item())
     critic = PatchCritic("8/3 4/1")
     with torch.no_grad():

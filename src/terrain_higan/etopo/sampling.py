@@ -14,7 +14,7 @@ import torch
 def evaluate_patch_mean_pdf(pdf: torch.Tensor, patch_means: torch.Tensor) -> torch.Tensor:
     """Interpolate PDF values, extending the endpoint densities as open tails."""
     grid, density = pdf
-    grid_step = grid[1] - grid[0]
+    grid_step = (grid[-1] - grid[0]) / (grid.numel() - 1)
     positions = ((patch_means - grid[0]) / grid_step).clamp(0, grid.numel() - 1)
     lower_indices = positions.floor().long().clamp(0, grid.numel() - 2)
     upper_indices = lower_indices + 1

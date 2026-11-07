@@ -2,6 +2,8 @@
 
 import math
 
+from terrain_higan.dataset_stats import load_elevation_normalization
+
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -29,11 +31,14 @@ class ZnUpscalerModel(nn.Module):
             z_level: int,
             layer_specs: str,
             sin_cos_frequencies: tuple[float, float] | None = None,
+            stats=None, normalization=None,
     ) -> None:
         super().__init__()
         self.layer_specs = layer_specs
         self._network = build_upscaler_network(self.layer_specs)
-        stats = TERRAIN_STATS[z_level]
+        self.stats = stats = TERRAIN_STATS[z_level] if stats is None else stats
+        self.normalization = load_elevation_normalization() if normalization is None else normalization
+        self.residual_divisor = stats.residual_divisor
         self.sin_cos_frequencies = (sin_cos_frequencies if sin_cos_frequencies is not None
                                     else upscaler_sin_cos_frequencies(stats.patch_deviation_divisor))
         self.global_clipper = SoftClipper(stats.dataset_minimum_value, stats.dataset_maximum_value)
@@ -53,7 +58,7 @@ class ZnUpscalerModel(nn.Module):
         normalized_residuals = self._network(torch.cat((input_map, sin_cos_filters, noise), dim=1))
         upscaled_input_map = upscale_input_map_2x(input_map)
         denormalized_residuals = denormalize_residuals(
-            self.residual_clipper(normalized_residuals), self._z_level,
+            self.residual_clipper(normalized_residuals), self._z_level, residual_scale=self.residual_divisor,
         )
         crop_size = _CONVOLUTION_SHRINK // 2
         base_input_map = mean_preserving_bilinear_2x(input_map)[
@@ -73,5 +78,5 @@ class ZnUpscalerModel(nn.Module):
 
     def clip_range_loss(self, real: torch.Tensor) -> torch.Tensor:
         parent = F.interpolate(F.avg_pool2d(real, 2, 2), scale_factor=2, mode="nearest")
-        residual = torch.asinh((real - parent) / TERRAIN_STATS[self._z_level].residual_divisor)
+        residual = torch.asinh((real - parent) / self.residual_divisor)
         return self.global_clipper.range_loss(real) + self.residual_clipper.range_loss(residual)

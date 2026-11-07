@@ -1,5 +1,10 @@
 # Terrain HiGAN Web Demo
 
+The web demo is temporarily limited to z0–z10. Weight syncing skips synthetic
+z11+ upscalers and removes their old browser exports. Map, globe, and walking
+terrain request at most z10. Close-up globe navigation remains available with
+coarser terrain.
+
 ## GitHub Pages
 
 The workflow in [deploy-pages.yml](../../../../.github/workflows/deploy-pages.yml)
@@ -11,15 +16,15 @@ from the Actions tab on `main`.
 
 The build downloads the `onnx-weights-v1.tar.gz` release asset from the
 `onnx-weights-v1` tag, verifies its SHA-256, installs the pinned browser runtime,
-synchronizes all 21 ONNX models, and runs the web unit tests. It uploads only
+synchronizes the 11 enabled ONNX models, and runs the web unit tests. It uploads only
 HTML, JavaScript, CSS, and the generated model/runtime assets. The weights,
 dependencies, and staged site remain generated artifacts outside Git.
 
 To publish new weights, create another release archive with the same directory
 layout, then update `ONNX_WEIGHTS_TAG` and `ONNX_WEIGHTS_SHA256` in the workflow.
-The archive contains `z0_generator/latest/generator.onnx`,
-`zn_map_upscaler/z1/latest/upscaler.onnx` through `z10`, and
-`zn_map_upscaler/z11s/latest/upscaler.onnx` through `z20s`.
+The archive needs `z0_generator/latest/generator.onnx` and its `metadata.json`,
+plus `zn_map_upscaler/z1/latest/upscaler.onnx` through `z10` and their
+`dataset_stats.json` files. Additional synthetic levels are ignored.
 
 ## Globe viewer
 
@@ -33,7 +38,7 @@ Run `npm ci` and `npm run sync-models` in this directory after updating. Install
 also copies pinned Three.js browser assets and their licenses into the
 ignored runtime directory. Rendering requires WebGL2. Inference uses the
 WebGPU-first provider policy at every level, with WASM as the fallback.
-The globe supports the full z0–z20 hierarchy.
+The globe currently supports the z0–z10 hierarchy.
 
 - Pinch with two fingers to zoom and pan on touch screens. Lifting one finger
   resumes rotation; pinching does not place distance measurements.
@@ -42,7 +47,7 @@ The globe supports the full z0–z20 hierarchy.
   and refines it in place. The progress bar stays visible until full detail is ready.
 - Drag to carry the grabbed surface location with the pointer. Movement naturally
   slows as ground resolution increases. Wheel zoom follows the pointer; `+` and
-  `-` zoom at the center. Zoom stops at native z20 resolution, with clearance
+  `-` zoom at the center. Terrain detail stops at z10, with camera clearance
   above the displayed terrain, water, or seabed. The minimum clearance depends on
   physical viewport resolution and local S2 sample spacing; the maximum
   altitude is five Earth radii.
@@ -123,7 +128,7 @@ model tiles do not allocate meshes, and unchanged frames do not render again.
 Preview patches choose 4–64 subdivisions using camera distance, spherical curvature,
 source-height curvature, and actual S2 chart interpolation error, targeting a
 quarter-physical-pixel geometric error. Native patches use at least 16 subdivisions
-through z8, 32 through z14, and 64 through z20; nonlinear chart regions can refine
+through z8 and 32 for z9–z10; nonlinear chart regions can refine
 above those minima. Subdivisions always cover the camera-refined spatial footprint rather than
 the coarse source's original area. Mesh construction caches halo points and shares static
 UV/index layouts. Height lookups use face/depth indexes rather than sorting
@@ -133,7 +138,7 @@ across face boundaries, subdivision counts, and model LODs. Finer boundary verti
 follow the coarser edge in 3D rather than independently projecting onto the sphere;
 skirts provide secondary coverage. Metric-correct normals avoid artificial shading
 seams on flat terrain. Refinement is screen-driven and limited to
-z20. Refinement measures projected model-sample spacing in physical screen pixels,
+z10. Refinement measures projected model-sample spacing in physical screen pixels,
 including device pixel ratio, and refines only when samples exceed 1.5 pixels.
 This tolerates near-pixel detail instead of forcing another model level when a
 sample is just over one pixel, which would halve its spacing again.
@@ -169,10 +174,10 @@ Install the default browser with `npx playwright install chromium` after `npm ci
 `CHROME_PATH` selects an installed browser instead. The default headless run explicitly
 uses SwiftShader WebGL2; use `HEADED=1` to check actual desktop GPU rendering.
 Numerical checks cover all face boundaries and corners, noise aliases, actual
-z0–z20 inference, native sample preservation, seed differences, and regeneration
+z0–z10 inference, native sample preservation, seed differences, and regeneration
 after cache clearing. Navigation tests cover pixel-based LOD, Retina selection,
 pole precision, grab direction, altitude sensitivity, and terrain clearance. Browser
-checks cover navigation, z20 zoom, pixel resolution, stable status, palettes, distance measurement, URL
+checks cover navigation, capped z10 detail, pixel resolution, stable status, palettes, distance measurement, URL
 reloads, Retina/polar views, and explicit inference failures. Reports and screenshots
 go under `runs/globe-viewer/`. Software-rendered timing is not a desktop GPU frame
 rate measurement.
@@ -208,7 +213,7 @@ The viewer is intentionally viewport-first: it schedules only the `256 x 256` mo
 tiles intersecting the screen, at one model sample per physical screen pixel
 (the canvas includes the display's device pixel ratio). Tiles are
 requested center-first and drawn immediately as they arrive. A coordinator worker
-owns a shared 128 MiB LRU of complete, grid-aligned `64 x 64` normalized elevation
+owns a shared 128 MiB LRU of complete, grid-aligned `64 x 64` meter-space elevation
 blocks at every generated level. Each missing block has one pending promise;
 overlapping requests await that producer instead of duplicating inference.
 Blocks are published only after inference completes and are never mutated.
@@ -249,17 +254,17 @@ transformation is checked against the pinned ONNX Runtime package.
 
 The worker loads the WebGPU ONNX bundle when that API is available, otherwise the
 smaller CPU bundle. ONNX’s WebGPU build also loads a WASM support module for
-runtime bookkeeping. See the [ONNX Runtime WebGPU guide](https://onnxruntime.ai/docs/tutorials/web/ep-webgpu.html). Models come from `assets/models/`: z0 through z10 and z11s
-through z20s. A model that cannot initialize on WebGPU falls back to WASM. The
+runtime bookkeeping. See the [ONNX Runtime WebGPU guide](https://onnxruntime.ai/docs/tutorials/web/ep-webgpu.html). Models come from `assets/models/`: z0 through z10. A model that cannot initialize on WebGPU falls back to WASM. The
 Compute tooltip reports the actual provider or fallback reason. Switching from
 WASM parents to WebGPU can change the generated world for an existing seed;
 results are reproducible within the chosen backend, not identical across providers.
 
-z11 through z20 use their corresponding checkpoints, trained on z10 patches with
+The temporarily disabled z11 through z20 levels use their corresponding checkpoints, trained on z10 patches with
 each patch's deviations scaled around its preserved mean. Each export embeds its
-own measured residual scale, residual bounds, and elevation bounds from
-`terrain_higan.constants.TERRAIN_STATS`; the browser supplies only `input_map`
-and `noise` and renders the returned normalized elevation directly.
+own measured residual scale and learned bounds, initialized from the level's
+`data/stats/zN/stats.json`. ONNX receives `input_map` and `noise` in the model's
+declared units; the worker converts its z0-normalized output into meters
+before caching, rendering, or walking.
 Super-level residual statistics compare the current-level transformed z10 target
 with the pooled, nearest-upscaled previous-level transform (untransformed z10
 for z11). All z1 through z20 generators construct each 2x2 child block directly
@@ -335,7 +340,7 @@ The runtime assets are intentionally separate rather than embedded in one HTML
 file. `npm ci` copies the pinned ONNX Runtime browser files into `assets/runtime/`.
 The ONNX checkpoints under `assets/models/` are generated local artifacts and are
 ignored by Git. `scripts/sync_latest_weights.sh` updates `.local/weights/` and
-automatically installs z0 through z10 and z11s through z20s into the demo,
+automatically installs z0 through z10 into the demo,
 refreshing its bundle manifest. An optional weights destination is also used as
 the source for the demo update. The Node dependencies must be installed first
 with `npm ci` here. To refresh the demo independently, run `npm run sync-models`;
@@ -447,12 +452,11 @@ distances at device pixel ratios 1 and 2, meter/kilometer units, anchored endpoi
 navigation, clearing, and seed changes. Its screenshots go under `runs/demo-measurement/`.
 Set `CHROME_PATH` or `DEMO_URL` to override the local Chrome path or server URL.
 The worker test checks canonical block reuse, history-independent output, and the
-z10 and z11s through z20s residual formula and each level's measured scale and
-bounds using the bundled ONNX models, plus z20 routing.
+z1–z10 residual formulas and each level's measured scale and learned bounds using the bundled ONNX models, plus z10 routing.
 On a WebGPU-capable Mac, `MAX_ZOOM=20 node diagnose-backends.cjs` compares raw
 elevations from headed Chrome's WebGPU and WASM workers at each zoom level.
 `MODE=warm WARM_ZOOM=0 WARM_SIZE=32 WORLD_X=-293988345 WORLD_Y=31759354 node diagnose-backends.cjs`
-checks that a z20 tile is identical after warming the cache in a separate worker.
+checks that a z10 tile is identical after warming the cache in a separate worker.
 
 ## Source Boundaries
 
@@ -495,7 +499,7 @@ suite checks the real WASM worker, previews, errors, cancellation/navigation,
 desktop/mobile canvases, and bundle reloads. Screenshots go under
 `runs/demo-inference-refactor/`. The headed diagnostic checks actual WebGPU
 availability and reports the provider that produced each result.
-`test-webgpu-batching.cjs` compares batch sizes 1, 4, and 8 through z20, including
+`test-webgpu-batching.cjs` compares batch sizes 1, 4, and 8 through z10, including
 spherical corner/edge collars and vertex samples. It requires identical raw
 values, checks cache-history independence and bounded desktop lookahead, and
 exercises navigation with one display upload per frame. Set `WEBGPU_REQUIRED=1`
@@ -503,3 +507,10 @@ to fail instead of skipping its numerical checks when no GPU adapter is availabl
 
 Code/model bundle updates show a Reload notice instead of automatically resetting
 the viewer. Reload when convenient to use the new bundle.
+
+Model syncing verifies that every export uses the same z0 elevation calibration
+and includes it in the bundle manifest. All ONNX input and output elevations use
+shared z0-normalized units. At the worker boundary, cached meters are normalized
+with that one mean/std before inference and outputs are converted back to meters.
+Terrain caches, worker replies, renderers, and walking physics use meters.
+Regenerate stats, retrain, re-export, and sync after changing z0 calibration.

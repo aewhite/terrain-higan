@@ -1,3 +1,5 @@
+from terrain_higan.dataset_stats import load_elevation_normalization
+
 import torch
 import torch.nn as nn
 
@@ -12,11 +14,12 @@ from terrain_higan.projects.z0_generator.config import (
 class Z0Generator(nn.Module):
     """Combine 13x13 context with a direct noise path, within a 17x17 window."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, stats=None, normalization=None) -> None:
         super().__init__()
         self.context_network = deep_conv2d(1, CONTEXT_LAYER_SPECS, activation=nn.LeakyReLU)
         self.finalization_network = deep_conv2d(129, FINALIZATION_LAYER_SPECS, activation=nn.LeakyReLU)[:-1]
-        stats = TERRAIN_STATS[0]
+        self.stats = stats = TERRAIN_STATS[0] if stats is None else stats
+        self.normalization = load_elevation_normalization() if normalization is None else normalization
         self.global_clipper = SoftClipper(stats.dataset_minimum_value, stats.dataset_maximum_value)
 
     def forward(self, noise: torch.Tensor) -> torch.Tensor:

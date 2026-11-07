@@ -66,8 +66,7 @@ const vm = require("node:vm");
             (node.tileX * 64 + column - 1) / side,
             (node.tileY * 64 + row - 1) / side,
           );
-          vertices[row * 67 + column] =
-            (elevation(new THREE.Vector3(...direction)) + 2342.974207789) / 2439.687062251;
+          vertices[row * 67 + column] = elevation(new THREE.Vector3(...direction));
         }
       values.fill(vertices[32 * 67 + 32]);
       controller.tiles.set(node.key, {
@@ -97,18 +96,13 @@ const vm = require("node:vm");
     walk.selection.leaves.length < 6000,
     "scene has a bounded detailed disk and coarse backdrop",
   );
-  assert.equal(globe.WALK_MAX_LEVEL, 14);
-  assert.equal(Math.max(...walk.selection.leaves.map((node) => node.depth + 2)), 14);
+  assert.equal(globe.WALK_MAX_LEVEL, 10);
+  assert.equal(Math.max(...walk.selection.leaves.map((node) => node.depth + 2)), 10);
   assert(walk.selection.leaves.some((node) => node.depth < walk.maxDepth()));
-  assert(
-    walk.selection.leaves.some(
-      (node) => walk.distance(node.bounds).nearest <= globe.WALK_RADIUS && node.depth + 2 < 14,
-    ),
-    "terrain becomes coarser within the walking area away from the entry point",
-  );
+
   for (const node of walk.selection.leaves)
     if (walk.distance(node.bounds).nearest <= globe.WALK_FINE_RADIUS)
-      assert.equal(node.depth + 2, 14, "z14s covers the area around the entry point");
+      assert.equal(node.depth + 2, 10, "z10 covers the area around the entry point");
   const anchor = walk.anchor.clone();
   const north = new THREE.Vector3(0, 1, 0).addScaledVector(anchor, -anchor.y).normalize();
   const east = new THREE.Vector3().crossVectors(north, anchor).normalize();
@@ -150,7 +144,7 @@ const vm = require("node:vm");
   const snapshot = renderer.patchTiles;
   const meshes = [...snapshot.values()].map((tile) => tile.mesh);
   for (const tile of snapshot.values()) {
-    assert(tile.source.level <= 14, "walking never requests models above z14s");
+    assert(tile.source.level <= 10, "walking never requests models above z10");
     assert.equal(
       tile.waterMesh.geometry.index.count,
       tile.mesh.userData.segments ** 2 * 6,

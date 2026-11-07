@@ -2,6 +2,7 @@ import argparse
 
 import torch
 
+from terrain_higan.etopo.generate_dataset_stats import generate_dataset_stats
 from terrain_higan.projects.patch_generator_etopo.config import PatchGeneratorConfig
 from terrain_higan.projects.patch_generator_etopo.train import train_patch_generator
 from terrain_higan.projects.z0_generator.train import train_z0_generator
@@ -31,13 +32,12 @@ def main(argv: list[str] | None = None):
     setup_pytorch()
     tensorboard_helpers.start_tensorboard_detached(host=args.tensorboard_host, port=args.tensorboard_port)
 
-    # for z in range(1, 11):
-    #     train_patch_generator(PatchGeneratorConfig(z_level=z))
-    #
+    generate_dataset_stats(0)
     train_patch_generator(PatchGeneratorConfig(z_level=0))
     train_z0_generator(config=Z0GeneratorConfig(reference_source=args.reference_source))
 
     for z in range(1, 11):
+        generate_dataset_stats(z)
         train_patch_generator(PatchGeneratorConfig(z_level=z))
         train_zn_map_upscaler(ZnUpscalerConfig(z_level=z, reference_source=args.reference_source))
 

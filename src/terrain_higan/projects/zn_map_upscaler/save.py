@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import json
+from dataclasses import asdict
 from pathlib import Path
 from uuid import uuid4
 
@@ -9,11 +10,11 @@ import torch
 from safetensors import safe_open
 from safetensors.torch import load_file, save_file
 
+from terrain_higan.dataset_stats import TerrainStats, ElevationNormalization
 from terrain_higan.projects.zn_map_upscaler.config import (
     MODEL_FILENAME,
     ONNX_FILENAME,
     PT2_FILENAME,
-    Z_LEVEL_CONFIGS,
     ZnUpscalerConfig,
 )
 from terrain_higan.projects.zn_map_upscaler.models import ZnUpscalerModel
@@ -66,11 +67,18 @@ def save_zn_map_upscaler(
         if onnx_program is None:
             raise RuntimeError("ONNX export did not produce a program")
         save_file(export_model.state_dict(), temporary_model_path, metadata={
+            "stats": json.dumps(asdict(model.stats)),
+            "normalization": json.dumps(asdict(model.normalization)),
             "layer_specs": model.layer_specs,
             "sin_cos_frequencies": json.dumps(model.sin_cos_frequencies),
         })
         torch.export.save(exported_program, temporary_pt2_path)
         onnx_program.save(temporary_onnx_path)
+        (output_dir / "dataset_stats.json").write_text(json.dumps({
+            "format_version": 2, "stats": asdict(model.stats),
+            "normalization": asdict(model.normalization),
+            "global_bounds": [bound.item() for bound in export_model.global_clipper.ordered_bounds()],
+        }, indent=2) + "\n")
         temporary_model_path.replace(model_path)
         temporary_pt2_path.replace(pt2_path)
         temporary_onnx_path.replace(onnx_path)
@@ -83,32 +91,18 @@ def save_zn_map_upscaler(
     return model_path, pt2_path, onnx_path
 
 
-def load_zn_map_upscaler(
-        model_path: Path,
-        *,
-        z_level: int | None = None,
-) -> ZnUpscalerModel:
+def load_zn_map_upscaler(model_path: Path) -> ZnUpscalerModel:
     state_dict = load_file(model_path, device="cpu")
     with safe_open(model_path, framework="pt", device="cpu") as checkpoint:
-        metadata = checkpoint.metadata() or {}
-    if z_level is None:
-        z_level = _stats_z_level_from_model_path(model_path)
+        metadata = checkpoint.metadata()
+    stats = TerrainStats(**json.loads(metadata["stats"]))
     model = ZnUpscalerModel(
-        z_level=z_level, layer_specs=metadata["layer_specs"],
+        z_level=stats.z_level, layer_specs=metadata["layer_specs"], stats=stats,
+        normalization=ElevationNormalization(**json.loads(metadata["normalization"])),
         sin_cos_frequencies=tuple(json.loads(metadata["sin_cos_frequencies"])),
     )
     model.load_state_dict(state_dict)
     return model.eval()
-
-
-def _stats_z_level_from_model_path(model_path: Path) -> int:
-    label = model_path.parent.parent.name
-    for level in Z_LEVEL_CONFIGS:
-        if level.level_name == label:
-            return level.z_level
-    raise ValueError(
-        f"Cannot infer stats z level from {model_path}; pass z_level when loading this artifact"
-    )
 
 
 def _update_latest_symlink(model_dir: Path, model_run_dir: Path) -> None:

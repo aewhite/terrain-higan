@@ -1,3 +1,4 @@
+from terrain_higan.dataset_stats import TERRAIN_STATS
 """Z0 stopping honors OR across critic, adversarial, and elevation trends."""
 
 import json
@@ -76,7 +77,6 @@ def test_cli_and_invalid_stopping_configuration():
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA host required")
 @pytest.mark.parametrize("source", ["real", "frozen"])
 def test_trainer_early_stops_and_exports_completed_run(tmp_path, source):
-    from terrain_higan.etopo.analyze_patches import fit_patch_hyperplanes
     from terrain_higan.projects.z0_generator import train
 
     config = Z0GeneratorConfig(
@@ -84,10 +84,8 @@ def test_trainer_early_stops_and_exports_completed_run(tmp_path, source):
         device="cuda:0", generated_size=48, num_steps=10, minimum_steps=4, loss_lookback_steps=2,
         model_dir=tmp_path / "models", run_dir=tmp_path / "runs/z0_test",
         base_dir=tmp_path / "dataset", patch_mean_pdf_path=tmp_path / "pdf.pt",
-        hyperplanes_path=tmp_path / "hyperplanes.pt",
     )
-    artifact = fit_patch_hyperplanes(torch.randn(8, 1, 3, 3), 0, count=4)
-    torch.save(artifact, config.hyperplanes_path)
+    config.patch_mean_pdf_path.parent.mkdir(parents=True, exist_ok=True)
     torch.save(torch.tensor([[-1., 0., 1.], [1., 1., 1.]]), config.patch_mean_pdf_path)
     if source == "real":
         shard = config.base_dir / "z0/3x3/shard-000000"
@@ -98,7 +96,7 @@ def test_trainer_early_stops_and_exports_completed_run(tmp_path, source):
         from terrain_higan.projects.patch_generator_etopo.export import save_generator_checkpoint
 
         reference = PatchGenerator(z_level=0, patch_size=3,
-                                   patch_deviation_divisor=artifact["patch_deviation_divisor"])
+                                   patch_deviation_divisor=TERRAIN_STATS[0].patch_deviation_divisor)
         save_generator_checkpoint(reference, config.patch_generator_path, z_level=0)
 
     class ConstantLosses:

@@ -1,13 +1,12 @@
-"""Universal elevation and z(n) upscaler normalization."""
+"""Shared z0 elevation normalization and level-specific residual transforms."""
 from __future__ import annotations
+
+from terrain_higan.dataset_stats import load_elevation_normalization
 
 import numpy as np
 import torch
 
 from terrain_higan.constants import (
-    ELEVATION_MEAN_M,
-    ELEVATION_STD_M,
-    GENERATOR_OUTPUT_RANGE_M,
     SYNTHETIC_SOURCE_Z_LEVEL,
     SYNTHETIC_STD_SCALES,
     TERRAIN_STATS,
@@ -23,18 +22,18 @@ def normalize_elevation(values: ElevationValues) -> ElevationValues:
 
 
 def denormalize_elevation(values: ElevationValues) -> ElevationValues:
-    """Convert universal normalized elevation values back to raw meters."""
+    """Convert shared z0-normalized elevation values back to raw meters."""
     mean_m, std_m = _parameters()
     return values * std_m + mean_m
 
 
 def generator_output_clip_range() -> tuple[float, float]:
-    lower, upper = GENERATOR_OUTPUT_RANGE_M
-    return float(normalize_elevation(lower)), float(normalize_elevation(upper))
+    return level_elevation_clip_range(0)
 
 
 def _parameters() -> tuple[float, float]:
-    return ELEVATION_MEAN_M, ELEVATION_STD_M
+    normalization = load_elevation_normalization()
+    return normalization.mean_m, normalization.std_m
 
 
 def scale_patch_deviations(patches: torch.Tensor, scale: float) -> torch.Tensor:
@@ -44,7 +43,7 @@ def scale_patch_deviations(patches: torch.Tensor, scale: float) -> torch.Tensor:
 
 
 def level_elevation_clip_range(z_level: int) -> tuple[float, float]:
-    """Return the zoom's dataset pixel bounds in universal normalized units."""
+    """Return the zoom's dataset pixel bounds in shared z0-normalized units."""
     if not 0 <= z_level < len(TERRAIN_STATS):
         raise ValueError(f"z_level must be in 0..{len(TERRAIN_STATS) - 1}")
     stats = TERRAIN_STATS[z_level]

@@ -4,9 +4,6 @@ from pathlib import Path
 
 from terrain_higan.constants import DEFAULT_HYPERPLANE_LOSS_WEIGHT
 from terrain_higan.etopo.dataloader import DEFAULT_ETOPO_BASE_DIR
-from terrain_higan.etopo.normalization import (
-    GENERATOR_OUTPUT_RANGE_M as Z0_OUTPUT_RANGE_M,
-)
 from terrain_higan.paths import DEFAULT_DATA_DIR, DEFAULT_MODELS_DIR, DEFAULT_RUNS_DIR
 
 CONTEXT_LAYER_SPECS = "c32/k3 c64/k3/d3 c128/k3/d2"
@@ -52,8 +49,7 @@ class Z0GeneratorConfig:
     real_candidates_per_batch: int = 16_384
     inverse_pdf_weight_central_fraction: float = 0.95
     inverse_pdf_weight_cap_stddevs: float = 5.0
-    patch_mean_pdf_path: Path = DEFAULT_DATA_DIR / "analysis/z0_patch_mean_pdf.pt"
-    hyperplanes_path: Path = DEFAULT_DATA_DIR / "analysis/z0_patch_hyperplanes.pt"
+    patch_mean_pdf_path: Path = DEFAULT_DATA_DIR / "stats/z0/patch_mean_pdf.pt"
     log_every_steps: int = 100
     image_every_steps: int = 2500
     run_dir: Path = field(default_factory=default_run_dir)

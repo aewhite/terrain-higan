@@ -1,7 +1,7 @@
 # Map upscaler training
 
 Train one target zoom using materialized predecessor maps, a frozen patch generator,
-and that zoom's analysis hyperplanes:
+and that zoom's dataset stats (`python -m terrain_higan.etopo.generate_dataset_stats 1`):
 
 ```sh
 python -m terrain_higan.projects.zn_map_upscaler.train --z-level 1 --device cuda:0
@@ -65,13 +65,12 @@ always have the same count. `--input-maps-per-batch` controls both candidate poo
 In real mode, physical levels z1-z10 read their own ETOPO shards. Synthetic z11-z20 read z10
 10x10 patches and apply the existing mean-preserving deviation scale directly
 from z10 to the target zoom before selection. These are the same synthetic targets
-used by patch analysis. Each target zoom uses its own PDF and hyperplane export.
+used by patch analysis. Each target zoom uses its own calibration and PDF.
 Upscaler model/map directories keep their `z11s` through `z20s` names.
 
-Use `--base-dir` to override the ETOPO root. The analysis artifacts default to
-`<data>/analysis/zN_patch_mean_pdf.pt` and `zN_patch_hyperplanes.pt`; override them
-with `--patch-mean-pdf-path` and `--hyperplanes-path`. Hyperplanes are required for
-both sources. Real patch selection is independent of selected input means and
+Use `--base-dir` to override the ETOPO root. Calibration and PDFs live under
+`<data>/stats/zN/`; override the PDF with `--patch-mean-pdf-path`. Hyperplane
+directions and moments are generated from each real batch for both sources. Real patch selection is independent of selected input means and
 upscaler outputs. For either source, each reference patch independently receives one of the eight quarter-turn
 rotation/reflection orientations before critic and hyperplane evaluation. This
 preserves its pixel elevations and mean without interpolation.
@@ -107,7 +106,7 @@ Configure the distribution terms with
 The parent-mean loss compares complete parent-aligned 2x2 blocks inside each selected
 output patch with their input parent pixels. Odd patch offsets leave partial blocks
 at patch edges; those blocks are excluded, so this loss has no gradients outside
-the selected patch. It uses MSE in universal normalized elevation
+the selected patch. It uses MSE in shared z0-normalized elevation
 units, with `generator_parent_mean_loss_weight=0.1` in the
 config. TensorBoard logs the unweighted term as `loss/generator_parent_mean`.
 
@@ -123,7 +122,7 @@ reference-generator target/error diagnostics have been removed.
 Generators use learned soft ranges: two global bounds for z0, and four bounds
 (global and residual min/max) for patch generators and upscalers. A weight-one
 range MSE fits detached current real-batch extrema. Global targets are individual
-pixel elevations in universal normalized units. Patch-generator residual targets
+pixel elevations in shared z0-normalized units. Patch-generator residual targets
 are asinh-normalized deviations from the patch mean; upscaler residual targets
 are asinh-normalized differences from the real patch's nearest-upsampled 2x2
 pooled parent. Bounds receive gradients only from this MSE, not other losses.
@@ -136,13 +135,14 @@ This is monotonic, unbounded, continuous with slope one at each boundary, and
 keeps out-of-range values beyond the corresponding bound. Residual compression
 occurs before inverse sinh; global compression follows elevation composition.
 Global compression can shift a patch's requested mean. Critic inputs are unrestricted.
-The learned bounds are saved in checkpoints and exports; older checkpoints
-without bound parameters initialize them from model defaults.
+The learned bounds are required checkpoint parameters and are captured in exports.
+`load_zn_map_upscaler(path)` reads the level and calibration from required checkpoint
+metadata, so loading does not depend on the filename or directory layout.
 Distribution matching does not enforce a paired reconstruction of parent terrain. The parent-mean penalty softly encourages each
 2x2 child block to retain its parent elevation; it does not impose exact equality.
 
 Normal runs save `training_config.json` with the selected source and resolved artifact paths,
-`patch_hyperplanes.pt`, and `training_state.json` with completed
+`dataset_stats.json`, and `training_state.json` with completed
 steps. Real mode also saves `patch_mean_pdf.pt`. Profiling includes reference generation
 or real loading/selection, normalization, and hyperplane
 ranges; `--profile-only` skips durable model artifacts and map materialization.

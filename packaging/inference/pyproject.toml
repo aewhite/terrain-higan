@@ -20,6 +20,7 @@ namespaces = false
 
 [tool.setuptools.package-data]
 "terrain_higan.inference" = [
+    "stats/z*/stats.json",
     "weights/manifest.json",
     "weights/z0_generator/latest/*.safetensors",
     "weights/zn_map_upscaler/z*/latest/*.safetensors",

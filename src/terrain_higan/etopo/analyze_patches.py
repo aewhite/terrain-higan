@@ -1,10 +1,10 @@
-"""Scan ETOPO patches, calibrate constants, and export reports and patch probes."""
+"""Research distributions and normalization estimates for ETOPO patches."""
 from __future__ import annotations
 
 import argparse
 import math
 from collections.abc import Iterable, Iterator
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
@@ -14,8 +14,6 @@ import torch.nn.functional as F
 from terrain_higan.etopo.dataloader import DEFAULT_ETOPO_BASE_DIR, _discover_shards
 from terrain_higan.constants import TERRAIN_STATS
 from terrain_higan.etopo.normalization import (
-    ELEVATION_MEAN_M,
-    ELEVATION_STD_M,
     SYNTHETIC_SOURCE_Z_LEVEL,
     SYNTHETIC_STD_SCALES,
     denormalize_elevation,
@@ -33,8 +31,6 @@ DEFAULT_BATCH_SIZE = 16_384
 DEFAULT_SAMPLE_COUNT = 64_000
 DEFAULT_SEED = 20260719
 DEFAULT_GRID_SIZE = 4096
-DEFAULT_HYPERPLANE_COUNT = 16
-HYPERPLANE_FIT_ATTEMPTS = 8
 HISTOGRAM_CHUNK_VALUES = 4_194_304
 DIVISOR_SEARCH_STEPS = 24
 TARGET_TRANSFORMED_STDDEV = 1.0
@@ -193,7 +189,6 @@ class SampleStats:
     patch_ranges: Distribution
     range_percentiles: dict[str, float]
     calibration: CalibrationStats | None
-    hyperplanes: dict | None = None
 
 
 @dataclass
@@ -456,127 +451,6 @@ def _find_divisor(values: torch.Tensor) -> float | None:
     return (lower + upper) / 2
 
 
-def evaluate_patch_hyperplanes(patches: torch.Tensor, hyperplanes: dict) -> torch.Tensor:
-    """Evaluate exported probes on universally normalized B1HW patches.
-
-    Load with torch.load(path, weights_only=True). Raw meters must first be
-    normalized using the export's elevation_mean_m and elevation_std_m.
-    For each patch, x = flatten(asinh((patch - mean(patch)) / divisor)); then
-    scores = (x @ directions.T - projection_means) / projection_stds.
-    This returns [batch, hyperplane_count] and retains gradients for later losses.
-    Calibration is fixed, not recomputed from the evaluation batch.
-    """
-    divisor = hyperplanes["patch_deviation_divisor"]
-    deviations = patches - patches.mean(dim=(2, 3), keepdim=True)
-    inputs = torch.asinh(deviations / divisor).flatten(1)
-    directions = hyperplanes["directions"].to(inputs)
-    means = hyperplanes["projection_means"].to(inputs)
-    stds = hyperplanes["projection_stds"].to(inputs)
-    return (inputs @ directions.T - means) / stds
-
-
-@torch.inference_mode()
-def fit_patch_hyperplanes(
-    patches: torch.Tensor, z_level: int, *, count: int = DEFAULT_HYPERPLANE_COUNT,
-    seed: int = DEFAULT_SEED, batch_size: int = DEFAULT_BATCH_SIZE,
-) -> dict:
-    """Calibrate random projections of already-normalized, unweighted targets.
-
-    z0 fits its own full-resolution asinh divisor; other levels retain the
-    critic's existing divisor. Export tensors are on CPU and use float32,
-    while projection moments are accumulated in float64 with parallel variance
-    updates. Only a batch of transformed patches and projections is held at once.
-    """
-    if count <= 0 or batch_size <= 0:
-        raise ValueError("Hyperplane count and batch size must be positive")
-    if len(patches) < 2:
-        raise ValueError(f"z{z_level}: hyperplane fitting needs at least two patches")
-    flattened = patches.flatten(1)
-    if not torch.any(flattened.amax(1) != flattened.amin(1)).item():
-        raise ValueError(f"z{z_level}: hyperplane calibration patches have no spatial variation")
-    divisor = TERRAIN_STATS[z_level].patch_deviation_divisor
-    if z_level == 0:
-        deviations = patches - patches.mean(dim=(2, 3), keepdim=True)
-        divisor = _find_divisor(deviations.flatten())
-        del deviations
-    if divisor is None or not math.isfinite(divisor) or divisor <= 0:
-        raise ValueError(f"z{z_level}: cannot fit a positive patch-deviation divisor from this sample")
-
-    # A local CPU RNG makes directions independent of global training/sampling RNGs
-    # and repeatable regardless of which other levels are selected for analysis.
-    plane_seed = seed + z_level
-    rng = torch.Generator(device="cpu").manual_seed(plane_seed)
-    pixels = math.prod(patches.shape[1:])
-    directions = torch.empty(count, pixels, device=patches.device, dtype=torch.float32)
-    pending = torch.arange(count, device=patches.device)
-    for _ in range(HYPERPLANE_FIT_ATTEMPTS):
-        draws = torch.randn(len(pending), pixels, generator=rng, device="cpu")
-        draws /= torch.linalg.vector_norm(draws, dim=1, keepdim=True)
-        directions[pending] = draws.to(directions.device)
-        means = torch.zeros(count, device=patches.device, dtype=torch.float64)
-        m2 = torch.zeros_like(means)
-        fitted_count = 0
-        for batch in patches.split(batch_size):
-            if z_level:
-                inputs, _ = normalize_patch_deviations(batch, z_level)
-            else:
-                inputs = torch.asinh((batch - batch.mean(dim=(2, 3), keepdim=True)) / divisor)
-            projections = inputs.flatten(1) @ directions.to(inputs).T
-            variance, batch_mean = torch.var_mean(projections.double(), dim=0, correction=0)
-            total = fitted_count + len(batch)
-            delta = batch_mean - means
-            m2 += variance * len(batch) + delta.square() * (fitted_count * len(batch) / total)
-            means += delta * (len(batch) / total)
-            fitted_count = total
-        stds = (m2 / fitted_count).sqrt()
-        # Check the actual exported dtype too: zero scales cannot produce unit std.
-        usable = torch.isfinite(means.float()) & torch.isfinite(stds.float()) & (stds.float() > 0)
-        pending = torch.nonzero(~usable).flatten()
-        if not len(pending):
-            break
-    else:
-        raise ValueError(
-            f"z{z_level}: cannot fit {count} nonzero-variance hyperplanes after "
-            f"{HYPERPLANE_FIT_ATTEMPTS} attempts; calibration patches may have no spatial variation"
-        )
-
-    hyperplanes = {
-        "format_version": 1,
-        "z_level": z_level,
-        "patch_shape": list(patches.shape[1:]),
-        "hyperplane_count": count,
-        "directions": directions.cpu(),
-        "projection_means": means.float().cpu(),
-        "projection_stds": stds.float().cpu(),
-        "preprocessing": "asinh_patch_deviations",
-        "input_units": "universal_normalized_elevation",
-        "elevation_mean_m": ELEVATION_MEAN_M,
-        "elevation_std_m": ELEVATION_STD_M,
-        "patch_deviation_divisor": divisor,
-        "divisor_source": "fitted_full_resolution_sample" if z_level == 0 else "existing_upscale_stats",
-        "seed": seed,
-        "direction_seed": plane_seed,
-        "sample_count": fitted_count,
-        "sampling": "first N patches in sorted shard order; unweighted; flat patches included",
-    }
-    score_means = (means - means.float().double()) / stds.float().double()
-    score_stds = stds / stds.float().double()
-    print(
-        f"  z{z_level} hyperplanes: {count}; fit patches: {fitted_count:,}; divisor: {divisor:.9g}; "
-        f"normalized mean max abs: {score_means.abs().max().item():.3g}; "
-        f"std range: {score_stds.min().item():.6g}-{score_stds.max().item():.6g}",
-        flush=True,
-    )
-    return hyperplanes
-
-
-def save_patch_hyperplanes(hyperplanes: dict, path: Path) -> None:
-    """Save CPU tensors and primitive metadata for weights-only loading."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    torch.save(hyperplanes, path)
-
-
-@torch.inference_mode()
 def _analyze_sample(
     patches: torch.Tensor, z_level: int, *, source_patches: torch.Tensor | None = None,
 ) -> SampleStats:
@@ -614,14 +488,11 @@ def analyze_patches(
     *, base_dir: Path = DEFAULT_ETOPO_BASE_DIR, output_dir: Path = DEFAULT_OUTPUT_DIR,
     sample_size: int = DEFAULT_SAMPLE_SIZE, batch_size: int = DEFAULT_BATCH_SIZE,
     normalization_sample_count: int = DEFAULT_SAMPLE_COUNT, seed: int = DEFAULT_SEED,
-    hyperplane_count: int = DEFAULT_HYPERPLANE_COUNT,
     device: torch.device | str = "cuda", z_levels: Iterable[int] | None = None,
 ) -> AnalysisResults:
     """Scan all selected physical levels and synthesize z11-z20 from selected z10."""
     if min(sample_size, batch_size, normalization_sample_count) <= 0:
         raise ValueError("Sample sizes and batch size must be positive")
-    if hyperplane_count <= 0:
-        raise ValueError("Hyperplane count must be positive")
     base_dir, output_dir = Path(base_dir), Path(output_dir)
     available = [z for z in range(11) if (base_dir / f"z{z}").is_dir()]
     selected = available if z_levels is None else sorted(set(z_levels))
@@ -655,7 +526,8 @@ def analyze_patches(
             for scale, level in zip(scales, group):
                 target = patches if scale == 1 else scale_patch_deviations(patches, scale)
                 _update_patch_stats(
-                    level.dataset, target, z_level=level.z_level, source_patches=source,
+                    level.dataset, target, z_level=level.z_level,
+                    source_patches=source,
                     raw_patches=device_raw if scale == 1 else None,
                 )
                 source = target
@@ -671,10 +543,8 @@ def analyze_patches(
         source_sample = sample
         for scale, level in zip(scales, group):
             target = sample if scale == 1 else scale_patch_deviations(sample, scale)
-            level.sample = _analyze_sample(target, level.z_level, source_patches=source_sample)
-            level.sample.hyperplanes = fit_patch_hyperplanes(
-                target, level.z_level, count=hyperplane_count, seed=seed, batch_size=batch_size,
-            )
+            level.sample = _analyze_sample(target, level.z_level,
+                                           source_patches=source_sample)
             print(
                 f"  z{level.z_level}: {level.dataset.patch_count:,} patches; "
                 f"{level.dataset.flat_patch_count:,} flat; {level.sample.sample_count:,} fit samples",
@@ -694,13 +564,10 @@ def analyze_patches(
         "base_dir": str(base_dir), "physical_levels": selected, "omitted_physical_levels": omitted,
         "device": str(device), "batch_size": batch_size,
         "sample_size_requested": sample_size, "fit_sampling": "first N patches in sorted shard order",
-        "hyperplane_count": hyperplane_count,
-        "hyperplane_normalization": "asinh patch deviations; fitted z0 divisor, existing z1-z20 divisors; standardized projections",
         "normalization_sample_count_requested": normalization_sample_count,
         "normalization_sample_count_used": estimate_count, "seed": seed,
         "normalization_sampling": "one random pixel per distinct randomly selected z10 patch",
-        "existing_elevation_mean_m": ELEVATION_MEAN_M, "existing_elevation_std_m": ELEVATION_STD_M,
-        "normalization_policy": "existing constants; estimates are review-only",
+        "normalization_policy": "per-level disk calibration; estimates are review-only",
         "population_std": "ddof=0",
         "downsampled_patch_stds": "std(pool(target)); all patches; 2x2 average pooling, or all nine z0 pixels to 1x1",
         "nonflat_downsampled_patch_stds": "std(pool(target)); original non-flat patches only; used for overlaid comparisons",
@@ -714,10 +581,7 @@ def analyze_patches(
     output_dir.mkdir(parents=True, exist_ok=True)
     for level in levels:
         save_patch_mean_pdf(level.sample.patch_means.pdf, output_dir / f"z{level.z_level}_patch_mean_pdf.pt")
-        save_patch_hyperplanes(level.sample.hyperplanes, output_dir / f"z{level.z_level}_patch_hyperplanes.pt")
-    print(f"Wrote patch hyperplane exports to {output_dir}", flush=True)
     write_analysis_report(results, output_dir)
-    _print_constants(results)
     return results
 
 
@@ -986,7 +850,6 @@ def write_analysis_report(results: AnalysisResults, output_dir: Path) -> None:
         metadata = results.metadata
         notes = (
             f"Source: {metadata['base_dir']}\n"
-            f"Existing elevation mean/std (m): {ELEVATION_MEAN_M:.9f} / {ELEVATION_STD_M:.9f}. Estimates are review-only.\n"
             f"Physical levels: {metadata['physical_levels']}; omitted: {metadata['omitted_physical_levels']}. "
             f"Seed: {metadata['seed']}; fit sample limit: {metadata['sample_size_requested']:,} (first N).\n"
             "Population std (ddof=0). Pooled totals exclude synthetic levels and describe stored multiscale patches, not Earth surface area."
@@ -1104,46 +967,11 @@ def write_analysis_report(results: AnalysisResults, output_dir: Path) -> None:
     print(f"Wrote {output_dir / 'patch_analysis.pdf'} and one PNG per z-level", flush=True)
 
 
-def _print_constants(results: AnalysisResults) -> None:
-    estimate = results.normalization_estimate_m
-    print("Candidate constants for terrain_higan/constants.py; review only (existing normalization was used):")
-    if estimate:
-        print(f"ELEVATION_MEAN_M: float = {estimate.mean:.9f}")
-        print(f"ELEVATION_STD_M: float = {estimate.stddev:.9f}")
-    else:
-        print("Universal normalization estimate unavailable: z10 was not selected")
-    print("TERRAIN_STAT_ROWS = [")
-    by_level = {level.z_level: level for level in results.levels}
-    for z in range(len(TERRAIN_STATS)):
-        level = by_level.get(z)
-        if level is None:
-            stats = TERRAIN_STATS[z]
-            row = [getattr(stats, item.name) for item in fields(stats) if item.name != "z_level"]
-            note = "existing row; not analyzed"
-        else:
-            values = level.dataset.elevation.moments
-            residuals = level.dataset.training_residuals.moments
-            if z == 0:
-                # z0 residuals and patch deviations are both patch - mean(patch).
-                residual_divisor = patch_divisor = level.sample.hyperplanes["patch_deviation_divisor"]
-            else:
-                c = level.sample.calibration
-                residual_divisor = c.residual_divisor_estimate
-                patch_divisor = c.patch_deviation_divisor_estimate
-            row = [residual_divisor, patch_divisor,
-                   level.dataset.patch_count, values.minimum, values.maximum, residuals.minimum, residuals.maximum]
-            note = level.source
-        print(f"    {row!r},  # z{z}: {note}")
-    print("]")
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base-dir", type=Path, default=DEFAULT_ETOPO_BASE_DIR)
     parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT_DIR)
     parser.add_argument("--sample-size", type=int, default=DEFAULT_SAMPLE_SIZE)
-    parser.add_argument("--hyperplane-count", type=int, default=DEFAULT_HYPERPLANE_COUNT,
-                        help="Number of calibrated random patch projections to export per level")
     parser.add_argument("--batch-size", type=int, default=DEFAULT_BATCH_SIZE)
     parser.add_argument("--normalization-sample-count", type=int, default=DEFAULT_SAMPLE_COUNT)
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED)

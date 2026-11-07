@@ -1,7 +1,7 @@
 # Z0 field generator
 
 Train the continuous field generator after training the z0 patch generator and
-preparing the analysis artifacts:
+generating its dataset stats (`python -m terrain_higan.etopo.generate_dataset_stats 0`):
 
 ```sh
 python -m terrain_higan.projects.z0_generator.train --device cuda:0
@@ -17,9 +17,9 @@ a target elevation sampled from the saved z0 patch-mean PDF. The reference model
 is frozen. Its level, patch size, and deviation calibration must match training.
 Frozen mode does not read ETOPO shards.
 
-Both sources require `analysis/z0_patch_mean_pdf.pt` and
-`analysis/z0_patch_hyperplanes.pt` under the data root. Override them with
-`--patch-mean-pdf-path` and `--hyperplanes-path`.
+Both sources use `stats/z0/stats.json` and `stats/z0/patch_mean_pdf.pt` under
+the data root. Override the PDF with `--patch-mean-pdf-path`. Hyperplane directions
+and their projection moments are generated from each real training batch.
 
 With `--reference-source real`, each step loads 16,384 real candidates from the
 ETOPO root (`--base-dir`) and selects `patches_per_batch` using the
@@ -39,7 +39,7 @@ convolution geometry and input-noise clamp.
 Generators use learned soft ranges: two global bounds for z0, and four bounds
 (global and residual min/max) for patch generators and upscalers. A weight-one
 range MSE fits detached current real-batch extrema. Global targets are individual
-pixel elevations in universal normalized units. Patch-generator residual targets
+pixel elevations in shared z0-normalized units. Patch-generator residual targets
 are asinh-normalized deviations from the patch mean; upscaler residual targets
 are asinh-normalized differences from the real patch's nearest-upsampled 2x2
 pooled parent. Bounds receive gradients only from this MSE, not other losses.
@@ -52,8 +52,7 @@ This is monotonic, unbounded, continuous with slope one at each boundary, and
 keeps out-of-range values beyond the corresponding bound. Residual compression
 occurs before inverse sinh; global compression follows elevation composition.
 Global compression can shift a patch's requested mean. Critic inputs are unrestricted.
-The learned bounds are saved in checkpoints and exports; older checkpoints
-without bound parameters initialize them from model defaults.
+The learned bounds are required checkpoint parameters and are captured in exports.
 
 The context network is `c32/k3 c64/k3/d3 c128/k3/d2`, with valid stride-one
 convolutions and a dense 13x13 receptive field. Crop six pixels from each edge
@@ -65,10 +64,9 @@ and a centered 5x5 window through the direct noise branch. There is no spatial
 normalization or pooling that could introduce dependencies outside that window.
 Output dimensions remain `H-16` by `W-16`, preserving tiled-inference alignment.
 
-This topology requires a fresh training run: older single-network state
-dictionaries are incompatible. New export metadata uses format version 3 and
-records the context/finalization architecture. Regenerate PT2/ONNX and inference
-weights together; existing standalone exports keep their captured topology.
+Export metadata uses format version 3 and records the context/finalization
+architecture and shared z0 normalization. Train and export the full chain together;
+checkpoints must contain the current architecture and learned bounds.
 The shared critic also uses LeakyReLU hidden activations.
 Generated 3x3 crops and reference patches use the same
 mean-centered asinh representation for the shared elevation-conditioned critic

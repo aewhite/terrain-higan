@@ -11,6 +11,7 @@ from safetensors import safe_open
 from safetensors.torch import load_file
 
 from .models import Upscaler, Z0Generator
+from terrain_higan.dataset_stats import TerrainStats, ElevationNormalization
 
 
 def checkpoint_path(zoom: int) -> Path:
@@ -51,7 +52,10 @@ def _verify_packaged_weights(directory: Path) -> None:
 
 
 def load_z0(path: Path) -> Z0Generator:
-    model = Z0Generator()
+    with safe_open(path, framework="pt", device="cpu") as checkpoint:
+        metadata = checkpoint.metadata()
+    model = Z0Generator(stats=TerrainStats(**json.loads(metadata["stats"])),
+                        normalization=ElevationNormalization(**json.loads(metadata["normalization"])))
     _load(model, path)
     return model.eval()
 
@@ -59,9 +63,11 @@ def load_z0(path: Path) -> Z0Generator:
 def load_upscaler(path: Path, *, checkpoint_zoom: int) -> Upscaler:
     state_dict = _state_dict(path)
     with safe_open(path, framework="pt", device="cpu") as checkpoint:
-        metadata = checkpoint.metadata() or {}
+        metadata = checkpoint.metadata()
     model = Upscaler(
         checkpoint_zoom=checkpoint_zoom, layer_specs=metadata["layer_specs"],
+        stats=TerrainStats(**json.loads(metadata["stats"])),
+        normalization=ElevationNormalization(**json.loads(metadata["normalization"])),
         sin_cos_frequencies=tuple(json.loads(metadata["sin_cos_frequencies"])),
     )
     try:

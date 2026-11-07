@@ -72,7 +72,6 @@ class ZnUpscalerConfig:
     reference_source: str = "frozen"
     patch_generator_path: Path | None = None
     patch_mean_pdf_path: Path | None = None
-    hyperplanes_path: Path | None = None
     inverse_pdf_weight_central_fraction: float = 0.95
     inverse_pdf_weight_cap_stddevs: float = 5.0
     log_every_steps: int = 100
@@ -81,7 +80,7 @@ class ZnUpscalerConfig:
     run_dir: Path = field(init=False)
     model_dir: Path = DEFAULT_MODELS_DIR / "zn_map_upscaler"
     maps_dir: Path = DEFAULT_DATA_DIR / "maps"
-    analysis_dir: Path = DEFAULT_DATA_DIR / "analysis"
+    analysis_dir: Path = DEFAULT_DATA_DIR / "stats"
     # Candidate count for predecessor maps.
     input_maps_per_batch: int = 8_192 * 2
     # Selected patches per population, shared by generator and critic training.
@@ -104,9 +103,7 @@ class ZnUpscalerConfig:
                self.critic_center_loss_weight, self.critic_l1_loss_weight) < 0:
             raise ValueError("Hyperplane, parent mean, and critic regularizer weights must be nonnegative")
         if self.patch_mean_pdf_path is None:
-            object.__setattr__(self, "patch_mean_pdf_path", self.analysis_dir / f"z{self.z_level}_patch_mean_pdf.pt")
-        if self.hyperplanes_path is None:
-            object.__setattr__(self, "hyperplanes_path", self.analysis_dir / f"z{self.z_level}_patch_hyperplanes.pt")
+            object.__setattr__(self, "patch_mean_pdf_path", self.analysis_dir / f"z{self.z_level}" / "patch_mean_pdf.pt")
         if self.input_map_loading_workers <= 0:
             raise ValueError("input_map_loading_workers must be positive")
         if self.critic_extreme_patch_count <= 0:
@@ -222,7 +219,7 @@ class ZnUpscalerConfig:
 
     @property
     def input_map_patch_mean_pdf_path(self) -> Path:
-        return self.analysis_dir / f"{self.level_name}_input_map_patch_mean_pdf.pt"
+        return self.analysis_dir / f"z{self.z_level}" / f"{self.level_name}_input_map_patch_mean_pdf.pt"
 
     @property
     def predecessor_model_paths(self) -> tuple[Path, ...]:

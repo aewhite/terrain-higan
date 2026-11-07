@@ -11,6 +11,10 @@ from terrain_higan.inference import InferenceConfig, Region
 
 
 class _World:
+    def elevation_normalization(self):
+        from terrain_higan.dataset_stats import load_elevation_normalization
+        return load_elevation_normalization()
+
     def __init__(self) -> None:
         self.config = InferenceConfig(tile_size=4)
 

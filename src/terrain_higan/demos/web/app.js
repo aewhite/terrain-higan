@@ -35,7 +35,7 @@
     return Math.max(
       0,
       Math.min(
-        20,
+        TerrainHiGAN.MAX_ZOOM,
         Math.round(Math.log2(TerrainHiGAN.metersPerPixel(0) * Math.sqrt(area / earthArea))),
       ),
     );
@@ -81,7 +81,8 @@
       if (saved.has("seed")) state.seed = TerrainHiGAN.parseSeed(saved.get("seed"));
     } catch (_) {}
     const savedZoom = Number(saved.get("z"));
-    if (saved.has("z") && Number.isFinite(savedZoom)) state.zoom = clamp(savedZoom, 0, 20);
+    if (saved.has("z") && Number.isFinite(savedZoom))
+      state.zoom = clamp(savedZoom, 0, TerrainHiGAN.MAX_ZOOM);
     state.x = Number(saved.get("x")) || 0;
     state.y = Number(saved.get("y")) || 0;
     if (!Number.isFinite(state.x)) state.x = 0;
@@ -461,7 +462,7 @@
     });
   };
   const moveZoom = (delta, clientX, clientY) => {
-    const next = clamp(state.zoom + delta, 0, 20);
+    const next = clamp(state.zoom + delta, 0, TerrainHiGAN.MAX_ZOOM);
     if (next === state.zoom) return false;
     const before = metersPerPixel(state.zoom),
       after = metersPerPixel(next);
@@ -478,7 +479,7 @@
     zoomTarget = state.zoom;
   };
   const zoomAt = (delta, clientX = innerWidth / 2, clientY = innerHeight / 2) => {
-    zoomTarget = clamp((zoomFrame ? zoomTarget : state.zoom) + delta, 0, 20);
+    zoomTarget = clamp((zoomFrame ? zoomTarget : state.zoom) + delta, 0, TerrainHiGAN.MAX_ZOOM);
     cancelAnimationFrame(zoomFrame);
     let previous = performance.now();
     const step = (now) => {
@@ -539,7 +540,11 @@
       touches.set(event.pointerId, { x: event.clientX, y: event.clientY, id: event.pointerId });
       if (pinch && touches.size >= 2) {
         const next = touchGesture();
-        const target = clamp(pinch.zoom + Math.log2(next.distance / pinch.distance), 0, 20);
+        const target = clamp(
+          pinch.zoom + Math.log2(next.distance / pinch.distance),
+          0,
+          TerrainHiGAN.MAX_ZOOM,
+        );
         state.zoom = target;
         const ratio = metersPerPixel(state.zoom) * pixelRatio;
         state.x = pinch.worldX - (next.x - innerWidth / 2) * ratio;

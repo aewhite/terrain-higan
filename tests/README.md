@@ -114,3 +114,16 @@ and exports go under ignored `runs/` directories; shared fixtures are committed.
 - Keep debugging reproductions local until they become a maintained regression.
 - Stage new tests and fixtures with the implementation; a passing local untracked
   test is not available to the next checkout or agent.
+
+For isolated web model/browser validation without trained weights, export a small
+untrained chain with different per-level observed moments and one shared z0 normalization:
+
+```sh
+PYTHONPATH=src python tests/web/support/export_test_weights.py runs/web-test-weights
+```
+
+Use a separate checkout or copy of the web demo when syncing these test weights,
+so they do not replace the browser's trained model snapshot. Run its model and
+browser groups with `--weights-dir /absolute/path/to/runs/web-test-weights`.
+The small models validate runtime and normalization contracts, not trained terrain
+quality. Python tests supply temporary on-disk calibration and need no datasets.

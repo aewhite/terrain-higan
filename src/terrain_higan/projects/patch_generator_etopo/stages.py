@@ -5,12 +5,14 @@ patches, pair their means with generated samples, optimize the critic and
 generator, and record diagnostics and periodic generator checkpoints.
 """
 
+from terrain_higan.dataset_stats import TERRAIN_STATS, load_elevation_normalization
+
 from dataclasses import dataclass, field
 
 import torch
 
 from terrain_higan.training.patch_losses import critic_center_loss, critic_loss_components, generator_adversarial_loss
-from terrain_higan.etopo.normalization import ELEVATION_STD_M, SYNTHETIC_STD_SCALES, scale_patch_deviations
+from terrain_higan.etopo.normalization import SYNTHETIC_STD_SCALES, scale_patch_deviations
 from terrain_higan.etopo.sampling import select_pdf_weighted_patches
 from terrain_higan.projects.patch_generator_etopo.config import PatchGeneratorConfig
 from terrain_higan.projects.patch_generator_etopo.export import save_generator_checkpoint
@@ -196,7 +198,7 @@ class LogStage:
                 self.writer.add_scalar(f"loss/{tag}", getattr(data, name).item(), step)
             drift_rms = data.generated_drift.square().mean().sqrt()
             self.writer.add_scalar("drift/rms", drift_rms.item(), step)
-            self.writer.add_scalar("drift/rms_meters", (drift_rms * ELEVATION_STD_M).item(), step)
+            self.writer.add_scalar("drift/rms_meters", (drift_rms * load_elevation_normalization().std_m).item(), step)
             self.writer.add_histogram("elevations/selected_means", data.target_elevation, step)
             self.writer.add_histogram("scores/critic_real", data.real_scores, step)
             self.writer.add_histogram("scores/critic_fake", data.fake_scores, step)

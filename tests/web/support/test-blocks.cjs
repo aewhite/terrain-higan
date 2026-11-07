@@ -124,7 +124,7 @@ module.exports = async function checkBlocks() {
       (data) => phases.push(data),
       fakeOrt,
     );
-    for (const zoom of [0, 5, 15, 20]) {
+    for (const zoom of [0, 5, 9, 10]) {
       const data = new Float32Array(80 * 80).fill(zoom);
       const result = await gpu.run(await gpu.sessionFor(zoom), {
         noise: gpu.tensor(data, [1, 1, 80, 80]),

@@ -1,3 +1,5 @@
+from dataclasses import asdict
+import json
 """Z0 context/finalization geometry and exact input-dependency boundaries."""
 
 import pytest
@@ -85,7 +87,7 @@ def test_new_checkpoint_loads_into_inference_with_matching_outputs(tmp_path):
     torch.manual_seed(42)
     training = Z0Generator().eval()
     path = tmp_path / "generator.safetensors"
-    save_file(training.state_dict(), path)
+    save_file(training.state_dict(), path, metadata={"stats": json.dumps(asdict(training.stats)), "normalization": json.dumps(asdict(training.normalization))})
     inference = load_z0(path)
     with torch.inference_mode():
         for shape in ((1, 1, 17, 17), (2, 1, 32, 35)):

@@ -1,7 +1,7 @@
+from terrain_higan.dataset_stats import TERRAIN_STATS
 import pytest
 import torch
 
-from terrain_higan.etopo.normalization import ELEVATION_MEAN_M, ELEVATION_STD_M
 from terrain_higan.training.patch_hyperplanes import PatchHyperplanes, sorted_hyperplane_loss
 
 
@@ -9,13 +9,7 @@ from terrain_higan.training.patch_hyperplanes import PatchHyperplanes, sorted_hy
 def probes(request):
     if request.param == "cuda:0" and not torch.cuda.is_available():
         pytest.skip("CUDA unavailable")
-    return PatchHyperplanes({
-        "format_version": 1, "preprocessing": "asinh_patch_deviations",
-        "z_level": 0, "patch_shape": [1, 3, 3], "hyperplane_count": 9,
-        "elevation_mean_m": ELEVATION_MEAN_M, "elevation_std_m": ELEVATION_STD_M,
-        "directions": torch.eye(9), "projection_means": torch.zeros(9),
-        "projection_stds": torch.ones(9), "patch_deviation_divisor": 0.2,
-    }, z_level=0, patch_size=3).to(request.param)
+    return PatchHyperplanes(z_level=0, patch_size=3).to(request.param)
 
 
 def test_refresh_calibrates_shared_directions_and_preserves_generator_gradients(probes):

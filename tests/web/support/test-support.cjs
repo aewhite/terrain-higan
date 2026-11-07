@@ -27,6 +27,14 @@ function loadModules(overrides = {}) {
     performance,
     setTimeout,
     console,
+    fetch: async () => ({
+      ok: true,
+      json: async () => ({
+        normalization: Object.fromEntries(
+          Array.from({ length: 21 }, (_, z) => [z > 10 ? `z${z}s` : `z${z}`, { mean: 0, std: 1 }]),
+        ),
+      }),
+    }),
     postMessage() {},
     location: { href: "http://localhost/model-worker.js", search: "" },
     navigator: { hardwareConcurrency: 4 },

@@ -1,3 +1,4 @@
+from terrain_higan.dataset_stats import load_elevation_normalization
 import math
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
@@ -12,7 +13,6 @@ from torch.utils.tensorboard import SummaryWriter
 from terrain_higan.etopo.sampling import select_pdf_weighted_values
 from terrain_higan.constants import TERRAIN_STATS, upscaler_sin_cos_frequencies
 from terrain_higan.etopo.normalization import (
-    ELEVATION_STD_M,
     apply_sin_cos_filters_at_frequencies,
     denormalize_elevation,
 )
@@ -44,7 +44,7 @@ NORMALIZED_PATCH_LIMIT = 5.0
 
 @dataclass
 class ZnUpscalerStepData:
-    """Maps/patches use universal normalized elevations; residuals are differences,
+    """Maps/patches use shared z0-normalized elevations; residuals are differences,
     not meters. Training publishes detached diagnostics after both updates.
     """
 
@@ -98,6 +98,7 @@ class MaterializedInputMapStage:
             device: torch.device,
             loading_workers: int = 2,
     ) -> None:
+        self._z_level = z_level
         source_dir = maps_dir / (source_level_name or f"z{z_level - 1}")
         self._map_paths = tuple(sorted(source_dir.glob("maps_*.npy")))
         if not self._map_paths:
@@ -635,7 +636,7 @@ class ZnUpscalerTensorBoardStage:
         if step_data.clip_range_loss is not None:
             self._writer.add_scalar("loss/clip_range", step_data.clip_range_loss.item(), step_number)
 
-        block_means_meters = F.avg_pool2d(step_data.denormalized_residuals, 2, 2) * ELEVATION_STD_M
+        block_means_meters = F.avg_pool2d(step_data.denormalized_residuals, 2, 2) * load_elevation_normalization().std_m
         parent_height, parent_width = (size // 2 for size in step_data.output_map.shape[-2:])
         row_start = (step_data.input_metric_patches.shape[-2] - parent_height) // 2
         column_start = (step_data.input_metric_patches.shape[-1] - parent_width) // 2
@@ -644,7 +645,7 @@ class ZnUpscalerTensorBoardStage:
         ]
         output_parent_drift_meters = (
             F.avg_pool2d(step_data.output_map, 2, 2) - parent_map
-        ) * ELEVATION_STD_M
+        ) * load_elevation_normalization().std_m
         diagnostics = (
             ("residuals/block_mean_meters_mean", block_means_meters.mean()),
             ("residuals/block_mean_meters_rms", block_means_meters.square().mean().sqrt()),
@@ -703,7 +704,8 @@ class ZnUpscalerTensorBoardStage:
             )
 
         input_map_high_pass, input_map_low_pass = calculate_sincos_filters(
-            step_data.input_map[:16], self._sin_cos_frequencies,
+            step_data.input_map[:16],
+            self._sin_cos_frequencies,
         )
         input_features = (
             ("images/input_map_high_pass_features", input_map_high_pass),

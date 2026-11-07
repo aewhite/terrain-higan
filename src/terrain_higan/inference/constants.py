@@ -1,9 +1,6 @@
 """Inference views of the shared training and preprocessing calibration."""
 
 from terrain_higan.constants import (
-    ELEVATION_MEAN_M,
-    ELEVATION_STD_M,
-    GENERATOR_OUTPUT_RANGE_M as Z0_OUTPUT_RANGE_M,
     UPSCALER_SHRINK,
     TERRAIN_STATS,
     Z0_SHRINK,

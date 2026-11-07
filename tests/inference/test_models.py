@@ -1,3 +1,4 @@
+from dataclasses import asdict
 import json
 
 import torch
@@ -34,6 +35,8 @@ def test_inference_loader_preserves_current_checkpoint(tmp_path, layer_specs) ->
     training_model = ZnUpscalerModel(z_level=1, layer_specs=layer_specs).eval()
     path = tmp_path / "upscaler.safetensors"
     save_file(training_model.state_dict(), path, metadata={
+        "stats": json.dumps(asdict(training_model.stats)),
+        "normalization": json.dumps(asdict(training_model.normalization)),
         "layer_specs": training_model.layer_specs,
         "sin_cos_frequencies": json.dumps(training_model.sin_cos_frequencies),
     })
@@ -57,6 +60,7 @@ def test_inference_loader_uses_complete_layer_spec_metadata(tmp_path) -> None:
     training = ZnUpscalerModel(z_level=1, layer_specs=layer_specs, sin_cos_frequencies=frequencies).eval()
     path = tmp_path / "upscaler.safetensors"
     save_file(training.state_dict(), path, metadata={
+        "stats": json.dumps(asdict(training.stats)), "normalization": json.dumps(asdict(training.normalization)),
         "layer_specs": layer_specs, "sin_cos_frequencies": json.dumps(frequencies),
     })
     loaded = load_upscaler(path, checkpoint_zoom=1)
@@ -89,3 +93,33 @@ def test_inference_upscaler_matches_training_model(zoom: int) -> None:
         actual = inference_model(input_map, noise, destination_zoom=zoom)
 
     torch.testing.assert_close(actual, expected, rtol=0, atol=1e-6)
+
+
+@pytest.mark.parametrize("mismatch", [False, True])
+def test_weight_chain_requires_one_z0_normalization(tmp_path, monkeypatch, mismatch):
+    from dataclasses import replace
+    from terrain_higan import dataset_stats
+    from terrain_higan.inference import TerrainWorld
+    from terrain_higan.projects.z0_generator.models import Z0Generator as TrainingZ0
+
+    z0 = TrainingZ0()
+    normalization = (replace(z0.normalization, mean_m=z0.normalization.mean_m + 1)
+                     if mismatch else z0.normalization)
+    upscaler = ZnUpscalerModel(z_level=1, normalization=normalization,
+                              layer_specs="c8/k3 c8/k3/d2 shuffle/2 c4/k3 c2/k3 c1/k1")
+    base_path, upscaler_path = tmp_path / "base.safetensors", tmp_path / "upscaler.safetensors"
+    save_file(z0.state_dict(), base_path, metadata={
+        "stats": json.dumps(asdict(z0.stats)), "normalization": json.dumps(asdict(z0.normalization)),
+    })
+    save_file(upscaler.state_dict(), upscaler_path, metadata={
+        "stats": json.dumps(asdict(upscaler.stats)), "normalization": json.dumps(asdict(upscaler.normalization)),
+        "layer_specs": upscaler.layer_specs, "sin_cos_frequencies": json.dumps(upscaler.sin_cos_frequencies),
+    })
+    monkeypatch.setattr(dataset_stats, "DEFAULT_STATS_DIR", tmp_path / "no-datasets")
+    dataset_stats.load_dataset_stats.cache_clear()
+    if mismatch:
+        with pytest.raises(ValueError, match="same z0"):
+            TerrainWorld.from_weights(seed=1, z0_path=base_path, upscaler_paths={1: upscaler_path})
+    else:
+        world = TerrainWorld.from_weights(seed=1, z0_path=base_path, upscaler_paths={1: upscaler_path})
+        assert world.elevation_normalization() == z0.normalization

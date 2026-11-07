@@ -14,8 +14,6 @@ import torch.nn.functional as F
 import terrain_higan.etopo.analyze_patches as analysis
 from terrain_higan.constants import TERRAIN_STATS
 from terrain_higan.etopo.normalization import (
-    ELEVATION_MEAN_M,
-    ELEVATION_STD_M,
     normalize_elevation,
     normalize_patch_deviations,
     normalize_residuals,
@@ -44,7 +42,7 @@ class AnalyzePatchesTests(unittest.TestCase):
         return raw
 
     def scan(self, **kwargs):
-        with patch.object(analysis, "write_analysis_report"), patch.object(analysis, "_print_constants"):
+        with patch.object(analysis, "write_analysis_report"):
             return analysis.analyze_patches(
                 base_dir=self.root / "dataset", output_dir=self.root / "output", device="cpu",
                 batch_size=2, sample_size=4, normalization_sample_count=3, **kwargs,
@@ -105,8 +103,6 @@ class AnalyzePatchesTests(unittest.TestCase):
         result = self.scan()
         expected = normalize_elevation(torch.from_numpy(raw))
         self.assertEqual(result.z10_source.elevation.moments.minimum, expected.min().item())
-        self.assertEqual(result.metadata["existing_elevation_mean_m"], ELEVATION_MEAN_M)
-        self.assertEqual(result.metadata["existing_elevation_std_m"], ELEVATION_STD_M)
         values = analysis.sample_elevation_values(self.root / "dataset", sample_count=3)
         self.assertEqual(result.normalization_estimate_m.mean, values.mean(dtype=np.float64))
         self.assertAlmostEqual(result.normalization_estimate_m.stddev, values.std(dtype=np.float64), places=10)
@@ -434,8 +430,7 @@ def test_analyze_dataset_uses_all_raw_patches(tmp_path) -> None:
         z_level=1, patch_size=2,
     ).dataset
     normalized_patches = normalize_elevation(
-        torch.tensor(values, dtype=torch.float32).reshape(2, 1, 2, 2)
-    )
+        torch.tensor(values, dtype=torch.float32).reshape(2, 1, 2, 2))
     raw_residuals = normalized_patches - normalized_patches.mean(dim=(2, 3), keepdim=True)
 
     assert stats.patch_count == 2

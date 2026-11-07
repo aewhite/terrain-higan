@@ -11,9 +11,8 @@ from tempfile import TemporaryDirectory
 
 import torch
 
-from terrain_higan.etopo.normalization import (
-    ELEVATION_MEAN_M, ELEVATION_STD_M,
-)
+from dataclasses import asdict
+from terrain_higan.dataset_stats import TerrainStats, ElevationNormalization
 from terrain_higan.projects.patch_generator_etopo.models import PatchGenerator
 
 
@@ -34,9 +33,9 @@ def save_generator_checkpoint(generator: PatchGenerator, path: Path, *, z_level:
         raise ValueError("Patch generator checkpoint has the wrong zoom level")
     path.parent.mkdir(parents=True, exist_ok=True)
     checkpoint = {
-        "format_version": 2, "z_level": z_level,
+        "format_version": 4, "z_level": z_level, "stats": asdict(generator.stats),
+        "normalization": asdict(generator.normalization),
         "architecture": generator.architecture,
-        "elevation_mean_m": ELEVATION_MEAN_M, "elevation_std_m": ELEVATION_STD_M,
         "state_dict": {key: value.detach().cpu().clone() for key, value in generator.state_dict().items()},
     }
     temporary = path.with_suffix(path.suffix + ".tmp")
@@ -49,18 +48,16 @@ def load_patch_generator(
     expected_z_level: int | None = None,
 ) -> PatchGenerator:
     checkpoint = torch.load(path, map_location="cpu", weights_only=True)
-    if checkpoint["format_version"] != 2:
+    if checkpoint["format_version"] != 4:
         raise ValueError("Unsupported patch generator checkpoint format")
     if expected_z_level is not None and checkpoint["z_level"] != expected_z_level:
         raise ValueError("Patch generator checkpoint has the wrong zoom level")
-    if (checkpoint["elevation_mean_m"], checkpoint["elevation_std_m"]) != (ELEVATION_MEAN_M, ELEVATION_STD_M):
-        raise ValueError("Patch generator elevation normalization differs from the dataset")
+    stats = TerrainStats(**checkpoint["stats"])
+    normalization = ElevationNormalization(**checkpoint["normalization"])
     state_dict = checkpoint["state_dict"]
-    architecture = dict(checkpoint["architecture"])
-    architecture.pop("normalized_clip", None)  # Older checkpoints stored generator clip limits.
     model = PatchGenerator(
-        z_level=checkpoint["z_level"],
-        **architecture,
+        z_level=checkpoint["z_level"], stats=stats, normalization=normalization,
+        **checkpoint["architecture"],
         patch_deviation_divisor=state_dict["patch_deviation_divisor"].item(),
     )
     model.load_state_dict(state_dict)
@@ -71,7 +68,7 @@ def export_patch_generator(generator: PatchGenerator, output_dir: Path, *, z_lev
     """Export a CPU copy; validate eager/PT2/ONNX parity before publishing files.
 
     Inputs are float32 noise [batch, 1, P+4, P+4] and target_elevation [batch, 1].
-    Output elevations [batch, 1, P, P] use universal normalized units. Only the
+    Output elevations [batch, 1, P, P] use shared z0-normalized units. Only the
     batch dimension varies; there is one independently trained model per level.
     """
     if generator.z_level != z_level:
@@ -125,8 +122,8 @@ def export_patch_generator(generator: PatchGenerator, output_dir: Path, *, z_lev
             "format_version": 2, "model_type": "patch_generator_etopo", "z_level": z_level,
             "architecture": model.architecture,
             "patch_deviation_divisor": model.patch_deviation_divisor.item(),
-            "elevation_mean_m": ELEVATION_MEAN_M, "elevation_std_m": ELEVATION_STD_M,
-            "input_units": "universal_normalized_elevation",
+            "elevation_mean_m": generator.normalization.mean_m, "elevation_std_m": generator.normalization.std_m,
+            "input_units": "z0_normalized_elevation",
             "inputs": {"noise": ["batch", *model.noise_shape], "target_elevation": ["batch", 1]},
             "coordinates": {"channels": ["x", "y"], "range": [-2, 2], "endpoints_included": True,
                             "branches": ["encoder", "generator"]},

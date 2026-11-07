@@ -1,5 +1,6 @@
 """Select elevation-balanced real terrain targets from loaded ETOPO candidates."""
 
+
 import torch
 
 from terrain_higan.constants import SYNTHETIC_SOURCE_Z_LEVEL, SYNTHETIC_STD_SCALES

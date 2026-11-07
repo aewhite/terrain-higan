@@ -33,7 +33,7 @@ def train_patch_generator(config: PatchGeneratorConfig) -> dict[str, Path]:
         device = torch.device("cuda", torch.cuda.current_device())
     torch.cuda.set_device(device)
     torch.manual_seed(config.seed)
-    probes = PatchHyperplanes.load(config.hyperplanes_path, z_level=config.z_level, patch_size=config.patch_size)
+    probes = PatchHyperplanes(z_level=config.z_level, patch_size=config.patch_size)
     pdf = torch.load(config.patch_mean_pdf_path, weights_only=True, map_location=device)
     if pdf.ndim != 2 or pdf.shape[0] != 2 or pdf.shape[1] < 2 or not torch.isfinite(pdf).all().item():
         raise ValueError("Invalid patch-mean PDF artifact")
@@ -52,8 +52,6 @@ def train_patch_generator(config: PatchGeneratorConfig) -> dict[str, Path]:
     config.run_dir.mkdir(parents=True, exist_ok=True)
     (config.model_run_dir / "training_config.json").write_text(json.dumps(asdict(config), default=str, indent=2) + "\n")
     # Preserve the exact training calibration with the model artifacts.
-    torch.save(torch.load(config.hyperplanes_path, map_location="cpu", weights_only=True),
-               config.model_run_dir / "patch_hyperplanes.pt")
     torch.save(pdf.cpu(), config.model_run_dir / "patch_mean_pdf.pt")
     generator_optimizer = torch.optim.Adam(generator.parameters(), lr=config.learning_rate, betas=(0.0, 0.9))
     critic_optimizer = torch.optim.Adam(critic.parameters(), lr=config.learning_rate, betas=(0.0, 0.9))

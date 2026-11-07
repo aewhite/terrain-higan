@@ -37,12 +37,3 @@ class SoftClipper(nn.Module):
         minimum, maximum = self.ordered_bounds()
         real = real.detach()
         return ((minimum - real.amin()).square() + (maximum - real.amax()).square()) / 2
-
-    def _load_from_state_dict(self, state_dict, prefix, local_metadata, strict,
-                              missing_keys, unexpected_keys, error_msgs):
-        # Existing generator checkpoints predate learned range parameters.
-        if prefix + "minimum" not in state_dict and prefix + "maximum" not in state_dict:
-            state_dict[prefix + "minimum"] = self.minimum.detach().clone()
-            state_dict[prefix + "maximum"] = self.maximum.detach().clone()
-        super()._load_from_state_dict(state_dict, prefix, local_metadata, strict,
-                                      missing_keys, unexpected_keys, error_msgs)

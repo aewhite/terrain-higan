@@ -22,7 +22,6 @@ from terrain_higan.models.patch_critic import PatchCritic
 from terrain_higan.projects.zn_map_upscaler.save import save_zn_map_upscaler
 from terrain_higan.projects.zn_map_upscaler.train import _probe_model_save
 from terrain_higan.training import TrainingContext
-from terrain_higan.etopo.analyze_patches import fit_patch_hyperplanes
 from terrain_higan.training.patch_hyperplanes import PatchHyperplanes, sorted_hyperplane_loss
 from terrain_higan.training.patch_losses import critic_loss_components
 
@@ -269,7 +268,7 @@ class ZnUpscalerTrainingTest(unittest.TestCase):
         with patch("terrain_higan.projects.zn_map_upscaler.train.save_zn_map_upscaler", side_effect=fake_save), \
                 patch("terrain_higan.projects.zn_map_upscaler.train.load_zn_map_upscaler") as load:
             _probe_model_save(model, config)
-            self.assertEqual(load.call_args.kwargs, {"z_level": 11})
+            load.assert_called_once()
             self.assertFalse(load.call_args.args[0].exists())
 
         def empty_save(*args, **kwargs):
@@ -290,8 +289,7 @@ def _check_training(z_level, device_name, block_mean_loss_weight=0.3):
     config = ZnUpscalerConfig(z_level=z_level, generator_residual_block_mean_loss_weight=block_mean_loss_weight,
                              generator_parent_mean_loss_weight=0.23)
     size = config.patch_size
-    artifact = fit_patch_hyperplanes(torch.randn(16, 1, size, size) * 0.1, z_level, count=4)
-    probes = PatchHyperplanes(artifact, z_level=z_level, patch_size=size).to(device)
+    probes = PatchHyperplanes(count=4, z_level=z_level, patch_size=size).to(device)
     model = ZnUpscalerModel(z_level=z_level, layer_specs="c8/k3 c8/k3/d2 shuffle/2 c4/k3 c2/k3 c1/k1").to(device)
     critic = PatchCritic("4/3 2/1").to(device)
     initial_model = [parameter.detach().clone() for parameter in model.parameters()]

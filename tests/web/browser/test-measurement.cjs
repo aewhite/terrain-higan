@@ -135,14 +135,14 @@ const screenshots = path.join(rootDir, "runs/demo-measurement");
       await deep.waitForFunction(() => document.querySelector("#world").width > 300);
       await deep.touchscreen.tap(20, 620);
       await deep.touchscreen.tap(80, 700);
-      assert.equal(await deep.locator("#distance").innerText(), `${50 * deviceScaleFactor} m`);
+      assert.equal(await deep.locator("#distance").innerText(), `${51.2 * deviceScaleFactor} km`);
       await deep.keyboard.press("+");
       await deep.waitForFunction(
-        () => Number(document.getElementById("world").dataset.viewZoom) === 20,
+        () => Number(document.getElementById("world").dataset.viewZoom) === 10,
       );
-      assert.equal(await deep.locator("#distance").innerText(), `${50 * deviceScaleFactor} m`);
+      assert.equal(await deep.locator("#distance").innerText(), `${51.2 * deviceScaleFactor} km`);
       await deep.keyboard.press("-");
-      assert.equal(await deep.locator("#distance").innerText(), `${50 * deviceScaleFactor} m`);
+      assert.equal(await deep.locator("#distance").innerText(), `${51.2 * deviceScaleFactor} km`);
       await deep.keyboard.press("Escape");
       assert.equal(await deep.locator("#distance").innerText(), "--");
       await deep.touchscreen.tap(20, 620);
@@ -159,11 +159,14 @@ const screenshots = path.join(rootDir, "runs/demo-measurement");
       await deep.locator("#toggle-controls").click();
       await deep.keyboard.press("+");
       await deep.waitForFunction(
-        () => Number(document.getElementById("world").dataset.viewZoom) === 20,
+        () => Number(document.getElementById("world").dataset.viewZoom) === 10,
       );
       await deep.touchscreen.tap(20, 620);
       await deep.touchscreen.tap(21, 620);
-      assert.equal(await deep.locator("#distance").innerText(), `${0.5 * deviceScaleFactor} m`);
+      assert.equal(
+        await deep.locator("#distance").innerText(),
+        deviceScaleFactor === 1 ? "512 m" : "1.02 km",
+      );
       assert.deepEqual(errors, []);
       await deep.close();
     }

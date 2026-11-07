@@ -77,7 +77,7 @@ class PatchGeneratorConfig:
     checkpoint_every_steps: int = 5000
     seed: int = 20260719
     base_dir: Path = DEFAULT_ETOPO_BASE_DIR
-    analysis_dir: Path = DEFAULT_DATA_DIR / "analysis"
+    analysis_dir: Path = DEFAULT_DATA_DIR / "stats"
     model_dir: Path = DEFAULT_MODELS_DIR / "patch_generator_etopo"
     run_root: Path = DEFAULT_RUNS_DIR / "patch_generator_etopo"
     run_name: str = field(default_factory=lambda: datetime.now().strftime("%Y%m%d_%H%M%S_%f"))
@@ -144,9 +144,5 @@ class PatchGeneratorConfig:
         return self.model_dir / f"z{self.z_level}" / self.run_name
 
     @property
-    def hyperplanes_path(self) -> Path:
-        return self.analysis_dir / f"z{self.z_level}_patch_hyperplanes.pt"
-
-    @property
     def patch_mean_pdf_path(self) -> Path:
-        return self.analysis_dir / f"z{self.z_level}_patch_mean_pdf.pt"
+        return self.analysis_dir / f"z{self.z_level}" / "patch_mean_pdf.pt"

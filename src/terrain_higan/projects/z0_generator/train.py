@@ -46,9 +46,8 @@ def train_z0_generator(
     config = replace(
         config, base_dir=config.base_dir.resolve(strict=config.reference_source == "real"),
         patch_mean_pdf_path=config.patch_mean_pdf_path.resolve(strict=True),
-        hyperplanes_path=config.hyperplanes_path.resolve(strict=True),
     )
-    probes = PatchHyperplanes.load(config.hyperplanes_path, z_level=0, patch_size=3).to(device)
+    probes = PatchHyperplanes(z_level=0, patch_size=3).to(device)
     pdf = load_patch_mean_pdf(config.patch_mean_pdf_path, device=device)
     if config.reference_source == "frozen":
         config = replace(config, patch_generator_path=config.patch_generator_path.resolve(strict=True))
@@ -76,8 +75,6 @@ def train_z0_generator(
 
     config.model_run_dir.mkdir(parents=True, exist_ok=True)
     torch.save(pdf.cpu(), config.model_run_dir / "patch_mean_pdf.pt")
-    torch.save(torch.load(config.hyperplanes_path, weights_only=True, map_location="cpu"),
-               config.model_run_dir / "patch_hyperplanes.pt")
     (config.model_run_dir / "training_config.json").write_text(json.dumps(asdict(config), default=str, indent=2) + "\n")
     writer = SummaryWriter(config.run_dir)
 
@@ -200,7 +197,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--elevation-min-improvement-percent", type=float, default=defaults.elevation_min_improvement_percent)
     parser.add_argument("--real-candidates-per-batch", type=int, default=defaults.real_candidates_per_batch)
     parser.add_argument("--reference-source", choices=("frozen", "real"), default=defaults.reference_source)
-    for name in ("base_dir", "patch_mean_pdf_path", "hyperplanes_path", "patch_generator_path"):
+    for name in ("base_dir", "patch_mean_pdf_path", "patch_generator_path"):
         parser.add_argument("--" + name.replace("_", "-"), type=Path, default=getattr(defaults, name))
     parser.add_argument("--seed", type=int, default=defaults.seed)
     for name in ("generator_adversarial_loss_weight", "generator_elevation_loss_weight",

@@ -74,9 +74,10 @@ WebAssembly.Memory = class extends TestNativeMemory {
         const reservations = await page.evaluate(() => heapReservations);
         assert(reservations.length > 0);
         if (scenario.hash)
-          assert(
-            Number(await page.locator("#world").getAttribute("data-max-model-level")) > 10,
-            "near-ground test exercises the deeper model chain",
+          assert.equal(
+            Number(await page.locator("#world").getAttribute("data-max-model-level")),
+            10,
+            "near-ground test exercises the highest enabled model chain",
           );
         assert(reservations.every((pages) => pages <= 4096));
       } else {

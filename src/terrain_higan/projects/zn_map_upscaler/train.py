@@ -53,9 +53,8 @@ def train_zn_map_upscaler(config: ZnUpscalerConfig) -> None:
 def _train_and_save(config: ZnUpscalerConfig) -> None:
     validate_profile_device(config)
     device = torch.device(config.device)
-    hyperplanes_path = config.hyperplanes_path.resolve(strict=True)
-    probes = PatchHyperplanes.load(hyperplanes_path, z_level=config.z_level, patch_size=config.patch_size).to(device)
-    reference_config = {"hyperplanes_path": hyperplanes_path}
+    probes = PatchHyperplanes(z_level=config.z_level, patch_size=config.patch_size).to(device)
+    reference_config = {}
     patch_mean_pdf = None
     if config.reference_source == "frozen":
         checkpoint_path = config.patch_generator_path.resolve(strict=True)
@@ -98,8 +97,6 @@ def _train_and_save(config: ZnUpscalerConfig) -> None:
         training_config.update(reference_config)
         training_config["sin_cos_frequencies"] = model.sin_cos_frequencies
         (config.model_run_dir / "training_config.json").write_text(json.dumps(training_config, default=str, indent=2) + "\n")
-        torch.save(torch.load(hyperplanes_path, weights_only=True, map_location="cpu"),
-                   config.model_run_dir / "patch_hyperplanes.pt")
         if patch_mean_pdf is not None:
             torch.save(patch_mean_pdf.cpu(), config.model_run_dir / "patch_mean_pdf.pt")
     writer = SummaryWriter(config.run_dir)
@@ -215,17 +212,14 @@ def _probe_model_save(model: ZnUpscalerModel, config: ZnUpscalerConfig) -> None:
         for probe_path in probe_paths:
             if not probe_path.is_file() or probe_path.stat().st_size == 0:
                 raise RuntimeError(f"Zn upscaler save probe did not write {probe_path}")
-        load_zn_map_upscaler(
-            probe_paths[0],
-            z_level=config.stats_z_level,
-        )
+        load_zn_map_upscaler(probe_paths[0])
 
 
 def analyze_training_input_maps(config: ZnUpscalerConfig, device: torch.device) -> None:
     analysis = analyze_input_maps(
         z_level=config.z_level,
         maps_dir=config.maps_dir,
-        output_dir=config.analysis_dir,
+        output_dir=config.analysis_dir / f"z{config.z_level}",
         source_level_name=config.predecessor_level_name,
         output_level_name=config.level_name,
         patch_size=config.input_metric_patch_size,
@@ -298,7 +292,6 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--reference-source", choices=("frozen", "real"), default=defaults.reference_source)
     parser.add_argument("--patch-generator-path", type=Path)
     parser.add_argument("--patch-mean-pdf-path", type=Path)
-    parser.add_argument("--hyperplanes-path", type=Path)
     parser.add_argument("--model-layer-specs", default=defaults.model_layer_specs)
     for name in ("generator_hyperplane_loss_weight", "critic_center_loss_weight", "critic_l1_loss_weight"):
         parser.add_argument("--" + name.replace("_", "-"), type=float, default=getattr(defaults, name))
@@ -319,7 +312,6 @@ def main(argv: list[str] | None = None) -> None:
             reference_source=args.reference_source,
             patch_generator_path=args.patch_generator_path,
             patch_mean_pdf_path=args.patch_mean_pdf_path,
-            hyperplanes_path=args.hyperplanes_path,
             model_layer_specs=args.model_layer_specs,
             generator_hyperplane_loss_weight=args.generator_hyperplane_loss_weight,
             critic_center_loss_weight=args.critic_center_loss_weight,

@@ -8,8 +8,6 @@ from pathlib import Path
 
 import pytest
 import torch
-
-from terrain_higan.etopo.analyze_patches import evaluate_patch_hyperplanes, fit_patch_hyperplanes
 from terrain_higan.constants import TERRAIN_STATS
 from terrain_higan.etopo.normalization import (
     SYNTHETIC_STD_SCALES,
@@ -19,7 +17,7 @@ from terrain_higan.etopo.normalization import (
 from terrain_higan.models.zn_training_constants import PATCH_SIZES
 from terrain_higan.projects.patch_generator_etopo.config import PatchGeneratorConfig
 from terrain_higan.projects.patch_generator_etopo.export import load_patch_generator, save_generator_checkpoint
-from terrain_higan.projects.patch_generator_etopo.hyperplanes import PatchHyperplanes, sorted_hyperplane_loss
+from terrain_higan.training.patch_hyperplanes import PatchHyperplanes, sorted_hyperplane_loss
 from terrain_higan.projects.patch_generator_etopo.models import PatchGenerator
 from terrain_higan.projects.patch_generator_etopo.stages import patch_drift_loss, real_targets
 
@@ -61,22 +59,6 @@ def test_checkpoint_round_trip_preserves_normalization(tmp_path):
     assert loaded.architecture == model.architecture
     assert not loaded.training
 
-
-@pytest.mark.parametrize("z_level", (0, 1, 11, 20))
-def test_fixed_probes_agree_with_analysis_export_and_are_frozen(z_level):
-    size = PATCH_SIZES[z_level]
-    patches = torch.randn(16, 1, size, size) * 0.2 + torch.linspace(-2, 2, 16).reshape(-1, 1, 1, 1)
-    artifact = fit_patch_hyperplanes(patches, z_level, count=4, batch_size=7)
-    probes = PatchHyperplanes(artifact, z_level=z_level, patch_size=size)
-    assert not list(probes.parameters())
-    expected = evaluate_patch_hyperplanes(patches, artifact)
-    torch.testing.assert_close(probes(probes.normalize(patches)), expected)
-    # Test translation itself at high precision; adding 4 in float32 quantizes
-    # the input and small high-zoom divisors amplify that separate rounding error.
-    precise = patches.double()
-    torch.testing.assert_close(probes.normalize(precise + 4), probes.normalize(precise), atol=1e-10, rtol=1e-10)
-    with pytest.raises(ValueError, match="level/patch shape"):
-        PatchHyperplanes(artifact, z_level=(z_level + 1) % 21, patch_size=size)
 
 
 def test_probe_loss_matches_distributions_by_rank_and_detaches_reals():
@@ -125,7 +107,6 @@ def test_config_independent_level_artifact_paths_and_invalid_counts():
     config = PatchGeneratorConfig(z_level=20, run_name="example", model_dir=Path("models"))
     assert config.dataset_z_level == 10 and config.patch_size == 10
     assert config.model_run_dir == Path("models/z20/example")
-    assert config.hyperplanes_path.name == "z20_patch_hyperplanes.pt"
     with pytest.raises(ValueError, match="must not exceed"):
         PatchGeneratorConfig(patches_per_batch=10, candidates_per_batch=2)
     with pytest.raises(ValueError, match="0..20"):
@@ -273,18 +254,17 @@ def test_checkpoint_zoom_preserves_learned_soft_ranges_and_state_layout(tmp_path
         for name, parameter in model.named_parameters():
             if "clipper" not in name:
                 parameter.zero_()
+        model.global_clipper.minimum.sub_(0.3)
+        model.global_clipper.maximum.add_(0.4)
+        model.residual_clipper.minimum.sub_(0.5)
+        model.residual_clipper.maximum.add_(0.6)
     path = tmp_path / "generator.pt"
     save_generator_checkpoint(model, path, z_level=z_level)
-    # Version-2 checkpoints already store zoom outside the architecture and did
-    # not store clipper parameters, including when they used the global clip.
-    checkpoint = torch.load(path, weights_only=True)
-    assert "z_level" not in checkpoint["architecture"]
-    checkpoint["architecture"]["normalized_clip"] = 5.0
-    torch.save(checkpoint, path)
     loaded = load_patch_generator(path, expected_z_level=z_level)
     assert loaded.z_level == z_level
-    assert loaded.state_dict().keys() == model.state_dict().keys()
-    lower, upper = level_elevation_clip_range(z_level)
+    for name, value in model.state_dict().items():
+        torch.testing.assert_close(loaded.state_dict()[name], value, rtol=0, atol=0)
+    lower, upper = (bound.item() for bound in model.global_clipper.ordered_bounds())
     with torch.inference_mode():
         patch, _, _ = loaded(torch.zeros(2, *loaded.noise_shape), torch.tensor([[lower - 1.], [upper + 1.]]))
     torch.testing.assert_close(patch[0], loaded.global_clipper(torch.full((1, size, size), lower - 1.)), rtol=0, atol=0)

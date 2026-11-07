@@ -65,7 +65,7 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
         const started = performance.now();
         try {
           let metrics;
-          for (let zoom = 0; zoom <= 20; zoom++) {
+          for (let zoom = 0; zoom <= 10; zoom++) {
             const tile = await request(worker, zoom);
             if (tile.provider.name !== "webgpu") throw new Error(`z${zoom} did not use WebGPU`);
             const values = new Float32Array(tile.elevations);
@@ -78,10 +78,10 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
                   );
             metrics = tile.metrics;
           }
-          const crop = new Float32Array((await request(worker, 20, -63, -63, 8, 8)).elevations);
+          const crop = new Float32Array((await request(worker, 10, -63, -63, 8, 8)).elevations);
           for (let row = 0; row < 8; row++)
             for (let column = 0; column < 8; column++)
-              if (crop[row * 8 + column] !== reference[20][(row + 2) * 130 + column + 2])
+              if (crop[row * 8 + column] !== reference[10][(row + 2) * 130 + column + 2])
                 throw new Error("Cache crop identity changed");
           reports.push({ batch, elapsedMs: performance.now() - started, ...metrics });
         } finally {
@@ -91,10 +91,10 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
       // A different batch packing/cache history must produce the same terrain.
       const fresh = new Worker(`./model-worker.js?bundle=${bundle}&batch=4`);
       try {
-        const crop = new Float32Array((await request(fresh, 20, -63, -63, 8, 8)).elevations);
+        const crop = new Float32Array((await request(fresh, 10, -63, -63, 8, 8)).elevations);
         for (let row = 0; row < 8; row++)
           for (let column = 0; column < 8; column++)
-            if (crop[row * 8 + column] !== reference[20][(row + 2) * 130 + column + 2])
+            if (crop[row * 8 + column] !== reference[10][(row + 2) * 130 + column + 2])
               throw new Error("Fresh batch packing changed terrain");
       } finally {
         fresh.terminate();
@@ -104,8 +104,8 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
       const globeReference = [];
       const addresses = [
         [0, 0, 0, 0],
-        [0, 18, 0, 0],
-        [4, 18, 131072, 131072],
+        [0, 8, 0, 0],
+        [4, 8, 128, 128],
       ];
       for (const batch of [1, 4, 8]) {
         const worker = new Worker(`./globe-worker.js?bundle=${bundle}&batch=${batch}`);

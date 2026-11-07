@@ -19,6 +19,8 @@ def load_reference_generator(
     generator = load_patch_generator(path, device=device, expected_z_level=z_level)
     if generator.patch_size != patch_size:
         raise ValueError("Reference generator patch size differs from the training patches")
+    if generator.normalization != probes.normalization:
+        raise ValueError("Reference generator elevation normalization differs from z0")
     if not torch.allclose(generator.patch_deviation_divisor, probes.patch_deviation_divisor):
         raise ValueError("Reference generator and hyperplanes use different patch-deviation divisors")
     return generator.requires_grad_(False)

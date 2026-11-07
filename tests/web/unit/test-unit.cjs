@@ -10,6 +10,7 @@ const plain = (value) => JSON.parse(JSON.stringify(value));
 
 (async () => {
   const { api, context, load } = loadModules();
+  api.ModelRuntime.prototype.elevationNormalization = async () => ({ mean: 0, std: 1 });
   const timestamp = 1792354800123;
   const seeded = loadModules({ Date: { now: () => timestamp } }).api;
   for (const value of [undefined, null, "", "   "])
@@ -26,7 +27,7 @@ const plain = (value) => JSON.parse(JSON.stringify(value));
     fixtures.philox.output,
   );
   assert.deepEqual(Array.from(api.coordinateWords(-1)), [4294967295, 4294967295]);
-  assert.throws(() => api.validateRegion({ zoom: 21, x: 0, y: 0, width: 1, height: 1 }), /0..20/);
+  assert.throws(() => api.validateRegion({ zoom: 11, x: 0, y: 0, width: 1, height: 1 }), /0..10/);
   assert.throws(
     () => api.validateRegion({ zoom: 0, x: Infinity, y: 0, width: 1, height: 1 }),
     /safe integer/,
@@ -85,7 +86,7 @@ const plain = (value) => JSON.parse(JSON.stringify(value));
   assert.deepEqual(oceanSamples[6], [89, 172, 207]);
   for (let index = 1; index < oceanSamples.length; index++)
     assert(oceanSamples[index].every((value, channel) => value > oceanSamples[index - 1][channel]));
-  const normalized = (meters) => (meters + 2342.974207789) / 2439.687062251;
+  const normalized = (meters) => meters;
   const relief = api.renderElevationRelief(
     Float32Array.from([-10000, -1, 0, 9000].map(normalized)),
     4,
@@ -156,10 +157,10 @@ const plain = (value) => JSON.parse(JSON.stringify(value));
     [165, 126, 84, 255],
   );
   assert.deepEqual(plain(api.summarizeElevations(Float32Array.from([0, 1]))), {
-    min: -2342.974207789,
-    max: 96.712854462,
-    sum: -2246.261353327,
-    sumSquares: 5498881.51458268,
+    min: 0,
+    max: 1,
+    sum: 1,
+    sumSquares: 1,
     count: 2,
   });
   for (const map of ["realistic", "elevation", "contour"]) {

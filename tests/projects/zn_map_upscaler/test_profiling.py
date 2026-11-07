@@ -24,7 +24,6 @@ from terrain_higan.projects.zn_map_upscaler.stages import (
 )
 from terrain_higan.projects.zn_map_upscaler.train import train_zn_map_upscaler
 from terrain_higan.training import TrainingLoop
-from terrain_higan.etopo.analyze_patches import fit_patch_hyperplanes
 from terrain_higan.training.patch_loader_stage import PatchLoaderStage
 from terrain_higan.training.real_patches import SelectRealPatchesStage
 from terrain_higan.training.patch_hyperplanes import PatchHyperplanes
@@ -173,8 +172,7 @@ class ZnUpscalerProfilingTest(unittest.TestCase):
                 root / "run", profile_only=True, analysis_dir=root,
                 input_maps_per_batch=32, patches_per_batch=3, base_dir=root / "dataset", reference_source="real",
             )
-            artifact = fit_patch_hyperplanes(torch.randn(16, 1, 4, 4), 1, count=4)
-            torch.save(artifact, config.hyperplanes_path)
+            config.patch_mean_pdf_path.parent.mkdir(parents=True, exist_ok=True)
             torch.save(torch.tensor([[-1., 1.], [1., 1.]]), config.patch_mean_pdf_path)
             shard = config.base_dir / "z1/4x4/shard-000000"
             shard.parent.mkdir(parents=True)
@@ -221,8 +219,7 @@ class ZnUpscalerProfilingTest(unittest.TestCase):
             pdf = torch.tensor(((-1.0, 1.0), (1.0, 1.0)), device=device)
             model = ZnUpscalerModel(z_level=1, layer_specs=config.model_layer_specs).to(device)
             critic = PatchCritic(config.critic_layer_specs).to(device)
-            artifact = fit_patch_hyperplanes(torch.randn(16, 1, 4, 4), 1, count=4)
-            probes = PatchHyperplanes(artifact, z_level=1, patch_size=4).to(device)
+            probes = PatchHyperplanes(count=4, z_level=1, patch_size=4).to(device)
             shard = config.base_dir / "z1/4x4/shard-000000"
             shard.parent.mkdir(parents=True)
             np.random.default_rng(8).normal(-2300., 100., (32, 1, 4, 4)).astype(np.float32).tofile(shard)

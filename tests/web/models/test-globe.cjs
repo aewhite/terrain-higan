@@ -6,7 +6,7 @@ const ort = demoRequire("onnxruntime-node");
 const { bundleManifest } = demoRequire("./sync-models.cjs");
 
 (async () => {
-  const { api, load } = loadModules();
+  const { api, context, load } = loadModules();
   load("globe-topology.js");
   load("globe-terrain.js");
   load("globe-tile-controller.js");
@@ -126,7 +126,12 @@ const { bundleManifest } = demoRequire("./sync-models.cjs");
         }),
     },
   };
-  const runtime = new api.ModelRuntime(nodeOrt, new URLSearchParams("backend=wasm"), () => {});
+  context.fetch = async () => ({
+    ok: true,
+    json: async () =>
+      JSON.parse(fs.readFileSync(path.join(demoDir, "assets/models/manifest.json"), "utf8")),
+  });
+  const runtime = new api.InferenceRuntime(new URLSearchParams("backend=wasm"), () => {}, nodeOrt);
   const generator = new globe.GlobeGenerator(runtime);
   for (let face = 0; face < globe.FACE_COUNT; face++) {
     const alias = globe.canonicalPixel(face, -1, 6, 16);
@@ -224,9 +229,12 @@ const { bundleManifest } = demoRequire("./sync-models.cjs");
   const child = await generator.tile(seed, 0, 1, 0, 0);
   assert(child.values.every(Number.isFinite));
   assert.notDeepEqual(Array.from(child.values), Array.from(parent.values));
-  const deep = await generator.tile(seed, 5, 18, 100000, 100000);
-  assert.equal(deep.model, "z20s");
-  assert.deepEqual(deep.vertexValues, await generator.vertices(seed, 5, 20, 100000, 100000));
+  const deep = await generator.tile(seed, 5, globe.MAX_GLOBE_LEVEL - 2, 100, 100);
+  assert.equal(deep.model, "z10");
+  assert.deepEqual(
+    deep.vertexValues,
+    await generator.vertices(seed, 5, globe.MAX_GLOBE_LEVEL, 100, 100),
+  );
   assert(deep.values.every(Number.isFinite));
   generator.cache.clear();
   const rebuilt = await generator.tile(seed, 0, 0, 0, 0);
@@ -254,7 +262,7 @@ const { bundleManifest } = demoRequire("./sync-models.cjs");
   const report = {
     topology: globe.GLOBE_VERSION,
     baseNside: globe.BASE_NSIDE,
-    edgeDifferenceMeters: maximumEdgeDifference * 2439.687062251,
+    edgeDifferenceMeters: maximumEdgeDifference,
     modelRuns: runtime.metrics.modelRuns,
     elapsedMs: performance.now() - started,
     cacheBytes: generator.cache.bytes,

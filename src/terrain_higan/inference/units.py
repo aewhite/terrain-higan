@@ -1,17 +1,17 @@
 """Elevation and horizontal-resolution conversions."""
 
+from terrain_higan.dataset_stats import load_elevation_normalization
+
 import numpy as np
 import torch
 
-from terrain_higan.constants import ELEVATION_MEAN_M, ELEVATION_STD_M
-
 
 def normalize_elevation(values: torch.Tensor | np.ndarray | float):
-    return (values - ELEVATION_MEAN_M) / ELEVATION_STD_M
+    return (values - load_elevation_normalization().mean_m) / load_elevation_normalization().std_m
 
 
 def denormalize_elevation(values: torch.Tensor | np.ndarray | float):
-    return values * ELEVATION_STD_M + ELEVATION_MEAN_M
+    return values * load_elevation_normalization().std_m + load_elevation_normalization().mean_m
 
 
 def meters_per_pixel(zoom: int) -> float:

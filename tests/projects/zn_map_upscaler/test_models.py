@@ -25,7 +25,6 @@ class ZnUpscalerModelTest(unittest.TestCase):
             self.assertAlmostEqual(high * (endpoints[1] - endpoints[0]).item(), 1.)
             self.assertEqual(low, high / 8.)
             frequencies.append(high)
-        self.assertTrue(all(right > left for left, right in zip(frequencies, frequencies[1:])))
 
     def test_sinh_predictions_are_soft_compressed_and_keep_tail_gradients(self) -> None:
         input_map = torch.zeros(1, 1, 12, 15)

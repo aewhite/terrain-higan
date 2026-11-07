@@ -110,7 +110,7 @@ const { performance } = require("node:perf_hooks");
     },
     30,
   );
-  assert.equal(Math.max(...controller.sequence.map((node) => node.depth)), 18);
+  assert.equal(Math.max(...controller.sequence.map((node) => node.depth)), 8);
   const selectedDirection = renderer.camera.position.clone().normalize().toArray();
   assertCoverage();
   assert(controller.sequence.every((node) => node.depth === 0 || renderer.visible(node.bounds)));

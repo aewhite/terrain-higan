@@ -6,7 +6,7 @@ from pathlib import Path
 import torch
 from torch.utils.data import DataLoader, IterableDataset, get_worker_info
 
-from terrain_higan.etopo.normalization import normalize_elevation
+from terrain_higan.dataset_stats import load_elevation_normalization
 from terrain_higan.paths import DEFAULT_DATA_DIR
 
 
@@ -105,6 +105,9 @@ class ETOPOShardIterableDataset(IterableDataset[torch.Tensor]):
             raise ValueError(f"patches_per_batch must be positive, got {patches_per_batch}")
 
         self._shard_paths = _discover_shards(base_dir, z_level, patch_size)
+        normalization = load_elevation_normalization()
+        self._elevation_mean_m = normalization.mean_m
+        self._elevation_std_m = normalization.std_m
         self._patch_size = patch_size
         self._patches_per_batch = patches_per_batch
         self._loop = loop
@@ -127,7 +130,7 @@ class ETOPOShardIterableDataset(IterableDataset[torch.Tensor]):
             loop=self._loop,
         )
         for batch in reader:
-            yield normalize_elevation(batch)
+            yield (batch - self._elevation_mean_m) / self._elevation_std_m
 
     def _count_complete_batches(self) -> int:
         total_float_count = sum(path.stat().st_size // 4 for path in self._shard_paths)

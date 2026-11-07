@@ -12,7 +12,6 @@ const {
   RADIUS,
   MIN_ALTITUDE,
   MAX_ALTITUDE,
-  MAX_GLOBE_LEVEL,
   faceVector,
   vectorFace,
   canonicalPixel,
@@ -188,7 +187,8 @@ class GlobeRenderer {
 
   minimumClearance() {
     const coordinate = vectorFace(this.camera.position.toArray());
-    const step = 1 / (16 * 2 ** MAX_GLOBE_LEVEL);
+    // Keep camera clearance independent of the temporarily limited model resolution.
+    const step = 1 / (16 * 2 ** 20);
     const center = new THREE.Vector3(
       ...faceVector(coordinate.face, coordinate.east, coordinate.north),
     );

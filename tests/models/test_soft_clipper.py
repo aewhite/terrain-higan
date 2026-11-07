@@ -63,6 +63,6 @@ def test_generator_range_parameters_and_mse_targets():
         torch.testing.assert_close(model.global_clipper.minimum, before - 0.1 * (before - real.min()))
         state = model.state_dict()
         assert all(torch.isfinite(value).all() for value in state.values())
-        # Old checkpoints remain loadable; new checkpoints preserve learned limits.
-        model.load_state_dict({name: value for name, value in state.items() if 'clipper' not in name})
+        with pytest.raises(RuntimeError, match='Missing key'):
+            model.load_state_dict({name: value for name, value in state.items() if 'clipper' not in name})
         model.load_state_dict(state)

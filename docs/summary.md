@@ -18,7 +18,7 @@ The repo is a script-driven proof of concept, not an application service. Paths 
 ## Core Ideas
 
 - Terrain is represented as single-channel elevation tensors.
-- Raw ETOPO values are stored in shard files as `float32` meters. The training loader applies the shared universal elevation normalization immediately after reading them.
+- Raw ETOPO values are stored in shard files as `float32` meters. The training loader applies the shared z0 elevation normalization immediately after reading them.
 - ETOPO2022 patch shards are organized by zoom and patch size:
 
 ```text
@@ -31,7 +31,7 @@ data/datasets/etopo2022/15s/z{zoom}/{patch_size}x{patch_size}/shard-*
   - `z3-z4`: `6x6`
   - `z5-z6`: `8x8`
   - `z7-z10`: `10x10`
-- Model inputs and outputs use universal normalization; terrain visualization denormalizes them to raw meters. Scalar calibration lives in `terrain_higan.constants`, while `terrain_higan.etopo.normalization` provides tensor transforms.
+- All model inputs and outputs use z0’s mean/std for normalization; terrain visualization denormalizes them to raw meters. Scalar calibration is loaded from `<data>/stats/zN/stats.json` by `terrain_higan.dataset_stats`, while `terrain_higan.etopo.normalization` provides tensor transforms.
 
 ## Main Components
 
@@ -63,7 +63,7 @@ independent source settings.
 `src/terrain_higan/etopo/` contains one-off data scripts.
 
 - `process_etopo.py` samples random LAEA-projected patches from an ETOPO2022 VRT, downsamples them into zoom levels `z0` through `z10`, writes binary shard files, and logs preview images to TensorBoard.
-- `analyze_patches.py` scans physical z0-z10 shards and derived z11-z20 patches, producing per-level and pooled statistics, histogram PNGs, a PDF report, and patch-mean PDF tensors. It also estimates normalization constants for review while all normalization uses existing constants. Its shared patch-mean helpers are reused by generated input-map analysis and training.
+- `analyze_patches.py` scans physical z0-z10 shards and derived z11-z20 patches, producing per-level and pooled statistics, histogram PNGs, a PDF report, and patch-mean PDF tensors. It also estimates research normalization summaries; training calibration is generated separately by `generate_dataset_stats(z)`. Its shared patch-mean helpers are reused by generated input-map analysis and training.
 - Each analyzed level produces one `zN_analysis.png` containing its applicable charts, each with linear and log views. Aggregate statistics remain in the PDF report. Signed log axes use symlog; empty frequency bins and bins touching zero on positive log axes are omitted, with omitted observations noted.
 - `shuffle_shards.py` and `fixup_zero_samples.py` are maintenance utilities for generated shards.
 
@@ -91,9 +91,9 @@ Training is organized as explicit stage pipelines.
 ### Shared Models and Visualization
 
 - `src/terrain_higan/models/builders.py` provides simple `deep_linear()` and `deep_conv2d()` builders.
-- `src/terrain_higan/constants.py` is the canonical source for elevation mean/std, synthetic scales, `TERRAIN_STATS[z_level]` records of pixel/patch/residual statistics, and shared model geometry. Analysis, patch generators, field generators, and inference read the same `TerrainStats` records. Standalone distributions ship the same file.
+- `src/terrain_higan/constants.py` holds model geometry, training settings, and the synthetic generation recipe. `terrain_higan.dataset_stats` loads dataset summaries, shared z0 normalization, and level-specific patch/residual calibration from disk. Checkpoints capture that calibration for standalone inference.
 - `src/terrain_higan/models/soft_clipper.py` provides learned generator ranges with logarithmic tails.
-- `src/terrain_higan/models/zn_training_constants.py` stores shared patch sizes, output ranges, patch statistics, and zoom-difference statistics.
+- `src/terrain_higan/models/zn_training_constants.py` stores configured patch sizes.
 - `src/terrain_higan/visualization/terrain.py` converts elevation tensors into terrain-colored RGB images.
 - `src/terrain_higan/visualization/grids.py` builds TensorBoard image grids.
 - `src/terrain_higan/tensorboard_utils/tensorboard_helpers.py` starts TensorBoard detached.
@@ -113,8 +113,8 @@ z10 targets. After at least 50,000 steps, adjacent 10,000-step loss windows keep
 training while generator adversarial or hyperplane loss falls, or critic loss
 rises, up to a 250,000-step cap. Both patch training and upscaling use the shared
 `terrain_higan.training.loss_trend.LossTrendStage` for these decisions.
-Each level requires its analysis PDF and hyperplane export, including
-the fitted z0 divisor. See the [project README](../src/terrain_higan/projects/patch_generator_etopo/README.md)
+Each level requires its generated dataset stats and patch-mean PDF. Hyperplane
+projections are drawn and calibrated from each real batch. See the [project README](../src/terrain_higan/projects/patch_generator_etopo/README.md)
 for training, checkpoint inference, and PT2/ONNX export details.
 
 ### `terrain_higan.projects.z0_generator`
@@ -238,8 +238,7 @@ This reads `<data>/datasets/etopo2022/15s/` by default and writes
 `zN_patch_mean_pdf.pt` under `<data>/analysis/`. Each PNG combines the applicable
 histograms and charts for that level, with adjacent linear and log views. The PDF
 retains aggregate and per-level statistics as well as these chart pages. Pooled
-physical statistics exclude synthetic levels. Candidate constants are printed for
-review and never applied automatically.
+physical statistics exclude synthetic levels. Training calibration is generated separately with `python -m terrain_higan.etopo.generate_dataset_stats N`.
 
 The source-deviation histogram measures `source - mean(source)`, with the mean
 computed separately for each patch and flat patches included. The source is the
@@ -355,7 +354,7 @@ boundaries. Profiling completes its capture before applying the stopping decisio
 Generators use learned soft ranges: two global bounds for z0, and four bounds
 (global and residual min/max) for patch generators and upscalers. A weight-one
 range MSE fits detached current real-batch extrema. Global targets are individual
-pixel elevations in universal normalized units. Patch-generator residual targets
+pixel elevations in shared z0-normalized units. Patch-generator residual targets
 are asinh-normalized deviations from the patch mean; upscaler residual targets
 are asinh-normalized differences from the real patch's nearest-upsampled 2x2
 pooled parent. Bounds receive gradients only from this MSE, not other losses.

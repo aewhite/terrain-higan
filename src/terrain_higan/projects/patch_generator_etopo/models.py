@@ -11,6 +11,8 @@ use ordinary unnormalized weights, with an unrestricted final score convolution.
 
 import math
 
+from terrain_higan.dataset_stats import load_elevation_normalization
+
 import torch
 from torch import nn
 
@@ -29,11 +31,12 @@ class PatchGenerator(nn.Module):
 
     def __init__(
         self, *, z_level: int, patch_size: int, patch_deviation_divisor: float, encoder_layer_specs: str | None = None,
-        generator_layer_specs: str = DEFAULT_GENERATOR_LAYER_SPECS,
+        generator_layer_specs: str = DEFAULT_GENERATOR_LAYER_SPECS, stats=None, normalization=None,
     ) -> None:
         super().__init__()
         self.z_level = z_level
-        stats = TERRAIN_STATS[z_level]
+        self.stats = stats = TERRAIN_STATS[z_level] if stats is None else stats
+        self.normalization = load_elevation_normalization() if normalization is None else normalization
         self.global_clipper = SoftClipper(stats.dataset_minimum_value, stats.dataset_maximum_value)
         self.residual_clipper = SoftClipper(-5., 5.)
         if not math.isfinite(patch_deviation_divisor) or patch_deviation_divisor <= 0:
@@ -80,7 +83,7 @@ class PatchGenerator(nn.Module):
         """Return elevation patch, canonical asinh patch, and removed mean drift.
 
         Noise is [B, 1, H+4, W+4], targets are [B, 1], patches are [B, 1, H, W],
-        and drift is [B, 1, 1, 1] in universal normalized elevation units.
+        and drift is [B, 1, 1, 1] in shared z0-normalized elevation units.
         Drift retains gradients so training can penalize the discarded offset.
         Global compression after mean correction can shift the final mean.
         """

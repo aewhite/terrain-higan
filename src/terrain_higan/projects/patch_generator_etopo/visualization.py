@@ -17,7 +17,7 @@ DELTA_DISPLAY_LIMIT = 5.0
 def mean_delta_colors(patches: torch.Tensor, divisor: torch.Tensor) -> torch.Tensor:
     """Return RGB patches: red=mean elevation, green=normalized delta, blue=0.
 
-    Inputs use universal normalized elevations. Red is constant within a patch
+    Inputs use shared z0-normalized elevations. Red is constant within a patch
     and spans the shared terrain palette's meter range. Green maps asinh deltas
     from [-5, 5] to [0, 1], with 0.5 at the mean. Clipping is display-only.
     """

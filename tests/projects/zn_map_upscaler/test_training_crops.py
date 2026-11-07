@@ -8,7 +8,7 @@ import torch
 import torch.nn.functional as F
 
 from terrain_higan.constants import TERRAIN_STATS
-from terrain_higan.etopo.normalization import ELEVATION_STD_M, normalize_residuals
+from terrain_higan.etopo.normalization import normalize_residuals
 from terrain_higan.projects.z0_generator.export import EXPORT_MINIMUM_INPUT_SIZE, Z0GeneratorExportModule
 from terrain_higan.projects.z0_generator.models import Z0Generator
 from terrain_higan.projects.zn_map_upscaler.geometry import center_crop
@@ -23,7 +23,6 @@ from terrain_higan.projects.zn_map_upscaler.stages import (
     residual_block_mean_loss,
 )
 from terrain_higan.training import TrainingContext
-from terrain_higan.etopo.analyze_patches import fit_patch_hyperplanes
 from terrain_higan.training.patch_hyperplanes import PatchHyperplanes, sorted_hyperplane_loss
 
 
@@ -164,8 +163,7 @@ class ZnUpscalerTrainingCropsTest(unittest.TestCase):
         gradients = []
         model.values.register_hook(lambda gradient: gradients.append(gradient.detach().clone()))
         critic = PatchCritic("4/3 2/1")
-        artifact = fit_patch_hyperplanes(torch.randn(16, 1, 4, 4), 1, count=4)
-        probes = PatchHyperplanes(artifact, z_level=1, patch_size=4)
+        probes = PatchHyperplanes(count=4, z_level=1, patch_size=4)
         data = ZnUpscalerStepData()
         data.real_patches = torch.randn(2, 1, 4, 4) * 0.1
         data.input_map = torch.zeros(2, 1, 11, 11)
@@ -247,7 +245,7 @@ class ZnUpscalerTrainingCropsTest(unittest.TestCase):
         data.input_map = data.input_map + 0.1
         logger._log_scalars(data, 1)
         scalars = {call.args[0]: call.args[1] for call in writer.add_scalar.call_args_list}
-        drift = (F.avg_pool2d(data.output_map, 2, 2) - data.input_metric_patches) * ELEVATION_STD_M
+        drift = (F.avg_pool2d(data.output_map, 2, 2) - data.input_metric_patches) * TERRAIN_STATS[0].elevation_std_m
         self.assertEqual(scalars["consistency/output_parent_drift_meters_mean"], drift.mean().item())
         self.assertEqual(scalars["consistency/output_parent_drift_meters_rms"], drift.square().mean().sqrt().item())
 

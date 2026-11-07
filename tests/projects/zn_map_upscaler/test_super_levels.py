@@ -1,3 +1,4 @@
+from dataclasses import asdict
 from types import SimpleNamespace
 import json
 from unittest.mock import patch
@@ -49,9 +50,8 @@ def test_super_config_keeps_real_target_calibration_and_map_series_separate(tmp_
     assert second.stats_z_level == 12
     assert last.stats_z_level == 20
     assert first.patch_size == 10
-    assert first.hyperplanes_path == paths["analysis_dir"] / "z11_patch_hyperplanes.pt"
-    assert first.patch_mean_pdf_path == paths["analysis_dir"] / "z11_patch_mean_pdf.pt"
-    assert first.input_map_patch_mean_pdf_path == paths["analysis_dir"] / "z11s_input_map_patch_mean_pdf.pt"
+    assert first.patch_mean_pdf_path == paths["analysis_dir"] / "z11" / "patch_mean_pdf.pt"
+    assert first.input_map_patch_mean_pdf_path == paths["analysis_dir"] / "z11" / "z11s_input_map_patch_mean_pdf.pt"
     assert first.input_map_source_dir == paths["maps_dir"] / "z10"
     assert first.output_map_dir == paths["maps_dir"] / "z11s"
     assert first.model_run_dir.parent == paths["model_dir"] / "z11s"
@@ -74,7 +74,8 @@ def test_super_checkpoint_loads_with_its_own_residual_statistics(tmp_path) -> No
         path = tmp_path / f"z{z_level}s" / "latest/upscaler.safetensors"
         path.parent.mkdir(parents=True)
         save_file(model.state_dict(), path, metadata={
-            "layer_specs": model.layer_specs, "sin_cos_frequencies": json.dumps(model.sin_cos_frequencies),
+            "stats": json.dumps(asdict(model.stats)), "normalization": json.dumps(asdict(model.normalization)),
+        "layer_specs": model.layer_specs, "sin_cos_frequencies": json.dumps(model.sin_cos_frequencies),
         })
 
         loaded = load_zn_map_upscaler(path)
