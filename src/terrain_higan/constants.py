@@ -9,19 +9,6 @@ import math
 DEFAULT_HYPERPLANE_LOSS_WEIGHT = 0.1
 
 SYNTHETIC_SOURCE_Z_LEVEL = 10
-# Each scale is relative to z10, not the previous synthetic level.
-SYNTHETIC_STD_SCALES = (
-    0.6290654696,  # z11
-    0.3929425788,  # z12
-    0.2454496047,  # z13
-    0.1533188623,  # z14
-    0.09576984483,  # z15
-    0.05982219209,  # z16
-    0.03736760091,  # z17
-    0.02334149835,  # z18
-    0.01458013932,  # z19
-    0.009107406476,  # z20
-)
 
 
 Z0_SHRINK = 16

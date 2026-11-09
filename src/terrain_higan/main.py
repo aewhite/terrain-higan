@@ -25,20 +25,22 @@ def setup_pytorch():
 
 def main(argv: list[str] | None = None):
     parser = argparse.ArgumentParser(description="Train terrain generators with frozen or real patch references")
-    parser.add_argument("--reference-source", choices=("frozen", "real"), default="frozen")
+    parser.add_argument("--reference-source", choices=("frozen", "real"), default="real")
     parser.add_argument("--tensorboard-host")
     parser.add_argument("--tensorboard-port", type=int)
     args = parser.parse_args(argv)
     setup_pytorch()
     tensorboard_helpers.start_tensorboard_detached(host=args.tensorboard_host, port=args.tensorboard_port)
 
-    generate_dataset_stats(0)
-    train_patch_generator(PatchGeneratorConfig(z_level=0))
-    train_z0_generator(config=Z0GeneratorConfig(reference_source=args.reference_source))
+    # generate_dataset_stats(0)
+    # if args.reference_source == "frozen":
+    #     train_patch_generator(PatchGeneratorConfig(z_level=0))
+    # train_z0_generator(config=Z0GeneratorConfig(reference_source=args.reference_source))
 
-    for z in range(1, 11):
+    for z in range(11, 21):
         generate_dataset_stats(z)
-        train_patch_generator(PatchGeneratorConfig(z_level=z))
+        if args.reference_source == "frozen":
+            train_patch_generator(PatchGeneratorConfig(z_level=z))
         train_zn_map_upscaler(ZnUpscalerConfig(z_level=z, reference_source=args.reference_source))
 
 if __name__ == "__main__":

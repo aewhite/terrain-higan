@@ -2,7 +2,7 @@
 
 The generator encodes spatial noise and coordinates into an elevation-conditioned
 context vector, then conditions local convolutions on that vector and elevation.
-It corrects the requested mean after inverse sinh, applies learned soft ranges, and
+It corrects the requested mean after inverse sinh, applies stats-derived responsive clipping, and
 provides consistent elevation-space and asinh-space patches for training.
 The critic keeps normalized residual patches spatial and conditions its first
 convolution on target elevation. Critic convolutions and the context projection
@@ -16,7 +16,7 @@ from terrain_higan.dataset_stats import load_elevation_normalization
 import torch
 from torch import nn
 
-from terrain_higan.models.soft_clipper import SoftClipper
+from terrain_higan.models.responsive_clipper import ResponsiveClipper
 from terrain_higan.constants import TERRAIN_STATS
 from terrain_higan.models.patch_critic import PatchCritic
 from terrain_higan.models import deep_conv2d, parse_conv2d_layer_spec
@@ -37,8 +37,11 @@ class PatchGenerator(nn.Module):
         self.z_level = z_level
         self.stats = stats = TERRAIN_STATS[z_level] if stats is None else stats
         self.normalization = load_elevation_normalization() if normalization is None else normalization
-        self.global_clipper = SoftClipper(stats.dataset_minimum_value, stats.dataset_maximum_value)
-        self.residual_clipper = SoftClipper(-5., 5.)
+        self.global_clipper = ResponsiveClipper(stats.dataset_minimum_value, stats.dataset_maximum_value)
+        self.residual_clipper = ResponsiveClipper(
+            math.asinh(stats.dataset_minimum_patch_deviation / patch_deviation_divisor),
+            math.asinh(stats.dataset_maximum_patch_deviation / patch_deviation_divisor),
+        )
         if not math.isfinite(patch_deviation_divisor) or patch_deviation_divisor <= 0:
             raise ValueError("patch_deviation_divisor must be finite and positive")
         if encoder_layer_specs is None:
@@ -71,7 +74,7 @@ class PatchGenerator(nn.Module):
             3, channels, context_channels=self.context_channels + 1,
             kernel_size=kernel, stride=stride, dilation=dilation,
         )
-        # Predict asinh deviations before learned soft compression.
+        # Predict asinh deviations before responsive clipping.
         self.convolutions = nn.Sequential(
             nn.LeakyReLU(),
             *deep_conv2d(channels, " ".join(remaining_specs), activation=nn.LeakyReLU)[:-1],
@@ -85,7 +88,7 @@ class PatchGenerator(nn.Module):
         Noise is [B, 1, H+4, W+4], targets are [B, 1], patches are [B, 1, H, W],
         and drift is [B, 1, 1, 1] in shared z0-normalized elevation units.
         Drift retains gradients so training can penalize the discarded offset.
-        Global compression after mean correction can shift the final mean.
+        Global clipping after mean correction can shift the final mean.
         """
         inputs = torch.cat((noise, self.coordinates.expand(noise.shape[0], -1, -1, -1)), dim=1)
         encoded = self.encoder(self.encoder_first_layer(inputs, target_elevation)).flatten(start_dim=1)
@@ -98,12 +101,8 @@ class PatchGenerator(nn.Module):
         patch = self.global_clipper(deviations + target_elevation.reshape(-1, 1, 1, 1))
         # Centering after sinh changes the asinh representation: the raw network
         # output no longer describes the corrected patch. Recalculate from the
-        # actual soft-compressed patch so the critic/probes see matching values.
+        # actual clipped patch so the critic/probes see matching values.
         normalized = torch.asinh(
             (patch - patch.mean(dim=(2, 3), keepdim=True)) / self.patch_deviation_divisor
         )
         return patch, normalized, drift
-
-    def clip_range_loss(self, real: torch.Tensor) -> torch.Tensor:
-        residual = torch.asinh((real - real.mean((2, 3), keepdim=True)) / self.patch_deviation_divisor)
-        return self.global_clipper.range_loss(real) + self.residual_clipper.range_loss(residual)

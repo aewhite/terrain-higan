@@ -7,7 +7,6 @@ import torch.nn.functional as F
 from terrain_higan.constants import TERRAIN_STATS, upscaler_sin_cos_frequencies
 from terrain_higan.etopo.normalization import level_elevation_clip_range
 from terrain_higan.inference.models import Upscaler
-from terrain_higan.models.upscaling import mean_preserving_bilinear_2x
 from terrain_higan.models.zn_training_constants import PATCH_SIZES
 from terrain_higan.projects.patch_generator_etopo.models import PatchGenerator
 from terrain_higan.projects.zn_map_upscaler.models import ZnUpscalerModel
@@ -26,7 +25,7 @@ class ZnUpscalerModelTest(unittest.TestCase):
             self.assertEqual(low, high / 8.)
             frequencies.append(high)
 
-    def test_sinh_predictions_are_soft_compressed_and_keep_tail_gradients(self) -> None:
+    def test_sinh_predictions_are_responsively_clipped_and_keep_inward_gradients(self) -> None:
         input_map = torch.zeros(1, 1, 12, 15)
         noise = torch.zeros(1, 4, 12, 15)
         for z_level in range(1, 21):
@@ -57,8 +56,6 @@ class ZnUpscalerModelTest(unittest.TestCase):
         input_map[..., 5, 6] = 0.01
         noise = torch.randn(1, 4, 12, 15) * 4
         nearest = F.interpolate(input_map, scale_factor=2, mode="nearest")
-        base = mean_preserving_bilinear_2x(input_map)
-        self.assertGreater((base - nearest).abs().max().item(), 0)
         for z_level in (1, 10, 11, 20):
             with self.subTest(z_level=z_level):
                 expected_features = [input_map]
@@ -144,12 +141,11 @@ class ZnUpscalerModelTest(unittest.TestCase):
                         inference(input_map, noise, destination_zoom=z_level), output, rtol=0, atol=0,
                     )
 
-    def test_residual_includes_mean_preserving_detail_and_balance_gradient(self) -> None:
+    def test_zero_residual_preserves_nearest_parent_and_balance_gradient(self) -> None:
         input_map = torch.zeros(1, 1, 12, 15)
         input_map[..., 5, 6] = 0.001
         noise = torch.zeros(1, 4, 12, 15)
         nearest_parent = F.interpolate(input_map, scale_factor=2, mode="nearest")[..., 8:-8, 8:-8]
-        bilinear_parent = mean_preserving_bilinear_2x(input_map)[..., 8:-8, 8:-8]
         for z_level in range(1, 21):
             with self.subTest(z_level=z_level):
                 model = ZnUpscalerModel(z_level=z_level, layer_specs="c8/k3 c8/k3/d2 shuffle/2 c4/k3 c2/k3 c1/k1")
@@ -165,7 +161,7 @@ class ZnUpscalerModelTest(unittest.TestCase):
 
                 model._network.register_forward_hook(capture_network_output)
                 residuals, output_map = model(input_map, noise).split(1, dim=1)
-                expected_parent = bilinear_parent
+                expected_parent = nearest_parent
                 expected_residual = expected_parent - nearest_parent
                 torch.testing.assert_close(residuals, expected_residual, rtol=0, atol=0)
                 torch.testing.assert_close(output_map, expected_parent, rtol=0, atol=1e-10)

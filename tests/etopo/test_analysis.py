@@ -13,11 +13,11 @@ import torch.nn.functional as F
 
 import terrain_higan.etopo.analyze_patches as analysis
 from terrain_higan.constants import TERRAIN_STATS
+from terrain_higan.etopo.dct_scaling import real_targets
 from terrain_higan.etopo.normalization import (
     normalize_elevation,
     normalize_patch_deviations,
     normalize_residuals,
-    scale_patch_deviations,
 )
 from terrain_higan.projects.zn_map_upscaler.analyze_input_maps import analyze_input_maps
 
@@ -79,17 +79,19 @@ class AnalyzePatchesTests(unittest.TestCase):
         normalized = normalize_elevation(torch.from_numpy(raw))
         source = normalized
         for index, level in enumerate(result.levels):
-            target = normalized if index == 0 else scale_patch_deviations(normalized, analysis.SYNTHETIC_STD_SCALES[index - 1])
+            target = real_targets(normalized, 10 + index)
             residuals = target - F.interpolate(F.avg_pool2d(source, 2), scale_factor=2, mode="nearest")
-            self.assertEqual(level.dataset.training_residuals.moments.minimum, residuals.min().item())
-            self.assertEqual(level.dataset.training_residuals.moments.maximum, residuals.max().item())
+            self.assertAlmostEqual(level.dataset.training_residuals.moments.minimum, residuals.min().item(), places=6)
+            self.assertAlmostEqual(level.dataset.training_residuals.moments.maximum, residuals.max().item(), places=6)
             downsampled_stds = F.avg_pool2d(target.double(), 2).std(dim=(1, 2, 3), correction=0)
-            self.assertAlmostEqual(level.dataset.downsampled_patch_stds.moments.mean, downsampled_stds.mean().item(), places=12)
+            np.testing.assert_allclose(level.dataset.downsampled_patch_stds.moments.mean,
+                                       downsampled_stds.mean().item(), rtol=1e-5, atol=1e-7)
             original_stds = target.double().std(dim=(1, 2, 3), correction=0)
             expected_ratios = downsampled_stds[1:] / original_stds[1:]
-            self.assertAlmostEqual(level.dataset.downsampled_to_original_std_ratios.moments.mean, expected_ratios.mean().item(), places=12)
+            np.testing.assert_allclose(level.dataset.downsampled_to_original_std_ratios.moments.mean,
+                                       expected_ratios.mean().item(), rtol=1e-5, atol=1e-7)
             expected = analysis._find_divisor(residuals[:4].flatten())
-            self.assertEqual(level.sample.calibration.residual_divisor_estimate, expected)
+            self.assertAlmostEqual(level.sample.calibration.residual_divisor_estimate, expected, places=7)
             centered = source - source.mean(dim=(1, 2, 3), keepdim=True)
             expected_centered = analysis.Distribution.empty(analysis.RESIDUAL_BINS)
             expected_centered.update(centered)
@@ -251,6 +253,7 @@ class AnalyzePatchesTests(unittest.TestCase):
             np.testing.assert_allclose(values, [25., 0., 50., 25.])
             np.testing.assert_allclose(edges, [-1., -1e-8, 0., 1e-8, 1.])
             self.assertEqual(axis.get_ylabel(), "Observations per bin (%)")
+            self.assertEqual(axis.get_legend_handles_labels()[1], ["Residuals (min=-0.5, max=0.5)"])
             analysis._set_distribution_scale(axis, distribution, "symlog")
             self.assertEqual(axis.get_xlim(), (-1., 1.))
             self.assertEqual(axis.get_yscale(), "log")
@@ -268,7 +271,10 @@ class AnalyzePatchesTests(unittest.TestCase):
             analysis.write_patch_std_comparison(axis, level.dataset)
             self.assertEqual(axis.get_xscale(), "log")
             self.assertEqual(axis.get_yscale(), "log")
-            self.assertEqual(axis.get_legend_handles_labels()[1], ["Original", "Downsampled"])
+            self.assertEqual(axis.get_legend_handles_labels()[1], [
+                "Original (min=1, max=2.44949)",
+                "Downsampled (min=0, max=2.23607)",
+            ])
             original, downsampled = (artist.get_data()[0] for artist in axis.patches)
             self.assertAlmostEqual(np.nansum(original), 100)
             self.assertAlmostEqual(np.nansum(downsampled), 200 / 3)
@@ -332,6 +338,14 @@ class AnalyzePatchesTests(unittest.TestCase):
                     self.assertEqual(linear.get_yscale(), "linear")
                     self.assertEqual(log.get_yscale(), "log")
                     self.assertEqual(linear.get_title().removesuffix(" — linear"), log.get_title().removesuffix(" — log"))
+                for axis in axes:
+                    for histogram in axis.patches:
+                        self.assertIn("min=", histogram.get_label())
+                        self.assertIn("max=", histogram.get_label())
+                    if axis.get_title().startswith("Original vs downsampled"):
+                        for label in (axis.get_xlabel(), axis.get_ylabel()):
+                            self.assertIn("min=", label)
+                            self.assertIn("max=", label)
                 titles = " ".join(axis.get_title() for axis in axes)
                 self.assertIn("Source minus source patch mean", titles)
                 self.assertNotIn("Reconstruction", titles)
@@ -353,6 +367,8 @@ class AnalyzePatchesTests(unittest.TestCase):
             np.testing.assert_allclose(axes[0].patches[0].get_data()[0], [50., 25., 0., 25.])
             np.testing.assert_allclose(axes[1].patches[0].get_data()[0], [np.nan, 25., np.nan, 25.])
             self.assertIn("2 observations", axes[1].texts[0].get_text())
+            for axis in axes:
+                self.assertEqual(axis.get_legend_handles_labels()[1], ["Values (min=0, max=3.5)"])
             analysis._set_distribution_scale(axes[1], distribution, "log")
             self.assertGreater(axes[1].get_xlim()[0], 0)
         finally:

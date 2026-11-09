@@ -55,7 +55,7 @@ def test_inference_loader_preserves_current_checkpoint(tmp_path, layer_specs) ->
 def test_inference_loader_uses_complete_layer_spec_metadata(tmp_path) -> None:
     # Move the extra 1x1 feature layer before the last two 3x3 convolutions.
     # Loading must obey the stored spec, including the convolution kernel order.
-    layer_specs = "8/3 c8/k3/d2 shuffle/2 4/1 3/3 2/3 1/1"
+    layer_specs = "c8/k3 c8/k3/d2 shuffle/2 c4/k1 c3/k3 c2/k3 c1/k1"
     frequencies = (0.37, 2.96)
     training = ZnUpscalerModel(z_level=1, layer_specs=layer_specs, sin_cos_frequencies=frequencies).eval()
     path = tmp_path / "upscaler.safetensors"

@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 import torch
 
 from terrain_higan.training.patch_losses import critic_center_loss, critic_loss_components, generator_adversarial_loss
-from terrain_higan.etopo.normalization import SYNTHETIC_STD_SCALES, scale_patch_deviations
+from terrain_higan.etopo.dct_scaling import real_targets, synthetic_transform
 from terrain_higan.etopo.sampling import select_pdf_weighted_patches
 from terrain_higan.projects.patch_generator_etopo.config import PatchGeneratorConfig
 from terrain_higan.projects.patch_generator_etopo.export import save_generator_checkpoint
@@ -44,15 +44,7 @@ class PatchGeneratorStepData:
     generator_adversarial_loss: torch.Tensor = field(init=False)
     hyperplane_loss: torch.Tensor = field(init=False)
     drift_loss: torch.Tensor = field(init=False)
-    clip_range_loss: torch.Tensor = field(init=False)
     generator_loss: torch.Tensor = field(init=False)
-
-
-def real_targets(patches: torch.Tensor, z_level: int) -> torch.Tensor:
-    """Construct synthetic targets directly from z10; preserve their means."""
-    if z_level > 10:
-        return scale_patch_deviations(patches, SYNTHETIC_STD_SCALES[z_level - 11])
-    return patches
 
 
 def patch_drift_loss(drift: torch.Tensor, divisor: torch.Tensor) -> torch.Tensor:
@@ -64,6 +56,8 @@ class SelectPatchesStage:
     def __init__(self, config: PatchGeneratorConfig, patch_mean_pdf: torch.Tensor) -> None:
         self.config = config
         self.pdf = patch_mean_pdf
+        if config.z_level > 10:
+            synthetic_transform(config.z_level)
 
     def run(self, context: TrainingContext[PatchGeneratorStepData]) -> None:
         data = context.step_data
@@ -133,8 +127,7 @@ class TrainStage:
             drift_loss = patch_drift_loss(drift, self.generator.patch_deviation_divisor)
             generator_loss = (adversarial_loss + self.hyperplane_loss_weight * probe_loss
                               + self.drift_loss_weight * drift_loss)
-            clip_range_loss = self.generator.clip_range_loss(data.real_patches)
-            generator_loss = generator_loss + clip_range_loss
+
             generator_loss.backward()
             self.generator_optimizer.step()
         finally:
@@ -150,7 +143,7 @@ class TrainStage:
             ("critic_adversarial_loss", critic_adversarial_loss), ("critic_center_loss", centering_loss),
             ("critic_l1_loss", l1_loss),
             ("generator_adversarial_loss", adversarial_loss), ("hyperplane_loss", probe_loss),
-            ("clip_range_loss", clip_range_loss), ("generator_loss", generator_loss),
+            ("generator_loss", generator_loss),
         ):
             setattr(data, name, value.detach())
 
@@ -194,7 +187,7 @@ class LogStage:
                               ("critic_center", "critic_center_loss"),
                               ("critic_l1", "critic_l1_loss"),
                               ("generator_adversarial", "generator_adversarial_loss"),
-                              ("hyperplane_loss", "hyperplane_loss"), ("drift", "drift_loss"), ("clip_range", "clip_range_loss")):
+                              ("hyperplane_loss", "hyperplane_loss"), ("drift", "drift_loss")):
                 self.writer.add_scalar(f"loss/{tag}", getattr(data, name).item(), step)
             drift_rms = data.generated_drift.square().mean().sqrt()
             self.writer.add_scalar("drift/rms", drift_rms.item(), step)

@@ -22,9 +22,6 @@ class FieldModel(torch.nn.Module):
         super().__init__()
         self.values = torch.nn.Parameter(torch.linspace(-0.1, 0.1, (size + 2)**2).reshape(1, 1, size + 2, size + 2))
 
-    def clip_range_loss(self, real):
-        return real.new_zeros(())
-
     def forward(self, inputs, noise):
         residuals = self.values.expand(len(inputs), -1, -1, -1)
         return torch.cat((residuals, (residuals + 0.4).clamp(0.38, 0.42)), dim=1)
@@ -35,8 +32,8 @@ def make_stage(z_level=1, critic=None, **weights):
     size = config.patch_size
     probes = PatchHyperplanes(z_level=z_level, patch_size=size)
     model = FieldModel(size)
-    critic = critic if critic is not None else PatchCritic("4/3 2/1")
-    options = dict(hyperplane_loss_weight=1., residual_bounds_loss_weight=0., residual_block_mean_loss_weight=0.,
+    critic = critic if critic is not None else PatchCritic("c4/k3 c2/k1")
+    options = dict(hyperplane_loss_weight=1., residual_bounds_loss_weight=0., residual_map_mean_loss_weight=0.,
                    parent_mean_loss_weight=0., critic_center_loss_weight=1., critic_l1_loss_weight=0.01)
     options.update(weights)
     stage = ZnUpscalerTrainStage(
@@ -147,9 +144,9 @@ def test_training_reference_sources_only_require_their_own_artifacts(tmp_path, z
         input_maps_per_batch=4, input_map_total_samples=4, model_dir=tmp_path / "models/zn_map_upscaler",
         maps_dir=tmp_path / "maps", analysis_dir=tmp_path, base_dir=tmp_path / "dataset",
         reference_source=source,
-        model_layer_specs="8/3 c8/k3/d2 shuffle/2 4/3 2/3 1/1",
+        model_layer_specs="c8/k3 c8/k3/d2 shuffle/2 c4/k3 c2/k3 c1/k1",
         generator_hyperplane_loss_weight=0.2, generator_residual_bounds_loss_weight=0.3,
-        generator_residual_block_mean_loss_weight=0.4, generator_parent_mean_loss_weight=0.5,
+        generator_residual_map_mean_loss_weight=0.4, generator_parent_mean_loss_weight=0.5,
         critic_center_loss_weight=0.6, critic_l1_loss_weight=0.02,
     )
     object.__setattr__(config, "run_dir", tmp_path / "run")
@@ -215,7 +212,7 @@ def test_training_reference_sources_only_require_their_own_artifacts(tmp_path, z
     for stage_name, config_name in (
         ("hyperplane_loss_weight", "generator_hyperplane_loss_weight"),
         ("residual_bounds_loss_weight", "generator_residual_bounds_loss_weight"),
-        ("residual_block_mean_loss_weight", "generator_residual_block_mean_loss_weight"),
+        ("residual_map_mean_loss_weight", "generator_residual_map_mean_loss_weight"),
         ("parent_mean_loss_weight", "generator_parent_mean_loss_weight"),
         ("critic_center_loss_weight", "critic_center_loss_weight"),
         ("critic_l1_loss_weight", "critic_l1_loss_weight"),

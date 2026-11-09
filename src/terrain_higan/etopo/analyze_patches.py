@@ -15,12 +15,11 @@ from terrain_higan.etopo.dataloader import DEFAULT_ETOPO_BASE_DIR, _discover_sha
 from terrain_higan.constants import TERRAIN_STATS
 from terrain_higan.etopo.normalization import (
     SYNTHETIC_SOURCE_Z_LEVEL,
-    SYNTHETIC_STD_SCALES,
     denormalize_elevation,
     normalize_elevation,
     normalize_patch_deviations,
-    scale_patch_deviations,
 )
+from terrain_higan.etopo.dct_scaling import real_targets, synthetic_transform
 from terrain_higan.etopo.sampling import evaluate_patch_mean_pdf
 from terrain_higan.models.zn_training_constants import PATCH_SIZES
 from terrain_higan.paths import DEFAULT_DATA_DIR
@@ -508,10 +507,12 @@ def analyze_patches(
     z10_source = None
     for z in selected:
         size = PATCH_SIZES[z]
-        scales = (1.0, *SYNTHETIC_STD_SCALES) if z == 10 else (1.0,)
+        zooms = range(10, 21) if z == 10 else (z,)
+        if z == 10:
+            synthetic_transform(11)  # Require z11 stats before scanning synthetic levels.
         group = [LevelStats(
-            z + index, size, "physical shards" if index == 0 else f"z10 deviations x {scale}; source z{z + index - 1}",
-        ) for index, scale in enumerate(scales)]
+            zoom, size, "physical shards" if zoom == z else f"z10 DCT log shift x {zoom - 10}; source z{zoom - 1}",
+        ) for zoom in zooms]
         sample_batches = []
         sampled_count = 0
         print(f"Scanning z{z} ({size}x{size})...", flush=True)
@@ -523,12 +524,12 @@ def analyze_patches(
                 sample_batches.append(sample)
                 sampled_count += len(sample)
             source = patches
-            for scale, level in zip(scales, group):
-                target = patches if scale == 1 else scale_patch_deviations(patches, scale)
+            for level in group:
+                target = real_targets(patches, level.z_level)
                 _update_patch_stats(
                     level.dataset, target, z_level=level.z_level,
                     source_patches=source,
-                    raw_patches=device_raw if scale == 1 else None,
+                    raw_patches=device_raw if level.z_level == z else None,
                 )
                 source = target
             if (batch_index + 1) % 128 == 0:
@@ -541,8 +542,8 @@ def analyze_patches(
         sample = torch.cat(sample_batches).to(device)
         del sample_batches
         source_sample = sample
-        for scale, level in zip(scales, group):
-            target = sample if scale == 1 else scale_patch_deviations(sample, scale)
+        for level in group:
+            target = real_targets(sample, level.z_level)
             level.sample = _analyze_sample(target, level.z_level,
                                            source_patches=source_sample)
             print(
@@ -615,8 +616,10 @@ def _draw_distribution(
             if omitted:
                 axis.text(0.03, 0.03, f"{label}: {omitted:,} observations in bins touching zero omitted",
                           transform=axis.transAxes, fontsize=7)
+    # Report actual extrema, including observations outside the plotted bin range.
+    bounds = f"min={_format(distribution.moments.minimum)}, max={_format(distribution.moments.maximum)}"
     axis.stairs(heights, edges, baseline=None if log_scale else 0,
-                alpha=0.65, color=color, label=label)
+                alpha=0.65, color=color, label=f"{label} ({bounds})")
     axis.set_ylabel("Observations per bin (%)" if percent else "Density")
     axis.grid(alpha=0.2)
 
@@ -720,7 +723,13 @@ def _draw_std_relationship(axis, stats: PatchStats, *, log_scale: bool) -> None:
         axis.text(0.5, 0.5, "No non-flat patches in plotted bins", transform=axis.transAxes, ha="center")
         if log_scale:
             axis.set(xscale="log", yscale="log", xlim=(1e-8, 1), ylim=(1e-8, 1))
-    axis.set(title="Original vs downsampled std (non-flat)", xlabel="Original std", ylabel="Downsampled std")
+    original = stats.nonflat_patch_stds.moments
+    downsampled = stats.nonflat_downsampled_patch_stds.moments
+    axis.set(
+        title="Original vs downsampled std (non-flat)",
+        xlabel=f"Original std\nmin={_format(original.minimum)}, max={_format(original.maximum)}",
+        ylabel=f"Downsampled std\nmin={_format(downsampled.minimum)}, max={_format(downsampled.maximum)}",
+    )
 
 
 def _format(value) -> str:
@@ -893,7 +902,7 @@ def write_analysis_report(results: AnalysisResults, output_dir: Path) -> None:
                                  )]])
                 save(_table_page(f"Per-level elevation statistics ({units})", [
                     "Level", "Patch", "Patches", "Flat", "Min", "Mean", "Std", "Max",
-                ], rows, "Full scans include flat patches. z11-z20 are scaled z10 copies; they do not enter physical totals."),
+                ], rows, "Full scans include flat patches. z11-z20 are DCT-scaled z10 copies; they do not enter physical totals."),
                      f"level_elevation_{attr}_{start}")
             rows = []
             for label, level in zip(labels, group):

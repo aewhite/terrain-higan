@@ -99,8 +99,8 @@ class Z0GeneratorExportTest(unittest.TestCase):
             },
             "elevation_normalization": {"mean_m": TERRAIN_STATS[0].elevation_mean_m, "std_m": TERRAIN_STATS[0].elevation_std_m},
             "reference_source": {
-                "type": "frozen_patch_generator",
-                "checkpoint": str(self.config.patch_generator_path),
+                "type": "etopo_shards",
+                "base_dir": str(self.config.base_dir),
                 "z_level": self.config.z_level,
                 "patch_mean_pdf": str(self.config.patch_mean_pdf_path),
             },

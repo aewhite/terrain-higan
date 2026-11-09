@@ -61,18 +61,18 @@ const ort = demoRequire("onnxruntime-node");
       cropped.values.subarray(row * 32, row * 32 + 32),
       base.values.subarray((row + 48) * 128 + 48, (row + 48) * 128 + 80),
     );
-  const deep = await generate(10, -7, -3, 16, 16);
+  const deep = await generate(19, -7, -3, 16, 16);
   assert([...deep.values].every(Number.isFinite));
   generator.cache.clear();
-  const freshDeep = await generate(10, -7, -3, 16, 16);
+  const freshDeep = await generate(19, -7, -3, 16, 16);
   assert.deepEqual(
     Array.from(deep.values),
     Array.from(freshDeep.values),
-    "z10 is history-invariant",
+    "z19 is history-invariant",
   );
-  assert.notEqual(await runtime.sessionFor(9), await runtime.sessionFor(10));
-  assert.equal(deep.model, "z10");
-  console.log("Canonical blocks, cropped cache reuse, and z10 history invariance passed");
+  assert.notEqual(await runtime.sessionFor(18), await runtime.sessionFor(19));
+  assert.equal(deep.model, "z19s");
+  console.log("Canonical blocks, cropped cache reuse, and z19 history invariance passed");
 
   const schema = path.resolve(
     path.dirname(demoRequire.resolve("onnxruntime-web")),
@@ -83,11 +83,13 @@ const ort = demoRequire("onnxruntime-node");
   const manifest = JSON.parse(
     fs.readFileSync(path.join(demoDir, "assets/models/manifest.json"), "utf8"),
   );
-  for (let zoom = 1; zoom <= 10; zoom++) {
+  for (let zoom = 1; zoom <= api.MAX_ZOOM; zoom++) {
     const name = api.modelName(zoom);
     const calibration = manifest.normalization[name];
     const scale = calibration.stats.residual_divisor;
     const [minimum, maximum] = calibration.globalBounds;
+    assert.equal(minimum, Math.fround(calibration.stats.dataset_minimum_value));
+    assert.equal(maximum, Math.fround(calibration.stats.dataset_maximum_value));
     const model = onnx.ModelProto.decode(
       fs.readFileSync(path.join(demoDir, `assets/models/${name}.onnx`)),
     );
@@ -134,36 +136,15 @@ const ort = demoRequire("onnxruntime-node");
         const parentRow = Math.floor(row / 2);
         const parentColumn = Math.floor(column / 2);
         const referenceElevation = parent[parentRow * 24 + parentColumn];
-        const gx = Math.fround(
-          Math.fround(
-            parent[parentRow * 24 + parentColumn + 1] - parent[parentRow * 24 + parentColumn - 1],
-          ) * 0.5,
-        );
-        const gy = Math.fround(
-          Math.fround(
-            parent[(parentRow + 1) * 24 + parentColumn] -
-              parent[(parentRow - 1) * 24 + parentColumn],
-          ) * 0.5,
-        );
-        const horizontal = Math.fround(referenceElevation + (column % 2 ? 1 : -1) * gx * 0.25);
-        const elevation = Math.fround(horizontal + (row % 2 ? 1 : -1) * gy * 0.25);
-        const interpolationDelta = Math.fround(elevation - referenceElevation);
-        const totalResidual = Math.fround(
-          Math.fround(value * Math.fround(scale)) + interpolationDelta,
-        );
-        const elevationValue = Math.fround(referenceElevation + totalResidual);
-        const tailScale = Math.max(Math.fround(0.01 * (maximum - minimum)), 2 ** -23);
-        if (elevationValue < minimum)
-          return minimum - tailScale * Math.log1p((minimum - elevationValue) / tailScale);
-        if (elevationValue > maximum)
-          return maximum + tailScale * Math.log1p((elevationValue - maximum) / tailScale);
-        return elevationValue;
+        const residual = Math.fround(value * Math.fround(scale));
+        const elevation = Math.fround(referenceElevation + residual);
+        return Math.max(minimum, Math.min(maximum, elevation));
       });
       near(output.elevation_normalized.data, expected, 1e-5);
     }
     await session.release();
   }
-  console.log("z1-z10 residual formula passed");
+  console.log("z1-z19 residual formula passed");
 
   const bundle = "1234567890abcdef";
   const bytes = Uint8Array.from([1, 2, 3, 4]);

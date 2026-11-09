@@ -8,7 +8,7 @@ node -e 'if (Number(process.versions.node.split(".")[0]) < 22) { console.error(`
 #
 # <models-source> may be a local directory or an rsync remote, for example:
 #   trainer:/path/to/project/data/models
-# Synthetic z11+ upscalers are temporarily excluded.
+# Include z11s through z19s; z20s remains excluded.
 # Also refreshes the web demo's ONNX models and bundle manifest.
 
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -23,6 +23,8 @@ rsync \
   --archive \
   --copy-links \
   --prune-empty-dirs \
+  --include='/zn_map_upscaler/z1[1-9]s/' \
+  --include='/zn_map_upscaler/z1[1-9]s/latest/***' \
   --exclude='/zn_map_upscaler/z*s/***' \
   --include='*/' \
   --include='latest/***' \

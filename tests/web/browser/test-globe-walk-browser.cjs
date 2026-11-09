@@ -106,8 +106,8 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
           0.01,
       );
     const initial = await page.locator("#world").evaluate((canvas) => ({ ...canvas.dataset }));
-    assert.equal(initial.maxModelLevel, "10");
-    assert.equal(initial.targetModelLevel, "10");
+    assert.equal(initial.maxModelLevel, "14");
+    assert.equal(initial.targetModelLevel, "14");
     const minimap = page.locator(".walk-minimap canvas");
     assert(await minimap.isVisible());
     const initialCone = await minimap.evaluate((canvas) => ({ ...canvas.dataset }));
@@ -195,7 +195,9 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
     );
     assert(
       await page.evaluate(() =>
-        [...walkInstance.renderer.patchTiles.values()].every((tile) => tile.source.level <= 10),
+        [...walkInstance.renderer.patchTiles.values()].every(
+          (tile) => tile.source.level <= TerrainHiGAN.globe.WALK_MAX_LEVEL,
+        ),
       ),
     );
     assert(
@@ -207,14 +209,16 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
           walk.renderer.camera.far * TerrainHiGAN.globe.RADIUS > walk.sceneryRadius() &&
           walk.renderer.patchTiles.size < 6000 &&
           [...walk.renderer.patchTiles.values()].some(
-            (tile) => walk.distance(tile.bounds).nearest > 20000 && tile.source.level < 10,
+            (tile) =>
+              walk.distance(tile.bounds).nearest > 20000 &&
+              tile.source.level < TerrainHiGAN.globe.WALK_MAX_LEVEL,
           ) &&
           [...walk.renderer.patchTiles.values()].every(
             (tile) =>
               tile.mesh.userData.segments === 64 &&
               Number.isFinite(tile.horizon.maximumHeight) &&
               (walk.distance(tile.bounds).nearest > TerrainHiGAN.globe.WALK_FINE_RADIUS ||
-                tile.source.level === 10),
+                tile.source.level === TerrainHiGAN.globe.WALK_MAX_LEVEL),
           )
         );
       }),

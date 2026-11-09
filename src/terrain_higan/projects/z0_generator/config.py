@@ -44,7 +44,7 @@ class Z0GeneratorConfig:
     critic_center_loss_weight: float = 1.0
     critic_l1_loss_weight: float = 0.01
     base_dir: Path = DEFAULT_ETOPO_BASE_DIR
-    reference_source: str = "frozen"
+    reference_source: str = "real"
     patch_generator_path: Path | None = None
     real_candidates_per_batch: int = 16_384
     inverse_pdf_weight_central_fraction: float = 0.95

@@ -152,7 +152,7 @@ def _train_and_save(config: ZnUpscalerConfig) -> None:
                 critic_center_loss_weight=config.critic_center_loss_weight,
                 critic_l1_loss_weight=config.critic_l1_loss_weight,
                 residual_bounds_loss_weight=config.generator_residual_bounds_loss_weight,
-                residual_block_mean_loss_weight=config.generator_residual_block_mean_loss_weight,
+                residual_map_mean_loss_weight=config.generator_residual_map_mean_loss_weight,
                 residual_limits=config.residual_limits,
                 parent_mean_loss_weight=config.generator_parent_mean_loss_weight,
             ),

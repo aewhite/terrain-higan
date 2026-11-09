@@ -33,7 +33,7 @@ def save_generator_checkpoint(generator: PatchGenerator, path: Path, *, z_level:
         raise ValueError("Patch generator checkpoint has the wrong zoom level")
     path.parent.mkdir(parents=True, exist_ok=True)
     checkpoint = {
-        "format_version": 4, "z_level": z_level, "stats": asdict(generator.stats),
+        "format_version": 5, "z_level": z_level, "stats": asdict(generator.stats),
         "normalization": asdict(generator.normalization),
         "architecture": generator.architecture,
         "state_dict": {key: value.detach().cpu().clone() for key, value in generator.state_dict().items()},
@@ -48,7 +48,7 @@ def load_patch_generator(
     expected_z_level: int | None = None,
 ) -> PatchGenerator:
     checkpoint = torch.load(path, map_location="cpu", weights_only=True)
-    if checkpoint["format_version"] != 4:
+    if checkpoint["format_version"] != 5:
         raise ValueError("Unsupported patch generator checkpoint format")
     if expected_z_level is not None and checkpoint["z_level"] != expected_z_level:
         raise ValueError("Patch generator checkpoint has the wrong zoom level")

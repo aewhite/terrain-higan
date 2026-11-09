@@ -9,17 +9,39 @@ const output = path.join(rootDir, "runs/globe-viewer");
 fs.mkdirSync(output, { recursive: true });
 
 async function ready(page) {
-  await page.waitForFunction(
-    () => /Ready|Error/.test(document.getElementById("status").textContent),
+  const snapshot = await page.waitForFunction(
+    () => {
+      const canvas = document.getElementById("world");
+      const state = {
+        status: document.getElementById("status").textContent,
+        ready: canvas.dataset.ready,
+        loadingPlanet: canvas.dataset.loadingPlanet,
+        meshPending: canvas.dataset.meshPending,
+        progress: document.getElementById("render-progress-value").value,
+        progressHidden: document.getElementById("render-progress").hidden,
+        samples: Number(canvas.dataset.samples),
+      };
+      const complete =
+        state.status === "Ready" &&
+        state.ready === "true" &&
+        state.loadingPlanet === "false" &&
+        state.meshPending === "false" &&
+        state.progress === 1 &&
+        state.progressHidden &&
+        state.samples > 0;
+      return state.status === "Error" || complete ? state : false;
+    },
     {},
     { timeout: 360000 },
   );
-  assert.equal(await page.locator("#status").innerText(), "Ready");
-  assert.equal(await page.locator("#world").getAttribute("data-loading-planet"), "false");
-  assert.equal(await page.locator("#world").getAttribute("data-mesh-pending"), "false");
-  assert.equal(await page.locator("#render-progress-value").evaluate((p) => p.value), 1);
-  assert(!(await page.locator("#render-progress").isVisible()));
-  await page.waitForFunction(() => Number(document.getElementById("world").dataset.samples) > 0);
+  const state = await snapshot.jsonValue();
+  await snapshot.dispose();
+  assert.equal(state.status, "Ready");
+  assert.equal(state.loadingPlanet, "false");
+  assert.equal(state.meshPending, "false");
+  assert.equal(state.progress, 1);
+  assert(state.progressHidden);
+  assert(state.samples > 0);
 }
 
 (async () => {
@@ -137,14 +159,15 @@ async function ready(page) {
     await page.mouse.move(320, 240);
     for (let index = 0; index < 30; index++) await page.mouse.wheel(0, -700);
     await page.waitForFunction(
-      () => Number(document.getElementById("world").dataset.targetModelLevel) === 10,
+      () =>
+        Number(document.getElementById("world").dataset.targetModelLevel) === TerrainHiGAN.MAX_ZOOM,
     );
     await ready(page);
     report.regionalMs = Date.now() - regionalStarted;
     console.log("Regional view ready", report.regionalMs);
     report.regional = await page.locator("#world").evaluate((canvas) => ({ ...canvas.dataset }));
     assert(Number(report.regional.cachedTiles) <= Number(report.regional.tileCapacity));
-    assert.equal(Number(report.regional.maxModelLevel), 10);
+    assert.equal(Number(report.regional.maxModelLevel), 19);
     assert(Number(report.regional.samplePixels) > 0);
     await page.mouse.move(320, 240);
     const terrainHeight = Number(

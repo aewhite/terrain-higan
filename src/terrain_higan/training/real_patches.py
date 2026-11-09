@@ -3,8 +3,7 @@
 
 import torch
 
-from terrain_higan.constants import SYNTHETIC_SOURCE_Z_LEVEL, SYNTHETIC_STD_SCALES
-from terrain_higan.etopo.normalization import scale_patch_deviations
+from terrain_higan.etopo.dct_scaling import real_targets, synthetic_transform
 from terrain_higan.etopo.sampling import select_pdf_weighted_patches
 from terrain_higan.training.training_loop import TrainingContext
 
@@ -25,17 +24,15 @@ class SelectRealPatchesStage:
         central_fraction: float = 0.95, cap_stddevs: float = 5.0,
     ) -> None:
         self._z_level = z_level
+        if z_level > 10:
+            synthetic_transform(z_level)
         self._pdf = patch_mean_pdf
         self._count = patches_per_batch
         self._central_fraction, self._cap_stddevs = central_fraction, cap_stddevs
 
     @torch.no_grad()
     def run(self, context: TrainingContext) -> None:
-        candidates = context.step_data.candidate_patches
-        if self._z_level > SYNTHETIC_SOURCE_Z_LEVEL:
-            candidates = scale_patch_deviations(
-                candidates, SYNTHETIC_STD_SCALES[self._z_level - SYNTHETIC_SOURCE_Z_LEVEL - 1],
-            )
+        candidates = real_targets(context.step_data.candidate_patches, self._z_level)
         indices = select_pdf_weighted_patches(
             candidates, self._pdf, sample_count=self._count,
             central_fraction=self._central_fraction, cap_stddevs=self._cap_stddevs,

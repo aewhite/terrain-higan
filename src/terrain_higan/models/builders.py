@@ -30,30 +30,22 @@ def deep_linear(
 
 
 def parse_conv2d_layer_spec(layer_spec: str) -> tuple[int, int, int, int]:
-    """Return channels, kernel, stride, dilation from positional or prefixed specs.
+    """Return channels, kernel, stride, dilation from c/k/s/d fields.
 
-    Positional syntax is channels/kernel[/stride[/dilation]]. Prefixed fields
-    c/k/s/d may appear in any order; c and k are required, s and d default to 1.
+    Fields may appear in any order; c and k are required, s and d default to 1.
     """
     parts = layer_spec.split("/")
-    if parts[0][:1].isalpha():
-        values = {"s": 1, "d": 1}
-        specified = set()
-        for part in parts:
-            key = part[:1]
-            if key not in ("c", "k", "s", "d") or key in specified:
-                raise ValueError(f"Invalid or duplicate Conv2d field in {layer_spec!r}")
-            values[key] = int(part[1:])
-            specified.add(key)
-        if not {"c", "k"} <= specified:
-            raise ValueError("Prefixed Conv2d specs require c (channels) and k (kernel)")
-        channels, kernel, stride, dilation = (values[key] for key in "cksd")
-    else:
-        if len(parts) not in (2, 3, 4):
-            raise ValueError(f"Invalid Conv2d layer spec {layer_spec!r}; expected 'channels/kernel[/stride[/dilation]]'")
-        channels, kernel = (int(value) for value in parts[:2])
-        stride = int(parts[2]) if len(parts) >= 3 else 1
-        dilation = int(parts[3]) if len(parts) == 4 else 1
+    values = {"s": 1, "d": 1}
+    specified = set()
+    for part in parts:
+        key = part[:1]
+        if key not in ("c", "k", "s", "d") or key in specified:
+            raise ValueError(f"Invalid or duplicate Conv2d field in {layer_spec!r}")
+        values[key] = int(part[1:])
+        specified.add(key)
+    if not {"c", "k"} <= specified:
+        raise ValueError("Prefixed Conv2d specs require c (channels) and k (kernel)")
+    channels, kernel, stride, dilation = (values[key] for key in "cksd")
     if min(channels, kernel, stride, dilation) <= 0:
         raise ValueError("Conv2d channels, kernel size, stride, and dilation must be positive")
     return channels, kernel, stride, dilation
@@ -67,7 +59,7 @@ def deep_conv2d(
     spectral_norm: bool = False,
     **conv2d_kwargs: object,
 ) -> nn.Sequential:
-    """Build c/k/s/d or positional convolutions, plus shuffle/factor operations.
+    """Build c/k/s/d convolutions, plus shuffle/factor operations.
 
     Explicit per-layer s/d override common kwargs. Omitted s/d inherit those
     kwargs, or PyTorch's default of 1 when no common value is supplied.
@@ -90,7 +82,7 @@ def deep_conv2d(
             in_channels //= factor * factor
             continue
         out_channels, kernel_size, stride, dilation = parse_conv2d_layer_spec(token)
-        specified = {part[0] for part in parts} if parts[0][:1].isalpha() else set("cksd"[:len(parts)])
+        specified = {part[0] for part in parts}
         layer_kwargs = dict(conv2d_kwargs)
         if "s" in specified:
             layer_kwargs["stride"] = stride

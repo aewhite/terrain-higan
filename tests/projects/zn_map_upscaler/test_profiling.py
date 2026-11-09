@@ -209,7 +209,7 @@ class ZnUpscalerProfilingTest(unittest.TestCase):
             config = profiling_config(root / "run", profile_only=True, num_steps=5,
                                       input_maps_per_batch=32, patches_per_batch=4, input_map_size=16,
                                       log_every_steps=4, image_every_steps=5, base_dir=root / "dataset",
-                                      model_layer_specs="8/3 c8/k3/d2 shuffle/2 4/3 2/3 1/1")
+                                      model_layer_specs="c8/k3 c8/k3/d2 shuffle/2 c4/k3 c2/k3 c1/k1")
             config = replace(config, device="cuda")
             object.__setattr__(config, "run_dir", root / "run")
             device = torch.device("cuda")
@@ -241,7 +241,7 @@ class ZnUpscalerProfilingTest(unittest.TestCase):
                     model_optimizer=torch.optim.AdamW(model.parameters()), critic_optimizer=torch.optim.AdamW(critic.parameters()),
                     probes=probes, patch_size=4, patches_per_batch=4,
                     hyperplane_loss_weight=1.0, residual_bounds_loss_weight=1.0,
-                    residual_block_mean_loss_weight=0.01, residual_limits=config.residual_limits,
+                    residual_map_mean_loss_weight=0.01, residual_limits=config.residual_limits,
                     critic_center_loss_weight=config.critic_center_loss_weight,
                     critic_l1_loss_weight=config.critic_l1_loss_weight,
                     parent_mean_loss_weight=config.generator_parent_mean_loss_weight,

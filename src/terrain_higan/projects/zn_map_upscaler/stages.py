@@ -69,10 +69,9 @@ class ZnUpscalerStepData:
     critic_center_loss: torch.Tensor = field(init=False)
     critic_l1_loss: torch.Tensor = field(init=False)
     generator_residual_bounds_loss: torch.Tensor = field(init=False)
-    generator_residual_block_mean_loss: torch.Tensor = field(init=False)
-    generator_residual_block_mean_loss_weighted: torch.Tensor = field(init=False)
+    generator_residual_map_mean_loss: torch.Tensor = field(init=False)
+    generator_residual_map_mean_loss_weighted: torch.Tensor = field(init=False)
     generator_parent_mean_loss: torch.Tensor = field(init=False)
-    clip_range_loss: torch.Tensor | None = None
     generator_loss: torch.Tensor = field(init=False)
     critic_loss: torch.Tensor = field(init=False)
     input_metric_patches: torch.Tensor = field(init=False)
@@ -419,13 +418,13 @@ def residual_bounds_loss(
     return (lower_violation.square() + upper_violation.square()).mean()
 
 
-def residual_block_mean_loss(
+def residual_map_mean_loss(
         denormalized_residuals: torch.Tensor,
         residual_divisor: float,
 ) -> torch.Tensor:
     """Penalize each map's mean linear residual, scaled for this zoom.
 
-    The legacy block_mean name is retained for config and logging compatibility.
+    The loss measures the mean across each complete residual map.
     """
     patch_means = denormalized_residuals.mean(dim=(2, 3))
     return (patch_means / residual_divisor).square().mean()
@@ -472,7 +471,7 @@ class ZnUpscalerTrainStage:
         probes: PatchHyperplanes, z_level: int, model_optimizer: torch.optim.Optimizer,
         critic_optimizer: torch.optim.Optimizer, patch_size: int, patches_per_batch: int,
         hyperplane_loss_weight: float, residual_bounds_loss_weight: float,
-        residual_block_mean_loss_weight: float, residual_limits: tuple[float, float],
+        residual_map_mean_loss_weight: float, residual_limits: tuple[float, float],
         critic_center_loss_weight: float, critic_l1_loss_weight: float,
         parent_mean_loss_weight: float,
     ) -> None:
@@ -483,7 +482,7 @@ class ZnUpscalerTrainStage:
         self._patch_size, self._patches_per_batch = patch_size, patches_per_batch
         self._hyperplane_loss_weight = hyperplane_loss_weight
         self._residual_bounds_loss_weight = residual_bounds_loss_weight
-        self._residual_block_mean_loss_weight = residual_block_mean_loss_weight
+        self._residual_map_mean_loss_weight = residual_map_mean_loss_weight
         self._parent_mean_loss_weight = parent_mean_loss_weight
         self._residual_divisor = TERRAIN_STATS[z_level].residual_divisor
         self._residual_minimum, self._residual_maximum = residual_limits
@@ -519,8 +518,8 @@ class ZnUpscalerTrainStage:
             bounds = residual_bounds_loss(
                 residual_patches, (self._residual_minimum, self._residual_maximum), self._residual_divisor,
             )
-            map_mean = residual_block_mean_loss(output_maps[:, :1], self._residual_divisor)
-            map_mean_weighted = self._residual_block_mean_loss_weight * map_mean
+            map_mean = residual_map_mean_loss(output_maps[:, :1], self._residual_divisor)
+            map_mean_weighted = self._residual_map_mean_loss_weight * map_mean
             parent_mean = parent_mean_loss(
                 output_maps[:, 1:], input_map,
                 rows=patch_rows, columns=patch_columns, patch_size=self._patch_size,
@@ -557,8 +556,7 @@ class ZnUpscalerTrainStage:
                                   + self._residual_bounds_loss_weight * bounds + map_mean_weighted
                                   + self._parent_mean_loss_weight * parent_mean)
             with profile_range("train/generator_gradients"):
-                clip_range_loss = self._model.clip_range_loss(real_patches)
-                generator_loss = generator_loss + clip_range_loss
+
                 generator_loss.backward()
             with profile_range("train/generator_optimizer"):
                 self._model_optimizer.step()
@@ -576,10 +574,10 @@ class ZnUpscalerTrainStage:
             ("real_probe_scores", real_probes), ("generated_probe_scores", generated_probes),
             ("real_scores", real_scores), ("fake_scores", fake_scores),
             ("generator_adversarial_loss", adversarial), ("generator_hyperplane_loss", hyperplane),
-            ("generator_residual_bounds_loss", bounds), ("generator_residual_block_mean_loss", map_mean),
-            ("generator_residual_block_mean_loss_weighted", map_mean_weighted),
+            ("generator_residual_bounds_loss", bounds), ("generator_residual_map_mean_loss", map_mean),
+            ("generator_residual_map_mean_loss_weighted", map_mean_weighted),
             ("generator_parent_mean_loss", parent_mean),
-            ("clip_range_loss", clip_range_loss), ("generator_loss", generator_loss), ("critic_loss", critic_loss),
+            ("generator_loss", generator_loss), ("critic_loss", critic_loss),
             ("critic_adversarial_loss", critic_adversarial), ("critic_center_loss", center), ("critic_l1_loss", l1),
         ):
             setattr(data, name, value.detach())
@@ -622,8 +620,8 @@ class ZnUpscalerTensorBoardStage:
             ("loss/generator_adversarial", step_data.generator_adversarial_loss),
             ("loss/generator_hyperplane", step_data.generator_hyperplane_loss),
             ("loss/generator_residual_bounds", step_data.generator_residual_bounds_loss),
-            ("loss/generator_residual_block_mean", step_data.generator_residual_block_mean_loss),
-            ("loss/generator_residual_block_mean_weighted", step_data.generator_residual_block_mean_loss_weighted),
+            ("loss/generator_residual_map_mean", step_data.generator_residual_map_mean_loss),
+            ("loss/generator_residual_map_mean_weighted", step_data.generator_residual_map_mean_loss_weighted),
             ("loss/generator_parent_mean", step_data.generator_parent_mean_loss),
             ("loss/critic", step_data.critic_loss),
             ("loss/critic_adversarial", step_data.critic_adversarial_loss),
@@ -633,8 +631,6 @@ class ZnUpscalerTensorBoardStage:
         for tag, loss in losses:
             self._writer.add_scalar(tag, loss.item(), step_number)
 
-        if step_data.clip_range_loss is not None:
-            self._writer.add_scalar("loss/clip_range", step_data.clip_range_loss.item(), step_number)
 
         block_means_meters = F.avg_pool2d(step_data.denormalized_residuals, 2, 2) * load_elevation_normalization().std_m
         parent_height, parent_width = (size // 2 for size in step_data.output_map.shape[-2:])

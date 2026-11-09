@@ -75,7 +75,7 @@ def save_zn_map_upscaler(
         torch.export.save(exported_program, temporary_pt2_path)
         onnx_program.save(temporary_onnx_path)
         (output_dir / "dataset_stats.json").write_text(json.dumps({
-            "format_version": 2, "stats": asdict(model.stats),
+            "format_version": 3, "stats": asdict(model.stats),
             "normalization": asdict(model.normalization),
             "global_bounds": [bound.item() for bound in export_model.global_clipper.ordered_bounds()],
         }, indent=2) + "\n")

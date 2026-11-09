@@ -8,7 +8,6 @@ import torch
 
 from terrain_higan.constants import (
     SYNTHETIC_SOURCE_Z_LEVEL,
-    SYNTHETIC_STD_SCALES,
     TERRAIN_STATS,
 )
 
@@ -34,12 +33,6 @@ def generator_output_clip_range() -> tuple[float, float]:
 def _parameters() -> tuple[float, float]:
     normalization = load_elevation_normalization()
     return normalization.mean_m, normalization.std_m
-
-
-def scale_patch_deviations(patches: torch.Tensor, scale: float) -> torch.Tensor:
-    """Scale each normalized patch's std while preserving its mean."""
-    patch_means = patches.mean(dim=(1, 2, 3), keepdim=True)
-    return patch_means + (patches - patch_means) * scale
 
 
 def level_elevation_clip_range(z_level: int) -> tuple[float, float]:

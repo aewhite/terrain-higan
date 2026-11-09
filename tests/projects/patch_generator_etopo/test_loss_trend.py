@@ -69,7 +69,7 @@ class PatchGeneratorLossTrendTest(unittest.TestCase):
             config = PatchGeneratorConfig(
                 z_level=0, num_steps=10, minimum_steps=4, loss_lookback_steps=2,
                 encoder_layer_specs="c8/k3 c4/k3 c2/k3", generator_layer_specs="c8/k3 c4/k3 c1/k1",
-                critic_layer_specs="8/3 4/1", analysis_dir=root, model_dir=root / "models", run_root=root / "runs",
+                critic_layer_specs="c8/k3 c4/k1", analysis_dir=root, model_dir=root / "models", run_root=root / "runs",
             )
             config.patch_mean_pdf_path.parent.mkdir(parents=True, exist_ok=True)
             torch.save(torch.tensor([[-1., 0., 1.], [1., 1., 1.]]), config.patch_mean_pdf_path)

@@ -64,9 +64,9 @@ def run_training_step(device, z_level):
     probes = PatchHyperplanes(count=4, z_level=z_level, patch_size=size).to(device)
     generator = PatchGenerator(z_level=z_level, patch_size=size, patch_deviation_divisor=TERRAIN_STATS[z_level].patch_deviation_divisor).to(device)
     critic_specs = {
-        3: "8/3 4/1",
-        4: "8/3 4/2 4/1",
-        10: "8/3 c4/k2/d2 4/3 4/2 1/1",
+        3: "c8/k3 c4/k1",
+        4: "c8/k3 c4/k2 c4/k1",
+        10: "c8/k3 c4/k2/d2 c4/k3 c4/k2 c1/k1",
     }
     critic = PatchCritic(critic_specs[size]).to(device)
     generator_before = [parameter.detach().clone() for parameter in generator.parameters()]
@@ -106,7 +106,7 @@ def run_training_step(device, z_level):
     assert torch.isfinite(data.drift_loss) and data.drift_loss >= 0
     assert data.generated_drift.shape == (8, 1, 1, 1)
     torch.testing.assert_close(data.generator_loss,
-                               data.clip_range_loss + data.generator_adversarial_loss + data.hyperplane_loss + data.drift_loss)
+                               data.generator_adversarial_loss + data.hyperplane_loss + data.drift_loss)
     assert data.real_probe_scores.shape == data.generated_probe_scores.shape == (8, 4)
     score_count = 9 if size == 10 else 4
     assert data.real_scores.shape == data.fake_scores.shape == (8, score_count)
@@ -125,7 +125,7 @@ def test_critic_l1_penalty_shrinks_large_opposite_scores():
     real = torch.randn(4, 1, 3, 3) * 0.1
     probes = PatchHyperplanes(count=2, z_level=0, patch_size=3)
     generator = PatchGenerator(z_level=0, patch_size=3, patch_deviation_divisor=probes.patch_deviation_divisor.item())
-    critic = PatchCritic("8/3 4/1")
+    critic = PatchCritic("c8/k3 c4/k1")
     with torch.no_grad():
         critic.network[-1].weight.zero_()
         critic.network[-1].bias.copy_(torch.tensor([100., -100., 100., -100.]))

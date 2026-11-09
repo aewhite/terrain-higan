@@ -6,8 +6,7 @@ from unittest.mock import patch
 import pytest
 import torch
 
-from terrain_higan.constants import SYNTHETIC_STD_SCALES
-from terrain_higan.etopo.normalization import scale_patch_deviations
+from terrain_higan.etopo.dct_scaling import real_targets
 from terrain_higan.training import TrainingContext
 from terrain_higan.training.real_patches import SelectRealPatchesStage
 
@@ -24,7 +23,7 @@ def test_selected_reals_preserve_values_means_and_source_order(z_level):
         stage.run(TrainingContext(1, data))
     expected = candidates.detach()
     if z_level > 10:
-        expected = scale_patch_deviations(expected, SYNTHETIC_STD_SCALES[z_level - 11])
+        expected = real_targets(expected, z_level)
     torch.testing.assert_close(
         data.real_patches.flatten(2).sort().values, expected[indices].flatten(2).sort().values,
         rtol=0, atol=0,

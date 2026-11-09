@@ -51,7 +51,7 @@ class PatchCriticTest(unittest.TestCase):
                 self.assertTrue(all(torch.isfinite(parameter.grad).all() for parameter in critic.parameters()))
 
     def test_context_is_passed_unchanged_and_controls_scores(self):
-        critic = PatchCritic("8/3 4/2 4/1").eval()
+        critic = PatchCritic("c8/k3 c4/k2 c4/k1").eval()
         inputs = torch.randn(3, 1, 4, 4)
         targets = torch.tensor([[-1.], [0.], [1.]], requires_grad=True)
         # Nonzero context initialization activates elevation conditioning immediately.
@@ -67,13 +67,13 @@ class PatchCriticTest(unittest.TestCase):
         self.assertGreater(targets.grad.abs().sum().item(), 0)
 
     def test_explicit_layer_specs_and_cli_configuration(self):
-        for size, specs in ((3, "8/3 4/1"), (10, "8/3 8/3 4/3 4/3 4/2 4/1")):
+        for size, specs in ((3, "c8/k3 c4/k1"), (10, "c8/k3 c8/k3 c4/k3 c4/k3 c4/k2 c4/k1")):
             critic = PatchCritic(specs)
             self.assertEqual(tuple(critic(torch.randn(1, 1, size, size), torch.zeros(1, 1)).shape), (1, 4))
         from terrain_higan.projects.patch_generator_etopo import train
         with patch.object(train, "train_patch_generator") as launch:
-            train.main(["--critic-layer-specs", "12/3 4/1"])
-            self.assertEqual(launch.call_args.args[0].critic_layer_specs, "12/3 4/1")
+            train.main(["--critic-layer-specs", "c12/k3 c4/k1"])
+            self.assertEqual(launch.call_args.args[0].critic_layer_specs, "c12/k3 c4/k1")
             train.main(["--z-level", "20"])
             config = launch.call_args.args[0]
             critic = PatchCritic(config.critic_layer_specs)
@@ -82,7 +82,7 @@ class PatchCriticTest(unittest.TestCase):
             self.assertEqual(tuple(critic(inputs, targets).shape), (1, expected_count))
 
     def test_dilated_spatial_scores_are_all_returned_and_receive_gradients(self):
-        specs = "8/3 c4/k2/d2 1/1"
+        specs = "c8/k3 c4/k2/d2 c1/k1"
         PatchGeneratorConfig(z_level=5, critic_layer_specs=specs)  # 8x8 -> 4x4 scores.
         critic = PatchCritic(specs)
         scores = critic(torch.randn(2, 1, 8, 8), torch.zeros(2, 1))
@@ -91,24 +91,24 @@ class PatchCriticTest(unittest.TestCase):
         torch.testing.assert_close(critic.network[-1].bias.grad, torch.tensor([32.]))
 
     def test_no_score_channel_is_discarded(self):
-        critic = PatchCritic("8/3 4/1")
+        critic = PatchCritic("c8/k3 c4/k1")
         scores = critic(torch.randn(2, 1, 3, 3), torch.zeros(2, 1))
         scores.sum().backward()
         torch.testing.assert_close(critic.network[-1].bias.grad, torch.full((4,), 2.))
 
     def test_first_context_layer_honors_its_configured_dilation(self):
-        specs = "c8/k3/d2 4/1"
+        specs = "c8/k3/d2 c4/k1"
         PatchGeneratorConfig(z_level=3, critic_layer_specs=specs)  # 6x6 -> 2x2 scores.
         critic = PatchCritic(specs)
         self.assertEqual(critic.first_layer.conv.dilation, (2, 2))
         self.assertEqual(tuple(critic(torch.randn(2, 1, 6, 6), torch.zeros(2, 1)).shape), (2, 16))
 
     def test_invalid_kernels_channel_reductions_and_spatial_coverage_are_rejected(self):
-        for specs in ("8/4 4/1", "32/3 4/1", "8/3 4/2", "c8/k3/d2 4/1", ""):
+        for specs in ("c8/k4 c4/k1", "c32/k3 c4/k1", "c8/k3 c4/k2", "c8/k3/d2 c4/k1", ""):
             with self.subTest(specs=specs), self.assertRaises(ValueError):
                 PatchGeneratorConfig(z_level=0, critic_layer_specs=specs)
         with self.assertRaises(ValueError):
-            PatchGeneratorConfig(z_level=0, critic_layer_specs="8/3 c4/k2/d2 1/1")
+            PatchGeneratorConfig(z_level=0, critic_layer_specs="c8/k3 c4/k2/d2 c1/k1")
 
     def test_strided_context_and_tail_use_the_configured_stride(self):
         specs = "c8/k3/s2 c4/k2/s2 c1/k1"

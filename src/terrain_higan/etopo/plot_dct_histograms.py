@@ -31,6 +31,7 @@ import numpy as np
 
 from terrain_higan.etopo.dataloader import DEFAULT_ETOPO_BASE_DIR
 from terrain_higan.etopo.normalization import normalize_elevation
+from terrain_higan.etopo.dct_scaling import dct_coefficients as _dct_coefficients
 from terrain_higan.paths import DEFAULT_RUNS_DIR
 
 PATCH_SIZE = 10
@@ -42,13 +43,7 @@ LOG_MAX = 5.0
 
 def dct_coefficients(patches: np.ndarray) -> np.ndarray:
     """Signed orthonormal DCT-II coefficients over both spatial axes."""
-    positions = np.arange(PATCH_SIZE) + 0.5
-    frequencies = np.arange(PATCH_SIZE)[:, None]
-    basis = np.cos(np.pi / PATCH_SIZE * frequencies * positions)
-    basis *= np.sqrt(2 / PATCH_SIZE)
-    basis[0] /= np.sqrt(2)
-    coefficients = basis @ patches.astype(np.float64) @ basis.T
-    return coefficients.astype(np.float32)
+    return _dct_coefficients(patches).astype(np.float32)
 
 
 def load_coefficients(base_dir: Path, zoom: int, max_patches: int) -> np.ndarray:

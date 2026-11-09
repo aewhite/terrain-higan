@@ -173,9 +173,9 @@ const vm = require("node:vm");
   );
   controller.reset("1");
   const deepest = Math.max(...controller.sequence.map((node) => node.depth + 2));
-  assert.equal(deepest, 10, "physical-pixel selection reaches the z10 model");
+  assert.equal(deepest, api.MAX_ZOOM, "physical-pixel selection reaches the highest enabled model");
   assert(controller.sequence.length < 2500, "close-up culling remains local");
-  console.log("z10 desired tiles", controller.sequence.length);
+  console.log("deepest desired tiles", controller.sequence.length);
   renderer.setView(20, -25, 250000);
   renderer.pendingAltitude = null;
   controller.update();
@@ -253,7 +253,7 @@ const vm = require("node:vm");
         );
   }
   console.log(
-    "Globe grab direction, zoom sensitivity, ground collision, clipping, z10 selection, DPR and deep culling passed",
+    "Globe grab direction, zoom sensitivity, ground collision, clipping, z19 selection, DPR and deep culling passed",
   );
 })().catch((error) => {
   console.error(error);

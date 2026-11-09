@@ -48,7 +48,7 @@ class DistributionTests(unittest.TestCase):
             for z in range(1, 21):
                 label = f"z{z}s" if z > 10 else f"z{z}"
                 (weights / f"zn_map_upscaler/{label}/latest/dataset_stats.json").write_text(
-                    json.dumps({"format_version": 2, "stats": asdict(TERRAIN_STATS[z])})
+                    json.dumps({"format_version": 3, "stats": asdict(TERRAIN_STATS[z])})
                 )
             stage = root / "stage"
             stage.mkdir()

@@ -48,14 +48,21 @@ const vm = require("node:vm");
     const walk = new PlanarWalk(renderer, controller, () => {});
     walk.enter();
     controller.update();
-    assert.equal(Math.max(...walk.selection.leaves.map((node) => node.depth)), 10);
-    assert(walk.selection.leaves.length < 6000, "z10 refinement keeps the scene bounded");
+    assert.equal(
+      Math.max(...walk.selection.leaves.map((node) => node.depth)),
+      api.globe.WALK_MAX_LEVEL,
+    );
+    assert(walk.selection.leaves.length < 6000, "z14 refinement keeps the scene bounded");
     assert(walk.selection.leaves.some((node) => node.depth < walk.maxDepth()));
     assert.equal(api.metersPerPixel(walk.maxDepth()), api.metersPerPixel(api.globe.WALK_MAX_LEVEL));
 
     for (const node of walk.selection.leaves)
       if (walk.distance(node.bounds).nearest <= api.globe.WALK_FINE_RADIUS)
-        assert.equal(node.depth, 10, "z10 covers the area around the entry point");
+        assert.equal(
+          node.depth,
+          api.globe.WALK_MAX_LEVEL,
+          "z14 covers the area around the entry point",
+        );
     for (const node of walk.selection.leaves) {
       const spacing = api.metersPerPixel(node.depth);
       const values = new Float32Array(68 * 68),
@@ -90,7 +97,7 @@ const vm = require("node:vm");
       "distant mountains are not clipped at the detail radius",
     );
     for (const tile of renderer.patchTiles.values()) {
-      assert(tile.source.level <= 10, "walking uses no models above z10");
+      assert(tile.source.level <= api.globe.WALK_MAX_LEVEL, "walking uses no models above z14");
       assert.equal(tile.waterMesh.geometry.index.count, tile.mesh.userData.segments ** 2 * 6);
     }
     assert(Math.abs(renderer.camera.position.y * RADIUS - 102) < 0.001);

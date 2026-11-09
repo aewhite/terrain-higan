@@ -28,6 +28,7 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
       return;
     }
     const result = await page.evaluate(async () => {
+      await import("./terrain-common.js");
       const { bundle } = await (await fetch("./assets/models/manifest.json")).json();
       let id = 0;
       const request = (worker, zoom, x = -65, y = -65, width = 130, height = 130) =>
@@ -65,7 +66,7 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
         const started = performance.now();
         try {
           let metrics;
-          for (let zoom = 0; zoom <= 10; zoom++) {
+          for (let zoom = 0; zoom <= TerrainHiGAN.MAX_ZOOM; zoom++) {
             const tile = await request(worker, zoom);
             if (tile.provider.name !== "webgpu") throw new Error(`z${zoom} did not use WebGPU`);
             const values = new Float32Array(tile.elevations);

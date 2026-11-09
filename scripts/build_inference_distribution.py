@@ -57,13 +57,13 @@ def stage_project(stage: Path, weights_dir: Path, license_file: Path | None = No
         target.mkdir(parents=True)
         if zoom == 0:
             metadata = json.loads((weights_dir / "z0_generator/latest/metadata.json").read_text())
-            (target / "stats.json").write_text(json.dumps({"format_version": 2, "stats": metadata["dataset_stats"]}))
+            (target / "stats.json").write_text(json.dumps({"format_version": 3, "stats": metadata["dataset_stats"]}))
         else:
             label = f"z{zoom}" if zoom <= 10 else f"z{zoom}s"
             shutil.copy2(weights_dir / "zn_map_upscaler" / label / "latest/dataset_stats.json", target / "stats.json")
     models = package / "models"
     models.mkdir()
-    for name in ("__init__.py", "builders.py", "upscaling.py", "soft_clipper.py"):
+    for name in ("__init__.py", "builders.py", "upscaling.py", "responsive_clipper.py"):
         shutil.copy2(ROOT / "src/terrain_higan/models" / name, models / name)
     demos = package / "demos"
     demos.mkdir()
@@ -108,7 +108,7 @@ def inspect_wheel(wheel: Path) -> None:
             if name.startswith("terrain_higan/") and not (
                 name in {"terrain_higan/__init__.py", "terrain_higan/constants.py", "terrain_higan/dataset_stats.py", "terrain_higan/paths.py", "terrain_higan/demos/__init__.py"}
                 or name.startswith("terrain_higan/inference/")
-                or name in {"terrain_higan/models/__init__.py", "terrain_higan/models/builders.py", "terrain_higan/models/upscaling.py", "terrain_higan/models/soft_clipper.py"}
+                or name in {"terrain_higan/models/__init__.py", "terrain_higan/models/builders.py", "terrain_higan/models/upscaling.py", "terrain_higan/models/responsive_clipper.py"}
                 or name.startswith("terrain_higan/demos/map_to_image/")
             ):
                 raise ValueError(f"Unexpected package file in wheel: {name}")

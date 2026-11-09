@@ -62,7 +62,7 @@ def test_export_rejects_a_zoom_different_from_the_model(tmp_path):
 
 
 @pytest.mark.parametrize("z_level", (0, 1, 3, 10, 11, 20))
-def test_exports_preserve_soft_compressed_out_of_range_elevations(tmp_path, z_level):
+def test_exports_preserve_responsively_clipped_elevations(tmp_path, z_level):
     from onnx.reference import ReferenceEvaluator
     size = PATCH_SIZES[z_level]
     model = PatchGenerator(z_level=z_level, patch_size=size, patch_deviation_divisor=0.1)

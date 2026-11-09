@@ -182,7 +182,7 @@ def test_resource_cli_controls_reach_upscaler_config(monkeypatch):
         "--device", "cuda:1", "--input-maps-per-batch", "1024",
         "--patches-per-batch", "128",
         "--input-map-loading-workers", "1", "--input-map-generation-batch-size", "64",
-        "--model-layer-specs", "8/3 c8/k3/d2 shuffle/2 4/3 2/3 1/1",
+        "--model-layer-specs", "c8/k3 c8/k3/d2 shuffle/2 c4/k3 c2/k3 c1/k1",
     ])
     config = launch.call_args.args[0]
     assert config.device == "cuda:1"
@@ -190,7 +190,7 @@ def test_resource_cli_controls_reach_upscaler_config(monkeypatch):
     assert config.patches_per_batch == 128
     assert config.input_map_loading_workers == 1
     assert config.input_map_generation_batch_size == 64
-    assert config.model_layer_specs == "8/3 c8/k3/d2 shuffle/2 4/3 2/3 1/1"
+    assert config.model_layer_specs == "c8/k3 c8/k3/d2 shuffle/2 c4/k3 c2/k3 c1/k1"
 
 
 @pytest.mark.parametrize("selected_count", [0, -1, 9])
@@ -225,7 +225,7 @@ def test_upscaler_cli_uses_config_defaults_and_explicit_level_overrides(monkeypa
     assert config.minimum_steps == 12345
 
 
-@pytest.mark.parametrize("source", ["frozen", "real"])
+@pytest.mark.parametrize("source", [None, "frozen", "real"])
 def test_training_cli_forwards_tensorboard_options_and_reference_source(monkeypatch, source):
     from terrain_higan import main
 
@@ -238,15 +238,25 @@ def test_training_cli_forwards_tensorboard_options_and_reference_source(monkeypa
     monkeypatch.setattr(main, "train_patch_generator", patches)
     launch = Mock()
     monkeypatch.setattr(main.tensorboard_helpers, "start_tensorboard_detached", launch)
-    main.main(["--tensorboard-host", "127.0.0.1", "--tensorboard-port", "6013", "--reference-source", source])
+    arguments = ["--tensorboard-host", "127.0.0.1", "--tensorboard-port", "6013"]
+    if source is not None:
+        arguments += ["--reference-source", source]
+    main.main(arguments)
+    source = source or "real"
     launch.assert_called_once_with(host="127.0.0.1", port=6013)
-    assert [call.args[0].z_level for call in patches.call_args_list] == list(range(11))
-    assert [call.args[0].z_level for call in main.train_zn_map_upscaler.call_args_list] == list(range(1, 11))
+    assert [call.args[0].z_level for call in patches.call_args_list] == (list(range(21)) if source == "frozen" else [])
+    assert [call.args[0].z_level for call in main.train_zn_map_upscaler.call_args_list] == list(range(1, 21))
     assert main.train_z0_generator.call_args.kwargs["config"].reference_source == source
     assert all(call.args[0].reference_source == source for call in main.train_zn_map_upscaler.call_args_list)
-    expected = [("stats", 0), ("patches", 0), ("z0", 0)]
-    for z in range(1, 11):
-        expected.extend([("stats", z), ("patches", z), ("upscaler", z)])
+    expected = [("stats", 0)]
+    if source == "frozen":
+        expected.append(("patches", 0))
+    expected.append(("z0", 0))
+    for z in range(1, 21):
+        expected.append(("stats", z))
+        if source == "frozen":
+            expected.append(("patches", z))
+        expected.append(("upscaler", z))
     assert events == expected
 
 
@@ -305,11 +315,11 @@ def test_weight_sync_uses_shared_paths_without_contacting_remote_hosts(
     assert (tmp_path / "node-arguments").read_text().splitlines()[-2:] == ["--weights-dir", destination]
 
 
-def test_weight_sync_excludes_synthetic_upscalers(tmp_path):
+def test_weight_sync_includes_super_levels_through_z19(tmp_path):
     if shutil.which("rsync") is None:
         pytest.skip("rsync unavailable")
     source = tmp_path / "models"
-    for name in ("z0_generator", "zn_map_upscaler/z10", "zn_map_upscaler/z11s", "zn_map_upscaler/z20s"):
+    for name in ("z0_generator", "zn_map_upscaler/z10", "zn_map_upscaler/z11s", "zn_map_upscaler/z12s", "zn_map_upscaler/z13s", "zn_map_upscaler/z19s", "zn_map_upscaler/z20s"):
         directory = source / name / "latest"
         directory.mkdir(parents=True)
         (directory / "weights.onnx").write_bytes(b"model")
@@ -324,5 +334,8 @@ def test_weight_sync_excludes_synthetic_upscalers(tmp_path):
                    env=environment, check=True)
     assert (destination / "z0_generator/latest/weights.onnx").is_file()
     assert (destination / "zn_map_upscaler/z10/latest/weights.onnx").is_file()
-    assert not (destination / "zn_map_upscaler/z11s").exists()
+    assert (destination / "zn_map_upscaler/z11s/latest/weights.onnx").is_file()
+    assert (destination / "zn_map_upscaler/z12s/latest/weights.onnx").is_file()
+    assert (destination / "zn_map_upscaler/z13s/latest/weights.onnx").is_file()
+    assert (destination / "zn_map_upscaler/z19s/latest/weights.onnx").is_file()
     assert not (destination / "zn_map_upscaler/z20s").exists()

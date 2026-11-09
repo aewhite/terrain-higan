@@ -17,13 +17,13 @@ def export_test_weights(output: Path):
     torch.set_num_threads(1)
     torch.manual_seed(17)
     stats = [TerrainStats(z, -2000 + 10 * z, 2400 + 20 * z, 0.1, 0.2,
-                          100, -3, 4, -1, 1) for z in range(21)]
+                          100, -3, 4, -1, 1, -2, 2) for z in range(21)]
     normalization = ElevationNormalization(stats[0].elevation_mean_m, stats[0].elevation_std_m)
     export_z0_generator(
         Z0Generator(stats=stats[0], normalization=normalization), Z0GeneratorConfig(),
         output_dir=output / "z0_generator/latest", update_latest=False,
     )
-    for z in range(1, 11):
+    for z in range(1, 20):
         config = ZnUpscalerConfig(z_level=z)
         model = ZnUpscalerModel(
             z_level=z, stats=stats[z], normalization=normalization,

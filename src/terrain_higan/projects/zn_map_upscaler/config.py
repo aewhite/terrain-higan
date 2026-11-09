@@ -63,13 +63,12 @@ class ZnUpscalerConfig:
     adam_betas: tuple[float, float] = (0.0, 0.9)
     generator_hyperplane_loss_weight: float = DEFAULT_HYPERPLANE_LOSS_WEIGHT
     generator_residual_bounds_loss_weight: float = 1.00
-    # Legacy name: this weight now applies to whole-map residual means.
-    generator_residual_block_mean_loss_weight: float = 0.1
+    generator_residual_map_mean_loss_weight: float = 0.1
     generator_parent_mean_loss_weight: float = 0.1
     critic_center_loss_weight: float = 1.0
     critic_l1_loss_weight: float = 0.01
     base_dir: Path = DEFAULT_ETOPO_BASE_DIR
-    reference_source: str = "frozen"
+    reference_source: str = "real"
     patch_generator_path: Path | None = None
     patch_mean_pdf_path: Path | None = None
     inverse_pdf_weight_central_fraction: float = 0.95

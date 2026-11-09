@@ -9,11 +9,10 @@ import torch.nn as nn
 import torch.nn.functional as functional
 
 from terrain_higan.constants import TERRAIN_STATS, upscaler_sin_cos_frequencies
-from terrain_higan.models.soft_clipper import SoftClipper
+from terrain_higan.models.responsive_clipper import ResponsiveClipper
 from terrain_higan.models import deep_conv2d
 from terrain_higan.models.upscaling import (
     build_upscaler_network,
-    mean_preserving_bilinear_2x,
 )
 
 from .constants import UPSCALER_SHRINK
@@ -26,7 +25,7 @@ class Z0Generator(nn.Module):
         self.finalization_network = deep_conv2d(129, "c64/k3 c16/k3 c4/k1 c1/k1", activation=nn.LeakyReLU)[:-1]
         self.stats = stats = TERRAIN_STATS[0] if stats is None else stats
         self.normalization = load_elevation_normalization() if normalization is None else normalization
-        self.global_clipper = SoftClipper(stats.dataset_minimum_value, stats.dataset_maximum_value)
+        self.global_clipper = ResponsiveClipper(stats.dataset_minimum_value, stats.dataset_maximum_value)
 
     def forward(self, noise: torch.Tensor) -> torch.Tensor:
         noise = torch.clamp(noise, -5.0, 5.0)
@@ -56,8 +55,8 @@ class Upscaler(nn.Module):
         self.stats = stats = TERRAIN_STATS[checkpoint_zoom] if stats is None else stats
         self.normalization = load_elevation_normalization() if normalization is None else normalization
         self.residual_divisor = stats.residual_divisor
-        self.global_clipper = SoftClipper(stats.dataset_minimum_value, stats.dataset_maximum_value)
-        self.residual_clipper = SoftClipper(
+        self.global_clipper = ResponsiveClipper(stats.dataset_minimum_value, stats.dataset_maximum_value)
+        self.residual_clipper = ResponsiveClipper(
             math.asinh(stats.dataset_minimum_raw_residual / stats.residual_divisor),
             math.asinh(stats.dataset_maximum_raw_residual / stats.residual_divisor),
         )
@@ -79,11 +78,5 @@ class Upscaler(nn.Module):
         upscaled_input = functional.interpolate(input_map, scale_factor=2, mode="nearest")
         residual = torch.sinh(self.residual_clipper(normalized_residual)) * self.residual_divisor
         halo = UPSCALER_SHRINK // 2
-        parent = mean_preserving_bilinear_2x(input_map)[..., halo:-halo, halo:-halo]
-        # Residual statistics measure every change relative to the nearest-upscaled parent.
-        reference_parent = upscaled_input[
-            ..., halo:-halo, halo:-halo
-        ]
-        residual = residual + (parent - reference_parent)
-        parent = reference_parent
+        parent = upscaled_input[..., halo:-halo, halo:-halo]
         return self.global_clipper(parent + residual)

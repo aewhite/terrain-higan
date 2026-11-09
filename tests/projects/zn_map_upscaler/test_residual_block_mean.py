@@ -6,23 +6,21 @@ import torch.nn.functional as F
 
 from terrain_higan.constants import TERRAIN_STATS
 from terrain_higan.etopo.normalization import (
-    SYNTHETIC_STD_SCALES,
     denormalize_residuals,
     level_elevation_clip_range,
     normalize_residuals,
 )
-from terrain_higan.models.upscaling import mean_preserving_bilinear_2x
 from terrain_higan.projects.zn_map_upscaler.models import ZnUpscalerModel
 from terrain_higan.projects.zn_map_upscaler.stages import (
     ZnUpscalerStepData,
     ZnUpscalerTensorBoardStage,
-    residual_block_mean_loss,
+    residual_map_mean_loss,
     parent_mean_loss,
 )
 from terrain_higan.training import TrainingContext
 
 
-class ResidualBlockMeanTest(unittest.TestCase):
+class ResidualMapMeanTest(unittest.TestCase):
     def test_parent_mean_alignment_detail_local_biases_and_gradients(self) -> None:
         parents = torch.arange(30.0).reshape(1, 1, 5, 6).expand(4, -1, -1, -1)
         input_map = F.pad(parents, (4, 4, 4, 4), value=999.).requires_grad_()
@@ -49,33 +47,33 @@ class ResidualBlockMeanTest(unittest.TestCase):
 
     def test_zero_sum_detail_and_opposing_local_biases(self) -> None:
         detail = torch.tensor([[[[3.0, -1.0], [-1.0, -1.0]]]])
-        self.assertEqual(residual_block_mean_loss(detail, 0.5).item(), 0.0)
+        self.assertEqual(residual_map_mean_loss(detail, 0.5).item(), 0.0)
         biased = torch.cat((detail + 1.0, detail - 1.0), dim=-1)
         self.assertEqual(biased.mean().item(), 0.0)
-        self.assertEqual(residual_block_mean_loss(biased, 0.5).item(), 0.0)
+        self.assertEqual(residual_map_mean_loss(biased, 0.5).item(), 0.0)
         repeated = biased.repeat(3, 1, 2, 4)
-        torch.testing.assert_close(residual_block_mean_loss(repeated, 0.5), torch.tensor(0.0))
+        torch.testing.assert_close(residual_map_mean_loss(repeated, 0.5), torch.tensor(0.0))
 
     def test_opposing_patch_biases_do_not_cancel_across_batch(self) -> None:
         residuals = torch.stack((torch.ones(1, 4, 6), -torch.ones(1, 4, 6)))
         residuals.requires_grad_()
-        loss = residual_block_mean_loss(residuals, 0.5)
+        loss = residual_map_mean_loss(residuals, 0.5)
         self.assertEqual(loss.item(), 4.0)
         gradient, = torch.autograd.grad(loss, residuals)
         torch.testing.assert_close(gradient[0], torch.full((1, 4, 6), 1 / 6))
         torch.testing.assert_close(gradient[1], torch.full((1, 4, 6), -1 / 6))
         repeated = residuals.detach().repeat(3, 1, 2, 4)
-        self.assertEqual(residual_block_mean_loss(repeated, 0.5).item(), 4.0)
+        self.assertEqual(residual_map_mean_loss(repeated, 0.5).item(), 4.0)
 
     def test_loss_uses_linear_residuals_after_inverse_sinh(self) -> None:
         transformed = torch.tensor([[[[2.0, -1.0], [-1.0, 0.0]]]])
         self.assertEqual(transformed.sum().item(), 0.0)
         divisor = TERRAIN_STATS[5].residual_divisor
         residuals = denormalize_residuals(transformed, 5)
-        self.assertGreater(residual_block_mean_loss(residuals, divisor).item(), 0.0)
+        self.assertGreater(residual_map_mean_loss(residuals, divisor).item(), 0.0)
         linear = torch.tensor([[[[3.0, -1.0], [-1.0, -1.0]]]]) * divisor
         self.assertNotEqual(normalize_residuals(linear, 5).sum().item(), 0.0)
-        torch.testing.assert_close(residual_block_mean_loss(linear, divisor), torch.tensor(0.0), atol=1e-12, rtol=0)
+        torch.testing.assert_close(residual_map_mean_loss(linear, divisor), torch.tensor(0.0), atol=1e-12, rtol=0)
 
     def test_zoom_scaling_and_gradients_through_sinh(self) -> None:
         reference = torch.tensor([[[[2.0, -1.0], [-1.0, 0.0]]]])
@@ -83,7 +81,7 @@ class ResidualBlockMeanTest(unittest.TestCase):
         for z_level in (5, 10, 20):
             transformed = reference.clone().requires_grad_()
             residuals = denormalize_residuals(transformed, z_level)
-            loss = residual_block_mean_loss(residuals, TERRAIN_STATS[z_level].residual_divisor)
+            loss = residual_map_mean_loss(residuals, TERRAIN_STATS[z_level].residual_divisor)
             gradient, = torch.autograd.grad(loss, transformed)
             self.assertTrue(torch.isfinite(gradient).all())
             self.assertTrue((gradient != 0).all())
@@ -107,7 +105,7 @@ class ResidualBlockMeanTest(unittest.TestCase):
         residuals, output_map = model(input_map, torch.zeros(1, 4, 12, 15)).split(1, dim=1)
         parent_map = input_map[..., 4:-4, 4:-4]
         learned_residual = denormalize_residuals(torch.tensor(1.0), 20)
-        expected_parent = mean_preserving_bilinear_2x(input_map)[..., 8:-8, 8:-8]
+        expected_parent = F.interpolate(input_map, scale_factor=2, mode="nearest")[..., 8:-8, 8:-8]
         reference_parent = F.interpolate(input_map, scale_factor=2, mode="nearest")[..., 8:-8, 8:-8]
         expected_residuals = learned_residual + (expected_parent - reference_parent)
         torch.testing.assert_close(residuals, expected_residuals, rtol=0, atol=0)
@@ -126,8 +124,8 @@ class ResidualBlockMeanTest(unittest.TestCase):
         data.output_map = output_map.detach()
         for name in (
                 "generator_loss", "generator_adversarial_loss", "generator_hyperplane_loss",
-                "generator_residual_bounds_loss", "generator_residual_block_mean_loss",
-                "generator_residual_block_mean_loss_weighted", "critic_loss",
+                "generator_residual_bounds_loss", "generator_residual_map_mean_loss",
+                "generator_residual_map_mean_loss_weighted", "critic_loss",
                 "generator_parent_mean_loss",
                 "critic_adversarial_loss", "critic_center_loss", "critic_l1_loss",
         ):

@@ -96,13 +96,20 @@ const vm = require("node:vm");
     walk.selection.leaves.length < 6000,
     "scene has a bounded detailed disk and coarse backdrop",
   );
-  assert.equal(globe.WALK_MAX_LEVEL, 10);
-  assert.equal(Math.max(...walk.selection.leaves.map((node) => node.depth + 2)), 10);
+  assert.equal(globe.WALK_MAX_LEVEL, 14);
+  assert.equal(
+    Math.max(...walk.selection.leaves.map((node) => node.depth + 2)),
+    api.globe.WALK_MAX_LEVEL,
+  );
   assert(walk.selection.leaves.some((node) => node.depth < walk.maxDepth()));
 
   for (const node of walk.selection.leaves)
     if (walk.distance(node.bounds).nearest <= globe.WALK_FINE_RADIUS)
-      assert.equal(node.depth + 2, 10, "z10 covers the area around the entry point");
+      assert.equal(
+        node.depth + 2,
+        api.globe.WALK_MAX_LEVEL,
+        "z14 covers the area around the entry point",
+      );
   const anchor = walk.anchor.clone();
   const north = new THREE.Vector3(0, 1, 0).addScaledVector(anchor, -anchor.y).normalize();
   const east = new THREE.Vector3().crossVectors(north, anchor).normalize();
@@ -144,7 +151,10 @@ const vm = require("node:vm");
   const snapshot = renderer.patchTiles;
   const meshes = [...snapshot.values()].map((tile) => tile.mesh);
   for (const tile of snapshot.values()) {
-    assert(tile.source.level <= 10, "walking never requests models above z10");
+    assert(
+      tile.source.level <= api.globe.WALK_MAX_LEVEL,
+      "walking never requests models above z14",
+    );
     assert.equal(
       tile.waterMesh.geometry.index.count,
       tile.mesh.userData.segments ** 2 * 6,

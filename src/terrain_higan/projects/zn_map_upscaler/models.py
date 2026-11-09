@@ -13,11 +13,10 @@ from terrain_higan.etopo.normalization import (
     apply_sin_cos_filters_at_frequencies,
     denormalize_residuals,
 )
-from terrain_higan.models.soft_clipper import SoftClipper
+from terrain_higan.models.responsive_clipper import ResponsiveClipper
 from terrain_higan.models.upscaling import (
     build_upscaler_network,
     UPSCALER_SHRINK as _CONVOLUTION_SHRINK,
-    mean_preserving_bilinear_2x,
 )
 
 def upscale_input_map_2x(input_map: torch.Tensor) -> torch.Tensor:
@@ -41,8 +40,8 @@ class ZnUpscalerModel(nn.Module):
         self.residual_divisor = stats.residual_divisor
         self.sin_cos_frequencies = (sin_cos_frequencies if sin_cos_frequencies is not None
                                     else upscaler_sin_cos_frequencies(stats.patch_deviation_divisor))
-        self.global_clipper = SoftClipper(stats.dataset_minimum_value, stats.dataset_maximum_value)
-        self.residual_clipper = SoftClipper(
+        self.global_clipper = ResponsiveClipper(stats.dataset_minimum_value, stats.dataset_maximum_value)
+        self.residual_clipper = ResponsiveClipper(
             math.asinh(stats.dataset_minimum_raw_residual / stats.residual_divisor),
             math.asinh(stats.dataset_maximum_raw_residual / stats.residual_divisor),
         )
@@ -61,22 +60,10 @@ class ZnUpscalerModel(nn.Module):
             self.residual_clipper(normalized_residuals), self._z_level, residual_scale=self.residual_divisor,
         )
         crop_size = _CONVOLUTION_SHRINK // 2
-        base_input_map = mean_preserving_bilinear_2x(input_map)[
-            ..., crop_size:-crop_size, crop_size:-crop_size
-        ]
-        # Residual statistics measure every change relative to the nearest-upscaled parent.
         reference_input_map = upscaled_input_map[
             ..., crop_size:-crop_size, crop_size:-crop_size
         ]
-        denormalized_residuals = denormalized_residuals + (
-            base_input_map - reference_input_map
-        )
         output_map = self.global_clipper(reference_input_map + denormalized_residuals)
         if self.training:
             return torch.cat((denormalized_residuals, output_map), dim=1)
         return output_map
-
-    def clip_range_loss(self, real: torch.Tensor) -> torch.Tensor:
-        parent = F.interpolate(F.avg_pool2d(real, 2, 2), scale_factor=2, mode="nearest")
-        residual = torch.asinh((real - parent) / self.residual_divisor)
-        return self.global_clipper.range_loss(real) + self.residual_clipper.range_loss(residual)

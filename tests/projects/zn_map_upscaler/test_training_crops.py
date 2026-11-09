@@ -20,7 +20,7 @@ from terrain_higan.projects.zn_map_upscaler.stages import (
     ZnUpscalerTensorBoardStage,
     ZnUpscalerTrainStage,
     render_preview_tiled,
-    residual_block_mean_loss,
+    residual_map_mean_loss,
 )
 from terrain_higan.training import TrainingContext
 from terrain_higan.training.patch_hyperplanes import PatchHyperplanes, sorted_hyperplane_loss
@@ -151,9 +151,6 @@ class ZnUpscalerTrainingCropsTest(unittest.TestCase):
                 values[..., 2:8, 3:9] = torch.linspace(-0.4, 0.7, 36).reshape(6, 6)
                 self.values = torch.nn.Parameter(values)
 
-            def clip_range_loss(self, real):
-                return real.new_zeros(())
-
             def forward(self, input_map, noise):
                 residuals = self.values.expand(input_map.shape[0], -1, -1, -1)
                 return torch.cat((residuals, residuals * 0.3), dim=1)
@@ -162,7 +159,7 @@ class ZnUpscalerTrainingCropsTest(unittest.TestCase):
         model = RegionModel()
         gradients = []
         model.values.register_hook(lambda gradient: gradients.append(gradient.detach().clone()))
-        critic = PatchCritic("4/3 2/1")
+        critic = PatchCritic("c4/k3 c2/k1")
         probes = PatchHyperplanes(count=4, z_level=1, patch_size=4)
         data = ZnUpscalerStepData()
         data.real_patches = torch.randn(2, 1, 4, 4) * 0.1
@@ -180,7 +177,7 @@ class ZnUpscalerTrainingCropsTest(unittest.TestCase):
             probes=probes,
             patch_size=4, patches_per_batch=2,
             hyperplane_loss_weight=0.7, residual_bounds_loss_weight=0.4,
-            residual_block_mean_loss_weight=0.3, residual_limits=(-0.1, 0.1),
+            residual_map_mean_loss_weight=0.3, residual_limits=(-0.1, 0.1),
             critic_center_loss_weight=1., critic_l1_loss_weight=0.01, parent_mean_loss_weight=0.1,
         )
         with patch("torch.randint", return_value=torch.ones(2, dtype=torch.long)):
@@ -199,13 +196,13 @@ class ZnUpscalerTrainingCropsTest(unittest.TestCase):
                                                 probes(probes.normalize(data.real_patches)))
         torch.testing.assert_close(data.generator_hyperplane_loss, expected_probe)
         torch.testing.assert_close(
-            data.generator_residual_block_mean_loss,
-            residual_block_mean_loss(expected_full_residuals, TERRAIN_STATS[1].residual_divisor),
+            data.generator_residual_map_mean_loss,
+            residual_map_mean_loss(expected_full_residuals, TERRAIN_STATS[1].residual_divisor),
         )
         torch.testing.assert_close(
             data.generator_loss,
             data.generator_adversarial_loss + 0.7 * data.generator_hyperplane_loss
-            + 0.4 * expected_bounds + 0.3 * data.generator_residual_block_mean_loss
+            + 0.4 * expected_bounds + 0.3 * data.generator_residual_map_mean_loss
             + 0.1 * data.generator_parent_mean_loss,
         )
         torch.testing.assert_close(
@@ -223,7 +220,7 @@ class ZnUpscalerTrainingCropsTest(unittest.TestCase):
         expected_gradient[..., 3:7, 4:8] = 0
         torch.testing.assert_close(gradient, expected_gradient)
 
-    def test_bilinear_crop_diagnostics_align_with_the_metric_parent(self):
+    def test_nearest_crop_diagnostics_align_with_the_metric_parent(self):
         torch.manual_seed(7)
         model = ZnUpscalerModel(z_level=11, layer_specs="c8/k3 c8/k3/d2 shuffle/2 c4/k3 c2/k3 c1/k1")
         data = ZnUpscalerStepData()
@@ -234,8 +231,8 @@ class ZnUpscalerTrainingCropsTest(unittest.TestCase):
         data.output_map = center_crop(output, 12).detach()
         for name in (
             "generator_loss", "generator_adversarial_loss", "generator_hyperplane_loss",
-            "generator_residual_bounds_loss", "generator_residual_block_mean_loss",
-            "generator_residual_block_mean_loss_weighted", "critic_loss",
+            "generator_residual_bounds_loss", "generator_residual_map_mean_loss",
+            "generator_residual_map_mean_loss_weighted", "critic_loss",
             "generator_parent_mean_loss",
             "critic_adversarial_loss", "critic_center_loss", "critic_l1_loss",
         ):

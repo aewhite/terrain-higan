@@ -16,7 +16,14 @@ python -m terrain_higan.etopo.generate_dataset_stats 0
 Use the desired z-level as the positional argument. This replaces
 `data/stats/zN/stats.json` and `data/stats/zN/patch_mean_pdf.pt`, including the
 level's mean/std and patch-deviation divisor. Synthetic source/scaling overrides
-are handled internally. Rebuild calibration and retrain after preprocessing changes.
+are handled internally. For z11–z20, generate z11 stats first: that call samples
+2,000,000 patches each from z9 and z10, including all eight rotation/reflection
+orientations, and stores the mean-log DCT shift in z11's existing stats JSON.
+Every synthetic level loads that matrix, multiplies z10 AC coefficients by
+`exp((z - 10) * shift)`, and inverts the DCT while preserving the patch mean.
+No additional calibration files are created. Generate the higher-level stats
+before training their generators. Regenerating z11 stats requires rebuilding all
+higher stats and retraining affected generators/upscalers and their map pools.
 
 Each selected real patch supplies its mean elevation as the generator condition.
 Before training, each selected real patch independently receives one of the eight
@@ -49,7 +56,7 @@ initialization; the encoder starts receiving gradients once generator modulation
 weights learn to use it.
 
 Inverse sinh outputs are centered in elevation space before adding the requested
-mean. Learned soft compression acts on residual predictions and the composed elevation patch.
+mean. Fixed responsive clipping acts on residual predictions and the composed elevation patch.
 Target elevations and elevation outputs use shared z0-normalized units,
 not meters. Noise remains unit Gaussian.
 
@@ -59,7 +66,7 @@ Training uses an ELU critic objective:
 real/generated probe-score columns (weight 0.1), and a drift loss on the per-patch mean removed
 after inverse sinh: `mean((drift / patch_deviation_divisor)**2)`. Its configurable
 weight defaults to 1.0. Mean correction enforces the requested patch mean before
-global soft compression, while this loss penalizes the offset it would otherwise hide.
+global responsive clipping, while this loss penalizes the offset it would otherwise hide.
 Each batch draws fresh unit-length hyperplane directions and calibrates projection
 means and standard deviations on that batch's real references. Both populations
 use the same directions and statistics, with a projection std floor of `1e-4`.
@@ -96,8 +103,7 @@ quoted string of `cCHANNELS/kKERNEL[/sSTRIDE][/dDILATION]` entries. The first en
 elevation-conditioned `ContextAwareConv2d`; `deep_conv2d` builds the remaining
 layers, leaving the final score channels linear. Prefix fields may appear in any
 order; stride and dilation default to 1, including on the context-aware layer.
-Legacy positional `channels/kernel[/stride[/dilation]]` entries are also accepted;
-the third positional number now specifies stride, not dilation. Spatial kernels are 3x3
+Spatial kernels are 3x3
 or 2x2, with a 1x1 score tail and no channel reduction greater than 4x.
 The selected kernels and dilations must fit the patch; spatial score maps are
 allowed and every output position is retained. The critic consumes normalized
@@ -120,23 +126,17 @@ supported. Every score participates in the existing mean adversarial losses.
 Convolution-token parsing is shared with `deep_conv2d` through
 `terrain_higan.models.builders.parse_conv2d_layer_spec`.
 
-Generators use learned soft ranges: two global bounds for z0, and four bounds
-(global and residual min/max) for patch generators and upscalers. A weight-one
-range MSE fits detached current real-batch extrema. Global targets are individual
-pixel elevations in shared z0-normalized units. Patch-generator residual targets
-are asinh-normalized deviations from the patch mean; upscaler residual targets
-are asinh-normalized differences from the real patch's nearest-upsampled 2x2
-pooled parent. Bounds receive gradients only from this MSE, not other losses.
-TensorBoard records `loss/clip_range`.
+Generators use responsive clipping with fixed bounds measured during dataset
+stats generation. Pixel bounds use the level’s observed normalized elevation
+extrema. Patch-generator residual bounds use the asinh-transformed patch-deviation
+extrema; upscaler residual bounds use the asinh-transformed training-residual
+extrema. All bounds use shared z0 units and are saved as model buffers.
 
-Soft clipping leaves the learned interval unchanged. Above the upper bound `b`,
-it returns `b + s * log1p((x - b) / s)`, with a mirrored lower tail and
-`s = 0.01 * (max - min)` (floored at dtype epsilon for a collapsed range).
-This is monotonic, unbounded, continuous with slope one at each boundary, and
-keeps out-of-range values beyond the corresponding bound. Residual compression
-occurs before inverse sinh; global compression follows elevation composition.
-Global compression can shift a patch's requested mean. Critic inputs are unrestricted.
-The learned bounds are required checkpoint parameters and are captured in exports.
+The forward pass hard-clamps to these bounds. Outside the range, backward passes
+only gradients that move predictions inward; interior gradients pass unchanged.
+There is no learned-bound MSE or `loss/clip_range`. Stats use format version 3;
+regenerate calibration, rebuild predecessor maps, retrain, and re-export after
+this change. Old learned-soft-clip checkpoints are incompatible.
 
 The default minimum is 50,000 steps, with a hard cap of 500,000 per level. At each
 10,000-step boundary, compare the completed window's mean losses with the
@@ -213,8 +213,8 @@ model; a thin export wrapper keeps these inference files patch-only. Use
 `torch.inference_mode()` with loaded PT2 modules; do not call `.eval()`
 on them.
 
-Checkpoints use format version 4 and store the zoom level, dataset stats, shared
-z0 normalization, architecture, and full state including learned clip bounds.
+Checkpoints use format version 5 and store the zoom level, dataset stats, shared
+z0 normalization, architecture, and full state including fixed responsive clip bounds.
 The loader requires this format. JSON export metadata uses format version 2 and
 records the encoder/generator specs, spatial noise shape, normalization, and
 coordinate orientation and range. The coordinate grid is also saved in checkpoint

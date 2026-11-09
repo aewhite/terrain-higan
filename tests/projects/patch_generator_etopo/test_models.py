@@ -10,10 +10,10 @@ import pytest
 import torch
 from terrain_higan.constants import TERRAIN_STATS
 from terrain_higan.etopo.normalization import (
-    SYNTHETIC_STD_SCALES,
-    scale_patch_deviations,
     level_elevation_clip_range,
 )
+from terrain_higan.etopo.dct_scaling import DCTPatchTransform
+from terrain_higan.dataset_stats import load_dct_log_magnitude_shift
 from terrain_higan.models.zn_training_constants import PATCH_SIZES
 from terrain_higan.projects.patch_generator_etopo.config import PatchGeneratorConfig
 from terrain_higan.projects.patch_generator_etopo.export import load_patch_generator, save_generator_checkpoint
@@ -99,7 +99,7 @@ def test_target_sources_and_mean_preservation(z_level):
     if z_level <= 10:
         assert actual is patches
     else:
-        torch.testing.assert_close(actual, scale_patch_deviations(patches, SYNTHETIC_STD_SCALES[z_level - 11]))
+        torch.testing.assert_close(actual, DCTPatchTransform(load_dct_log_magnitude_shift(), z_level)(patches))
     torch.testing.assert_close(actual.mean((2, 3)), patches.mean((2, 3)), atol=1e-7, rtol=1e-5)
 
 
@@ -198,7 +198,7 @@ def test_drift_loss_penalizes_the_offset_hidden_by_mean_correction():
     torch.testing.assert_close(patch_drift_loss(opposite, torch.tensor(2.)), torch.tensor(1.))
 
 
-def test_soft_compression_preserves_outside_values_and_normalization():
+def test_responsive_clipping_bounds_predictions_and_preserves_canonical_normalization():
     class FixedPrediction(torch.nn.Module):
         def __init__(self):
             super().__init__()
@@ -213,11 +213,9 @@ def test_soft_compression_preserves_outside_values_and_normalization():
     target = torch.zeros(1, 1)
     patch, normalized, drift = model(torch.zeros(1, *model.noise_shape), target)
     lower, upper = level_elevation_clip_range(0)
-    assert patch.min() < lower and patch.max() > upper
+    assert patch.min() >= lower and patch.max() <= upper
     raw = model.convolutions.prediction.sinh() * model.patch_deviation_divisor
     assert patch.abs().max() < raw.abs().max()
-    # Global compression can shift the corrected mean.
-    assert not torch.allclose(patch.mean((2, 3)), target)
     torch.testing.assert_close(normalized, torch.asinh(
         (patch - patch.mean((2, 3), keepdim=True)) / model.patch_deviation_divisor,
     ))
@@ -226,7 +224,7 @@ def test_soft_compression_preserves_outside_values_and_normalization():
 
 @pytest.mark.parametrize("z_level", range(21))
 @pytest.mark.parametrize("direction", (1., -1.))
-def test_out_of_range_targets_are_soft_compressed_with_gradients(z_level, direction):
+def test_out_of_range_targets_are_clipped_with_only_inward_gradients(z_level, direction):
     size = PATCH_SIZES[z_level]
     model = PatchGenerator(z_level=z_level, patch_size=size, patch_deviation_divisor=0.1)
     with torch.no_grad():
@@ -241,23 +239,26 @@ def test_out_of_range_targets_are_soft_compressed_with_gradients(z_level, direct
     torch.testing.assert_close(patch[1], model.global_clipper(torch.full((1, size, size), upper + 1.)))
     torch.testing.assert_close(normalized, torch.zeros_like(normalized), atol=1e-5, rtol=0)
     (direction * (patch[1].sum() - patch[0].sum())).backward()
-    assert (direction * targets.grad[0] < 0).all()
-    assert (direction * targets.grad[1] > 0).all()
+    if direction > 0:
+        assert (targets.grad[0] < 0).all()
+        assert (targets.grad[1] > 0).all()
+    else:
+        torch.testing.assert_close(targets.grad, torch.zeros_like(targets))
     assert torch.isfinite(targets.grad).all()
 
 
 @pytest.mark.parametrize("z_level", (1, 2, 10, 11, 20))
-def test_checkpoint_zoom_preserves_learned_soft_ranges_and_state_layout(tmp_path, z_level):
+def test_checkpoint_zoom_preserves_fixed_responsive_ranges_and_state_layout(tmp_path, z_level):
     size = PATCH_SIZES[z_level]
     model = PatchGenerator(z_level=z_level, patch_size=size, patch_deviation_divisor=0.1)
     with torch.no_grad():
         for name, parameter in model.named_parameters():
             if "clipper" not in name:
                 parameter.zero_()
-        model.global_clipper.minimum.sub_(0.3)
-        model.global_clipper.maximum.add_(0.4)
-        model.residual_clipper.minimum.sub_(0.5)
-        model.residual_clipper.maximum.add_(0.6)
+        model.global_clipper.min_x.sub_(0.3)
+        model.global_clipper.max_x.add_(0.4)
+        model.residual_clipper.min_x.sub_(0.5)
+        model.residual_clipper.max_x.add_(0.6)
     path = tmp_path / "generator.pt"
     save_generator_checkpoint(model, path, z_level=z_level)
     loaded = load_patch_generator(path, expected_z_level=z_level)

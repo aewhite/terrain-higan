@@ -1,6 +1,6 @@
 # Z0 field generator
 
-Train the continuous field generator after training the z0 patch generator and
+Train the continuous field generator after
 generating its dataset stats (`python -m terrain_higan.etopo.generate_dataset_stats 0`):
 
 ```sh
@@ -10,7 +10,7 @@ python -m terrain_higan.projects.z0_generator.train --device cuda:0
 Training requires CUDA. Inference and export also support CPU. Paths use the
 project roots configured through `terrain_higan.paths` and local overrides.
 
-By default, `--reference-source frozen` generates reference patches with
+With `--reference-source frozen`, generate reference patches with
 `<models>/patch_generator_etopo/z0/latest/generator.pt`. Override this checkpoint
 with `--patch-generator-path`. Each reference gets independent spatial noise and
 a target elevation sampled from the saved z0 patch-mean PDF. The reference model
@@ -21,7 +21,7 @@ Both sources use `stats/z0/stats.json` and `stats/z0/patch_mean_pdf.pt` under
 the data root. Override the PDF with `--patch-mean-pdf-path`. Hyperplane directions
 and their projection moments are generated from each real training batch.
 
-With `--reference-source real`, each step loads 16,384 real candidates from the
+By default, `--reference-source real` loads each step’s 16,384 real candidates from the
 ETOPO root (`--base-dir`) and selects `patches_per_batch` using the
 existing capped inverse-PDF weights to approximately balance patch mean elevations.
 Configure the pool with `--real-candidates-per-batch`, and the weighting with
@@ -36,23 +36,17 @@ pixel elevations and mean without interpolation.
 The field generator uses LeakyReLU throughout its hidden layers and retains its
 convolution geometry and input-noise clamp.
 
-Generators use learned soft ranges: two global bounds for z0, and four bounds
-(global and residual min/max) for patch generators and upscalers. A weight-one
-range MSE fits detached current real-batch extrema. Global targets are individual
-pixel elevations in shared z0-normalized units. Patch-generator residual targets
-are asinh-normalized deviations from the patch mean; upscaler residual targets
-are asinh-normalized differences from the real patch's nearest-upsampled 2x2
-pooled parent. Bounds receive gradients only from this MSE, not other losses.
-TensorBoard records `loss/clip_range`.
+Generators use responsive clipping with fixed bounds measured during dataset
+stats generation. Pixel bounds use the level’s observed normalized elevation
+extrema. Patch-generator residual bounds use the asinh-transformed patch-deviation
+extrema; upscaler residual bounds use the asinh-transformed training-residual
+extrema. All bounds use shared z0 units and are saved as model buffers.
 
-Soft clipping leaves the learned interval unchanged. Above the upper bound `b`,
-it returns `b + s * log1p((x - b) / s)`, with a mirrored lower tail and
-`s = 0.01 * (max - min)` (floored at dtype epsilon for a collapsed range).
-This is monotonic, unbounded, continuous with slope one at each boundary, and
-keeps out-of-range values beyond the corresponding bound. Residual compression
-occurs before inverse sinh; global compression follows elevation composition.
-Global compression can shift a patch's requested mean. Critic inputs are unrestricted.
-The learned bounds are required checkpoint parameters and are captured in exports.
+The forward pass hard-clamps to these bounds. Outside the range, backward passes
+only gradients that move predictions inward; interior gradients pass unchanged.
+There is no learned-bound MSE or `loss/clip_range`. Stats use format version 3;
+regenerate calibration, rebuild predecessor maps, retrain, and re-export after
+this change. Old learned-soft-clip checkpoints are incompatible.
 
 The context network is `c32/k3 c64/k3/d3 c128/k3/d2`, with valid stride-one
 convolutions and a dense 13x13 receptive field. Crop six pixels from each edge
@@ -66,7 +60,7 @@ Output dimensions remain `H-16` by `W-16`, preserving tiled-inference alignment.
 
 Export metadata uses format version 3 and records the context/finalization
 architecture and shared z0 normalization. Train and export the full chain together;
-checkpoints must contain the current architecture and learned bounds.
+checkpoints must contain the current architecture and fixed bounds.
 The shared critic also uses LeakyReLU hidden activations.
 Generated 3x3 crops and reference patches use the same
 mean-centered asinh representation for the shared elevation-conditioned critic

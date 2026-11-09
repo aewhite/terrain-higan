@@ -22,8 +22,8 @@ pytestmark = pytest.mark.export
 class ZnUpscalerExportTest(unittest.TestCase):
     def test_export_preserves_artifacts_interfaces_and_live_model(self) -> None:
         for z_level, layer_specs in (
-            (1, "8/3 c8/k3/d2 shuffle/2 4/3 2/3 1/1"),
-            (11, "8/3 c8/k3/d2 shuffle/2 4/1 3/3 2/3 1/1"),
+            (1, "c8/k3 c8/k3/d2 shuffle/2 c4/k3 c2/k3 c1/k1"),
+            (11, "c8/k3 c8/k3/d2 shuffle/2 c4/k1 c3/k3 c2/k3 c1/k1"),
         ):
             with self.subTest(z_level=z_level), TemporaryDirectory() as directory:
                 model = ZnUpscalerModel(z_level=z_level, layer_specs=layer_specs)

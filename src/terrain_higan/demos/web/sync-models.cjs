@@ -16,7 +16,11 @@ const schema = path.resolve(
   "../lib/onnxjs/ort-schema/protobuf/onnx.js",
 );
 const { onnx } = require(schema);
-const modelNames = ["z0", ...Array.from({ length: 10 }, (_, index) => `z${index + 1}`)];
+const modelNames = [
+  "z0",
+  ...Array.from({ length: 10 }, (_, index) => `z${index + 1}`),
+  ...Array.from({ length: 9 }, (_, index) => `z${index + 11}s`),
+];
 const destinationDir = path.join(__dirname, "assets/models");
 const manifestPath = path.join(destinationDir, "manifest.json");
 
@@ -127,10 +131,11 @@ function syncModels(weightsDir = defaultWeightsDir) {
       fs.renameSync(temporary, destination);
     }
   }
-  // Remove exports left over from when synthetic levels were enabled.
+  // Remove exports for levels outside the enabled model chain.
   for (const file of fs.readdirSync(destinationDir)) {
     const match = /^z(\d+)s?\.onnx$/.exec(file);
-    if (match && Number(match[1]) > 10) fs.unlinkSync(path.join(destinationDir, file));
+    if (match && !modelNames.includes(file.slice(0, -5)))
+      fs.unlinkSync(path.join(destinationDir, file));
   }
   const temporaryManifest = `${manifestPath}.${process.pid}.tmp`;
   fs.writeFileSync(

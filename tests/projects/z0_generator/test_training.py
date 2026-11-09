@@ -20,9 +20,6 @@ from terrain_higan.visualization.grids import make_logging_image_grid
 class TestField(torch.nn.Conv2d):
     __test__ = False
 
-    def clip_range_loss(self, real):
-        return real.new_zeros(())
-
 
 class Z0GeneratorTrainingTest(unittest.TestCase):
     def test_cpu(self) -> None:
@@ -157,7 +154,7 @@ def _check_training(device_name: str, constant_field: bool) -> None:
         with torch.no_grad():
             generator.weight.zero_()
             generator.bias.fill_(0.2)
-    discriminator = PatchCritic("8/3 4/1 1/1").to(device)
+    discriminator = PatchCritic("c8/k3 c4/k1 c1/k1").to(device)
     initial_generator = [parameter.detach().clone() for parameter in generator.parameters()]
     initial_discriminator = [parameter.detach().clone() for parameter in discriminator.parameters()]
     stage = GANTrainStage(
@@ -217,7 +214,7 @@ def _check_training(device_name: str, constant_field: bool) -> None:
     TensorBoardLogStage(writer=writer, patch_size=3, log_every_steps=1, image_every_steps=1).run(context)
     logged_scalars = {call.args[0]: call.args[1] for call in writer.add_scalar.call_args_list}
     assert set(logged_scalars) == {
-        "loss/clip_range",
+
         "loss/generator", "loss/generator_adversarial", "loss/generator_elevation",
         "loss/critic", "loss/critic_adversarial", "loss/critic_center", "loss/critic_l1", "loss/generator_hyperplane",
         "scores/critic_real_mean", "scores/critic_fake_mean",
@@ -284,7 +281,7 @@ def test_hyperplane_loss_reaches_field_without_constraining_its_mean():
     (100., 1.), (100., -1.),
     (-100., -1.), (-100., 1.),
 ])
-def test_z0_soft_compression_matches_inference_and_has_tail_gradients(raw_value, gradient):
+def test_z0_responsive_clipping_matches_inference_and_keeps_inward_gradients(raw_value, gradient):
     from terrain_higan.projects.z0_generator.models import Z0Generator
     from terrain_higan.inference.models import Z0Generator as InferenceGenerator
     model = Z0Generator()
@@ -297,20 +294,18 @@ def test_z0_soft_compression_matches_inference_and_has_tail_gradients(raw_value,
     noise = torch.zeros(1, 1, 19, 19)
     output = model(noise)
     lower, upper = (value.detach() for value in model.global_clipper.ordered_bounds())
-    scale = (upper - lower) * 0.01
-    excess = raw_value - upper if raw_value > upper else lower - raw_value
     expected = model.global_clipper(torch.tensor(raw_value)).item()
     torch.testing.assert_close(output, torch.full((1, 1, 3, 3), expected))
     torch.testing.assert_close(inference(noise), output)
     (gradient * output.sum()).backward()
-    expected_gradient = 9 * gradient / (1 + excess / scale)
+    expected_gradient = 9 * gradient if raw_value * gradient > 0 else 0
     torch.testing.assert_close(head.bias.grad, torch.tensor([expected_gradient]))
 
 
 def test_updates_isolate_critic_weights():
     torch.manual_seed(34)
     generator = TestField(1, 1, 1)
-    critic = PatchCritic("8/3 4/1 1/1")
+    critic = PatchCritic("c8/k3 c4/k1 c1/k1")
     generator_optimizer = torch.optim.SGD(generator.parameters(), lr=0.01)
     critic_optimizer = torch.optim.SGD(critic.parameters(), lr=0.01)
     generator_before = {key: value.clone() for key, value in generator.state_dict().items()}
@@ -454,7 +449,7 @@ def test_training_activations_are_leaky_and_negative_features_keep_gradients():
     from terrain_higan.projects.patch_generator_etopo.models import PatchGenerator
     from terrain_higan.inference.models import Z0Generator as InferenceGenerator
     for model in (Z0Generator(), InferenceGenerator(), PatchGenerator(z_level=0, patch_size=3, patch_deviation_divisor=0.2),
-                  PatchCritic("8/3 4/1 1/1")):
+                  PatchCritic("c8/k3 c4/k1 c1/k1")):
         assert not any(isinstance(module, torch.nn.ReLU) for module in model.modules())
         activations = [module for module in model.modules() if isinstance(module, torch.nn.LeakyReLU)]
         assert activations

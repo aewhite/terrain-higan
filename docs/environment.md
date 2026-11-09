@@ -83,9 +83,9 @@ Dataset maintenance scripts accept `--base-dir` and share the same dataset root.
 
 The training shard reader requires exactly one DataLoader worker and uses CUDA
 prefetching.
-Z0 defaults to frozen patch-generator references with PDF-sampled target means.
+Z0 defaults to capped inverse-PDF selection from real ETOPO shards.
 It requires the generated z0 stats and mean PDF under `<data>/stats/z0/`. Use
-`--reference-source real` for capped inverse-PDF selection from ETOPO shards.
+`--reference-source frozen` to opt into frozen patch-generator references.
 See the [z0 training README](../src/terrain_higan/projects/z0_generator/README.md)
 for source-artifact overrides. Z0 exposes `--generated-size`,
 `--generated-images-per-batch`, and `--patches-per-batch` to control field memory
@@ -98,9 +98,10 @@ divisibility constraints. `--input-maps-per-batch` controls predecessor-map cand
 512 input maps and produces 512 matched fake/reference patches for training; it must
 not exceed the candidate count. Defaults are two loading workers and separate
 post-training map-generation batches of 512; smaller GPUs may require smaller values.
-Upscaler references default to the target zoom's frozen patch generator, conditioned
-on detached means of selected predecessor metric crops. Use `--reference-source real`
-for PDF-selected ETOPO patches; synthetic z11-z20 real targets use scaled z10 patches.
+Upscaler references default to PDF-selected real ETOPO patches; synthetic
+z11-z20 targets use DCT-scaled z10 patches. Use `--reference-source frozen`
+for references from the target zoom’s patch generator, conditioned on detached
+means of selected predecessor metric crops.
 Both sources require the matching zN dataset stats. Frozen checkpoints default to
 `<models>/patch_generator_etopo/zN/latest/generator.pt`; use `--patch-generator-path`
 to override. Real mode does not require a frozen checkpoint.
@@ -204,25 +205,63 @@ python -m terrain_higan.etopo.generate_dataset_stats 0
 The Python entry point is
 `terrain_higan.etopo.generate_dataset_stats.generate_dataset_stats(z)`.
 It replaces `<data>/stats/zN/stats.json` and `patch_mean_pdf.pt` in one call.
+Stats generation uses CUDA when available, including DCT estimation/transforms,
+population moments and bounds, divisor fitting, and PDF construction. It uses
+float64 tensors for calibration. Select a device with `--device cuda:0` or
+`--device cpu`, or pass `device="cuda:0"` to the Python entry point.
+Shard reads and uniform sample selection remain on the CPU. DCT transforms run
+in batches; the two sampled calibration populations stay on the selected device
+(about 3.2 GB total for two million 10×10 patches), with divisor temporaries
+processed in chunks.
 The data root follows `DATA_DIR` in the local override file. Physical levels
-read their configured patch geometry; z11–z20 read z10 and apply the configured
-mean-preserving synthetic scaling internally. No prior stats files are required
-to build a level.
+read their configured patch geometry; z11–z20 read z10 and apply mean-preserving
+DCT scaling internally. Generate z11 stats before any higher synthetic level:
 
-Counts, pixel-weighted population mean/std, pixel bounds, and residual bounds
+```sh
+python -m terrain_higan.etopo.generate_dataset_stats 11
+for z in $(seq 12 20); do
+    python -m terrain_higan.etopo.generate_dataset_stats "$z"
+done
+```
+
+The z11 call randomly samples 2,000,000 patches without replacement from each of
+z9 and z10, with a fixed seed. Both datasets must contain at least that many
+10×10 patches. All eight rotations/reflections contribute equally to each
+non-DC mean of `ln(max(abs(DCT), 1e-12))` in shared z0-normalized units. Only the
+z10-minus-z9 shift matrix is saved, as `dct_log_magnitude_shift` in the existing
+z11 `stats.json`; its DC cell is zero. Higher levels load this matrix without
+recomputing it. Each z10 coefficient is multiplied by `exp((z - 10) * shift)`;
+the inverse DCT preserves the original mean. Negative shifts attenuate signals,
+and vanishing detail at high levels is expected. Nonnegative AC shifts are
+reported in the console without changing the measured values.
+
+Regenerating z11 stats recomputes the shared matrix. Rebuild z12–z20 stats and
+retrain z11–z20 patch generators, then retrain upscalers sequentially from z11
+and regenerate their map pools/PDFs. Physical z0–z10 stats/models remain usable.
+The research `analyze_patches` scan of z10 also requires the saved z11 matrix
+for its derived z11–z20 targets.
+
+Stats format version 3 adds full-scan patch-deviation bounds for responsive
+clipping. Regenerate all stats and retrain/re-export models when migrating from
+learned soft clipping. Bounds are fixed during training.
+
+Counts, pixel-weighted population mean/std, pixel bounds, patch-deviation bounds, and residual bounds
 use every patch, including the final partial batch. Divisors and the smoothed
-patch-mean PDF use a deterministic uniform sample of up to 64,000 patches.
+patch-mean PDF use a deterministic uniform sample of up to 2,000,000 patches.
 Divisors calibrate the population standard deviation of asinh-transformed values
 to one. Z0 residuals are deviations from each patch mean; other levels measure
-residuals against the nearest-upsampled pooled source, including the preceding
-synthetic source for z11–z20.
+residuals against the nearest-upsampled pooled target. For z11–z20, DCT scaling
+produces the target before pooling; no previous-level patch enters this calibration.
+After changing this calibration, regenerate z11–z20 stats and retrain/re-export
+the affected models and their generated map pools.
 
 All levels use z0's elevation mean/std for normalization. Per-level files retain
 their observed meter-space mean/std as dataset summaries; their bounds, divisors,
 and PDFs are computed in shared z0-normalized units. Upscalers accept and emit
 these same units, so predecessor maps and conditioning means pass through without
-inter-level conversion. If z0 stats are missing or use the previous format,
-`generate_dataset_stats(z)` builds z0 first from its shards.
+inter-level conversion. If z0 stats are missing, `generate_dataset_stats(z)` builds z0 first from its
+shards. Existing stats must use the current format; regenerate them explicitly
+when changing calibration or model bounds.
 
 After changing z0 calibration, regenerate all level stats, rebuild predecessor map
 pools, retrain, and re-export the chain. This rebuild is also required when moving

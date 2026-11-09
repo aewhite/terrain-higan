@@ -1,3 +1,5 @@
+"""Hard bounds with surrogate gradients that let saturated predictions move inward."""
+
 import torch
 import torch.nn as nn
 
@@ -25,10 +27,15 @@ def responsive_clip(x, min_value=float('-inf'), max_value=float('inf')):
 
 
 class ResponsiveClipper(nn.Module):
+    """Fixed dataset-calibrated bounds, carried with the model as buffers."""
+
     def __init__(self, min_value=float('-inf'), max_value=float('inf'), *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.min_x = min_value
-        self.max_x = max_value
+        self.register_buffer("min_x", torch.tensor(float(min_value)))
+        self.register_buffer("max_x", torch.tensor(float(max_value)))
+
+    def ordered_bounds(self):
+        return self.min_x, self.max_x
 
     def forward(self, x):
         return responsive_clip(x, self.min_x, self.max_x)

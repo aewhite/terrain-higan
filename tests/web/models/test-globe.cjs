@@ -230,7 +230,7 @@ const { bundleManifest } = demoRequire("./sync-models.cjs");
   assert(child.values.every(Number.isFinite));
   assert.notDeepEqual(Array.from(child.values), Array.from(parent.values));
   const deep = await generator.tile(seed, 5, globe.MAX_GLOBE_LEVEL - 2, 100, 100);
-  assert.equal(deep.model, "z10");
+  assert.equal(deep.model, "z19s");
   assert.deepEqual(
     deep.vertexValues,
     await generator.vertices(seed, 5, globe.MAX_GLOBE_LEVEL, 100, 100),
@@ -275,7 +275,7 @@ const { bundleManifest } = demoRequire("./sync-models.cjs");
     JSON.stringify(report, null, 2) + "\n",
   );
   console.log(
-    "Globe topology, noise aliases, native samples, all face edges/corners, real z0–z20 inference, cache history, and bundle coverage passed",
+    `Globe topology, noise aliases, native samples, all face edges/corners, real z0–z${api.MAX_ZOOM} inference, cache history, and bundle coverage passed`,
     report,
   );
 })().catch((error) => {

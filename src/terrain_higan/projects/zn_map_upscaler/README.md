@@ -47,7 +47,7 @@ Changing the feature frequencies requires training new weights for those feature
 The trainer rebuilds the input-map PDF from the predecessor pool, samples metric
 crops with their convolution context, and performs the existing capped inverse-PDF
 selection. Defaults remain 16,384 candidate maps and 512 selected maps per step.
-By default, `--reference-source frozen` loads
+With `--reference-source frozen`, load
 `<models>/patch_generator_etopo/zN/latest/generator.pt`; override it with
 `--patch-generator-path`. Each selected predecessor metric crop supplies its
 detached mean as the target elevation for one independently generated reference
@@ -57,14 +57,16 @@ is frozen, and its level, patch size, and deviation calibration are validated.
 Synthetic levels use their own z11 through z20 checkpoints without extra scaling.
 Frozen mode requires neither ETOPO shards nor a real patch-mean PDF.
 
-With `--reference-source real`, the trainer independently loads 16,384 real patch candidates and selects 512 using the
+By default, `--reference-source real` makes the trainer independently loads 16,384 real patch candidates and selects 512 using the
 analysis patch-mean PDF and the same capped inverse-density policy. Both populations
 always have the same count. `--input-maps-per-batch` controls both candidate pools;
 `--patches-per-batch` controls selected patches per population.
 
 In real mode, physical levels z1-z10 read their own ETOPO shards. Synthetic z11-z20 read z10
-10x10 patches and apply the existing mean-preserving deviation scale directly
-from z10 to the target zoom before selection. These are the same synthetic targets
+10x10 patches and apply mean-preserving DCT scaling directly from z10 before
+selection: each AC coefficient is multiplied by `exp((z - 10) * shift)`, using
+the shared shift matrix from `<data>/stats/z11/stats.json`. Generate z11 stats
+first, then the higher levels; train fresh patch generators for frozen references. These are the same synthetic targets
 used by patch analysis. Each target zoom uses its own calibration and PDF.
 Upscaler model/map directories keep their `z11s` through `z20s` names.
 
@@ -119,23 +121,17 @@ Normalized previews use the same calibrated tensors as training. Critic-extreme
 previews and output-parent drift diagnostics remain available. The former
 reference-generator target/error diagnostics have been removed.
 
-Generators use learned soft ranges: two global bounds for z0, and four bounds
-(global and residual min/max) for patch generators and upscalers. A weight-one
-range MSE fits detached current real-batch extrema. Global targets are individual
-pixel elevations in shared z0-normalized units. Patch-generator residual targets
-are asinh-normalized deviations from the patch mean; upscaler residual targets
-are asinh-normalized differences from the real patch's nearest-upsampled 2x2
-pooled parent. Bounds receive gradients only from this MSE, not other losses.
-TensorBoard records `loss/clip_range`.
+Generators use responsive clipping with fixed bounds measured during dataset
+stats generation. Pixel bounds use the level’s observed normalized elevation
+extrema. Patch-generator residual bounds use the asinh-transformed patch-deviation
+extrema; upscaler residual bounds use the asinh-transformed training-residual
+extrema. All bounds use shared z0 units and are saved as model buffers.
 
-Soft clipping leaves the learned interval unchanged. Above the upper bound `b`,
-it returns `b + s * log1p((x - b) / s)`, with a mirrored lower tail and
-`s = 0.01 * (max - min)` (floored at dtype epsilon for a collapsed range).
-This is monotonic, unbounded, continuous with slope one at each boundary, and
-keeps out-of-range values beyond the corresponding bound. Residual compression
-occurs before inverse sinh; global compression follows elevation composition.
-Global compression can shift a patch's requested mean. Critic inputs are unrestricted.
-The learned bounds are required checkpoint parameters and are captured in exports.
+The forward pass hard-clamps to these bounds. Outside the range, backward passes
+only gradients that move predictions inward; interior gradients pass unchanged.
+There is no learned-bound MSE or `loss/clip_range`. Stats use format version 3;
+regenerate calibration, rebuild predecessor maps, retrain, and re-export after
+this change. Old learned-soft-clip checkpoints are incompatible.
 `load_zn_map_upscaler(path)` reads the level and calibration from required checkpoint
 metadata, so loading does not depend on the filename or directory layout.
 Distribution matching does not enforce a paired reconstruction of parent terrain. The parent-mean penalty softly encourages each
