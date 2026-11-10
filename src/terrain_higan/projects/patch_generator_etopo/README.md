@@ -110,7 +110,10 @@ allowed and every output position is retained. The critic consumes normalized
 residuals directly. All critic convolutions and the context projection use
 ordinary unnormalized weights; no critic layer uses spectral normalization. The
 context projection starts with small nonzero weights so elevation conditioning is
-active immediately. Critic weights are frozen during generator updates. Default specs are:
+active immediately. Real and generated patches share one critic forward pass.
+Both losses use those scores; separate `torch.autograd.grad` calls select each
+model's parameter gradients before either optimizer updates its weights.
+Critic parameters stay trainable throughout. Default specs are:
 
 | Patch size | Critic layer specs |
 | --- | --- |

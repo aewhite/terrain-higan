@@ -15,8 +15,9 @@ tests/
   packaging/                     standalone inference release staging
   projects/z0_generator/         generator training and export
   projects/patch_generator_etopo/ conditional patch models, probes, training, export
+  projects/scale_invariant_upscaler/ shared scale refinement, sampling, CUDA training, export
   projects/zn_map_upscaler/       input maps, training, logging, profiling, export
-  training/                      shared losses
+  training/                      shared losses and isolated GAN parameter gradients
   fixtures/                      versioned cross-runtime contract data
   web/unit/                      model-free functions, controllers, and mesh invariants
   web/integration/               cross-component scene checks

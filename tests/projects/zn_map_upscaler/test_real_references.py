@@ -70,26 +70,35 @@ def test_optimizer_updates_do_not_cross_model_or_real_target_boundaries():
     stage, context, model, critic, probes = make_stage()
     real = context.step_data.real_patches.requires_grad_()
     model_before = {key: value.clone() for key, value in model.state_dict().items()}
-    critic_after = {}
+    critic_before = {key: value.clone() for key, value in critic.state_dict().items()}
+    actual_model_step = stage._model_optimizer.step
     actual_step = stage._critic_optimizer.step
 
+    def model_step():
+        for module, before in ((model, model_before), (critic, critic_before)):
+            assert all(parameter.grad is not None for parameter in module.parameters())
+            for key, value in module.state_dict().items():
+                torch.testing.assert_close(value, before[key], rtol=0, atol=0)
+        actual_model_step()
+        for key, value in critic.state_dict().items():
+            torch.testing.assert_close(value, critic_before[key], rtol=0, atol=0)
+
     def critic_step():
-        assert all(parameter.grad is None for parameter in model.parameters())
-        for key, value in model.state_dict().items():
-            torch.testing.assert_close(value, model_before[key], rtol=0, atol=0)
+        model_after = {key: value.clone() for key, value in model.state_dict().items()}
         actual_step()
-        critic_after.update({key: value.clone() for key, value in critic.state_dict().items()})
+        for key, value in model.state_dict().items():
+            torch.testing.assert_close(value, model_after[key], rtol=0, atol=0)
 
     forwards = []
     handle = critic.register_forward_pre_hook(lambda module, inputs: forwards.append((
         module.training, inputs[0].requires_grad, inputs[1].requires_grad,
     )))
-    with patch.object(stage._critic_optimizer, "step", side_effect=critic_step):
+    with (patch.object(stage._model_optimizer, "step", side_effect=model_step),
+          patch.object(stage._critic_optimizer, "step", side_effect=critic_step)):
         stage.run(context)
     handle.remove()
-    assert forwards == [(True, False, False), (False, True, True)]
-    for key, value in critic.state_dict().items():
-        torch.testing.assert_close(value, critic_after[key], rtol=0, atol=0)
+    assert forwards == [(True, True, True)]
+    assert all(parameter.grad is None for parameter in (*model.parameters(), *critic.parameters()))
     assert any(not torch.equal(value, model_before[key]) for key, value in model.state_dict().items())
     assert real.grad is None
 

@@ -86,8 +86,11 @@ feature. Fake means remain differentiable during the upscaler update; real targe
 are detached. The critic uses the shared patch-size layer specifications, ordinary
 unnormalized weights, LeakyReLU hidden activations, and an unrestricted score head.
 
-The critic updates first using detached fake patches. The generator then scores
-its original fake patches with the updated critic's parameters frozen. The objectives are:
+Real and generated patches share one critic forward pass. Both losses use those
+scores; `torch.autograd.grad` selects generator and critic parameter gradients
+separately before either optimizer updates its weights. Critic parameters stay
+trainable throughout, and fake pixels and means retain generator gradients.
+The objectives are:
 
 ```text
 critic = mean(ELU(fake_scores)) + mean(ELU(-real_scores))

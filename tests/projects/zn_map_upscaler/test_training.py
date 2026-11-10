@@ -352,7 +352,8 @@ def _check_training(z_level, device_name, block_mean_loss_weight=0.3):
     torch.testing.assert_close(data.generator_residual_map_mean_loss, expected_mean)
     torch.testing.assert_close(data.generator_residual_map_mean_loss_weighted, effective_mean_weight * expected_mean)
     torch.testing.assert_close(data.generator_parent_mean_loss, expected_parent_mean)
-    torch.testing.assert_close(data.generator_adversarial_loss, F.elu(-critic_forwards[1]).mean())
+    assert len(critic_forwards) == 1
+    torch.testing.assert_close(data.generator_adversarial_loss, F.elu(-data.fake_scores).mean())
     torch.testing.assert_close(data.generator_loss, data.generator_adversarial_loss + 0.7 * expected_hyperplane
                                + 0.4 * expected_bounds + effective_mean_weight * expected_mean
                                + config.generator_parent_mean_loss_weight * expected_parent_mean)

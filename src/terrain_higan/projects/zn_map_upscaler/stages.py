@@ -35,6 +35,7 @@ from terrain_higan.training import TrainingContext
 from terrain_higan.models.patch_critic import PatchCritic
 from terrain_higan.training.patch_hyperplanes import PatchHyperplanes, sorted_hyperplane_loss
 from terrain_higan.training.patch_losses import critic_loss_components, generator_adversarial_loss
+from terrain_higan.training.gradients import assign_gradients
 from terrain_higan.training.loss_trend import LossTrendStage
 from terrain_higan.visualization import make_logging_image_grid
 from terrain_higan.visualization.terrain import DEFAULT_MAX_ELEV_M, DEFAULT_MIN_ELEV_M
@@ -476,6 +477,8 @@ class ZnUpscalerTrainStage:
         parent_mean_loss_weight: float,
     ) -> None:
         self._model, self._critic = model, critic
+        self._model_parameters = tuple(model.parameters())
+        self._critic_parameters = tuple(critic.parameters())
         self._probes = probes
         self._z_level = z_level
         self._model_optimizer, self._critic_optimizer = model_optimizer, critic_optimizer
@@ -530,39 +533,34 @@ class ZnUpscalerTrainStage:
         with profile_range("train/critic_forward"):
             self._critic_optimizer.zero_grad(set_to_none=True)
             real_scores, fake_scores = self._critic(
-                torch.cat((real_normalized, normalized.detach())),
-                torch.cat((real_means, fake_means.detach())),
+                torch.cat((real_normalized, normalized)),
+                torch.cat((real_means, fake_means)),
             ).chunk(2)
             critic_adversarial, center, l1 = critic_loss_components(real_scores, fake_scores)
             critic_loss = critic_adversarial + self._critic_center_loss_weight * center + self._critic_l1_loss_weight * l1
+        with profile_range("train/generator_adversarial"):
+            adversarial = generator_adversarial_loss(fake_scores)
+        with profile_range("train/hyperplanes"):
+            self._probes.refresh(real_normalized)
+            generated_probes = self._probes(normalized)
+            real_probes = self._probes(real_normalized).detach()
+            hyperplane = sorted_hyperplane_loss(generated_probes, real_probes)
+            generator_loss = (adversarial + self._hyperplane_loss_weight * hyperplane
+                              + self._residual_bounds_loss_weight * bounds + map_mean_weighted
+                              + self._parent_mean_loss_weight * parent_mean)
+        with profile_range("train/generator_gradients"):
+            model_gradients = torch.autograd.grad(generator_loss, self._model_parameters, retain_graph=True)
         with profile_range("train/critic_gradients"):
-            critic_loss.backward()
+            critic_gradients = torch.autograd.grad(critic_loss, self._critic_parameters)
+        with profile_range("train/assign_gradients"):
+            assign_gradients(self._model_parameters, model_gradients)
+            assign_gradients(self._critic_parameters, critic_gradients)
+        with profile_range("train/generator_optimizer"):
+            self._model_optimizer.step()
+            self._model_optimizer.zero_grad(set_to_none=True)
         with profile_range("train/critic_optimizer"):
             self._critic_optimizer.step()
             self._critic_optimizer.zero_grad(set_to_none=True)
-
-        critic_training = self._critic.training
-        self._critic.requires_grad_(False).eval()
-        try:
-            self._model_optimizer.zero_grad(set_to_none=True)
-            with profile_range("train/generator_adversarial"):
-                adversarial = generator_adversarial_loss(self._critic(normalized, fake_means))
-            with profile_range("train/hyperplanes"):
-                self._probes.refresh(real_normalized)
-                generated_probes = self._probes(normalized)
-                real_probes = self._probes(real_normalized).detach()
-                hyperplane = sorted_hyperplane_loss(generated_probes, real_probes)
-                generator_loss = (adversarial + self._hyperplane_loss_weight * hyperplane
-                                  + self._residual_bounds_loss_weight * bounds + map_mean_weighted
-                                  + self._parent_mean_loss_weight * parent_mean)
-            with profile_range("train/generator_gradients"):
-
-                generator_loss.backward()
-            with profile_range("train/generator_optimizer"):
-                self._model_optimizer.step()
-                self._model_optimizer.zero_grad(set_to_none=True)
-        finally:
-            self._critic.requires_grad_(True).train(critic_training)
 
         logging_maps = center_crop(output_maps.detach(), output_region_size)
         data.denormalized_residuals, data.output_map = logging_maps.split(1, dim=1)

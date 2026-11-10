@@ -118,6 +118,27 @@ Each level requires its generated dataset stats and patch-mean PDF. Hyperplane
 projections are drawn and calibrated from each real batch. See the [project README](../src/terrain_higan/projects/patch_generator_etopo/README.md)
 for training, checkpoint inference, and PT2/ONNX export details.
 
+### `terrain_higan.projects.scale_invariant_upscaler`
+
+A standalone shared 5x5-to-10x10 upscaler trained on z10 by default.
+`--z-levels` selects physical 10x10 levels from z7-z10, mixed in equal,
+mean-balanced proportions. Inputs are average-pooled real targets.
+The generator packs one 15x15 noise channel into nine 5x5 channels and encodes
+them together with patch-standardized terrain into one 32-channel context.
+The joint encoder also receives mean. A
+context-aware decoder sees upsampled terrain, noise, and coordinates; zero-mean
+residuals reconstruct a patch-only output with the input mean
+preserved and unconstrained residual std. There are no scalar adjustment heads.
+The critic compares each generated patch with its matched real target, randomly
+swapping pair slots per row and using opposite, slot-aware ELU losses for critic
+and generator. Both patches
+are standardized separately, with their means/log-stds supplied as scalar context. Normalized
+hyperplane losses and a soft 2x2 parent-mean loss supplement adversarial training.
+No per-level patch-stat divisors or sinh/asinh transforms are used. This project
+has its own training entry point, TensorBoard logs, checkpoints, and PT2/ONNX
+exports; it is not integrated into the existing chain. See the
+[project README](../src/terrain_higan/projects/scale_invariant_upscaler/README.md).
+
 ### `terrain_higan.projects.z0_generator`
 
 This is the coarse generator required before training the upscaler chain.

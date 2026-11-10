@@ -8,6 +8,7 @@ from torch.utils.tensorboard import SummaryWriter
 
 from terrain_higan.training.patch_hyperplanes import PatchHyperplanes, sorted_hyperplane_loss
 from terrain_higan.training.patch_losses import critic_loss_components, generator_adversarial_loss
+from terrain_higan.training.gradients import assign_gradients
 from terrain_higan.constants import DEFAULT_HYPERPLANE_LOSS_WEIGHT
 from terrain_higan.training.loss_trend import LossTrendStage
 from terrain_higan.training import TrainingContext
@@ -72,6 +73,8 @@ class GANTrainStage:
         critic_l1_loss_weight: float = 1e-5, generated_images_per_batch: int = 1, device: torch.device,
     ) -> None:
         self._generator, self._discriminator = generator, discriminator
+        self._generator_parameters = tuple(generator.parameters())
+        self._discriminator_parameters = tuple(discriminator.parameters())
         self._generator_optimizer, self._discriminator_optimizer = generator_optimizer, discriminator_optimizer
         self._probes = probes
         self._noise_size, self._patch_size = noise_size, patch_size
@@ -97,35 +100,31 @@ class GANTrainStage:
         real_means, fake_means = real.mean((2, 3)), patches.mean((2, 3))
         self._discriminator_optimizer.zero_grad(set_to_none=True)
         real_scores, fake_scores = self._discriminator(
-            torch.cat((real_normalized, normalized.detach())),
-            torch.cat((real_means, fake_means.detach())),
+            torch.cat((real_normalized, normalized)),
+            torch.cat((real_means, fake_means)),
         ).chunk(2)
         adversarial, center, l1 = critic_loss_components(real_scores, fake_scores)
         critic_loss = adversarial + self._critic_center_loss_weight * center + self._critic_l1_loss_weight * l1
-        critic_loss.backward()
+        self._generator_optimizer.zero_grad(set_to_none=True)
+        generator_adversarial = generator_adversarial_loss(fake_scores)
+        self._probes.refresh(real_normalized)
+        generated_probes = self._probes(normalized)
+        real_probes = self._probes(real_normalized).detach()
+        hyperplane = sorted_hyperplane_loss(generated_probes, real_probes)
+        elevation = self._compute_elevation_loss(field, real)
+        generator_loss = (
+            self._generator_adversarial_loss_weight * generator_adversarial
+            + self._generator_hyperplane_loss_weight * hyperplane
+            + self._generator_elevation_loss_weight * elevation
+        )
+        generator_gradients = torch.autograd.grad(generator_loss, self._generator_parameters, retain_graph=True)
+        critic_gradients = torch.autograd.grad(critic_loss, self._discriminator_parameters)
+        assign_gradients(self._generator_parameters, generator_gradients)
+        assign_gradients(self._discriminator_parameters, critic_gradients)
+        self._generator_optimizer.step()
         self._discriminator_optimizer.step()
+        self._generator_optimizer.zero_grad(set_to_none=True)
         self._discriminator_optimizer.zero_grad(set_to_none=True)
-
-        critic_training = self._discriminator.training
-        self._discriminator.requires_grad_(False).eval()
-        try:
-            self._generator_optimizer.zero_grad(set_to_none=True)
-            generator_adversarial = generator_adversarial_loss(self._discriminator(normalized, fake_means))
-            self._probes.refresh(real_normalized)
-            generated_probes = self._probes(normalized)
-            real_probes = self._probes(real_normalized).detach()
-            hyperplane = sorted_hyperplane_loss(generated_probes, real_probes)
-            elevation = self._compute_elevation_loss(field, real)
-            generator_loss = (
-                self._generator_adversarial_loss_weight * generator_adversarial
-                + self._generator_hyperplane_loss_weight * hyperplane
-                + self._generator_elevation_loss_weight * elevation
-            )
-
-            generator_loss.backward()
-            self._generator_optimizer.step()
-        finally:
-            self._discriminator.requires_grad_(True).train(critic_training)
         for name, value in (
             ("real_patches", real), ("generated_norm_field", field), ("generated_norm_patches", patches),
             ("real_scores", real_scores), ("fake_scores", fake_scores),

@@ -188,8 +188,8 @@ def _check_training(device_name: str, constant_field: bool) -> None:
     data = context.step_data
 
     torch.testing.assert_close(data.real_patches, real_patches)
-    assert len(critic_forwards) == 2
-    torch.testing.assert_close(data.generator_adversarial_loss, F.elu(-critic_forwards[1]).mean())
+    assert len(critic_forwards) == 1
+    torch.testing.assert_close(data.generator_adversarial_loss, F.elu(-data.fake_scores).mean())
     torch.testing.assert_close(
         data.generator_loss,
         data.generator_adversarial_loss + 0.1 * data.generator_elevation_loss + data.generator_hyperplane_loss,
@@ -309,18 +309,31 @@ def test_updates_isolate_critic_weights():
     generator_optimizer = torch.optim.SGD(generator.parameters(), lr=0.01)
     critic_optimizer = torch.optim.SGD(critic.parameters(), lr=0.01)
     generator_before = {key: value.clone() for key, value in generator.state_dict().items()}
-    critic_after_update = {}
+    critic_before = {key: value.clone() for key, value in critic.state_dict().items()}
+    generator_step = generator_optimizer.step
     actual_critic_step = critic_optimizer.step
+    forwards = []
+
+    def update_generator():
+        # Both gradients must be ready before either set of weights changes.
+        for module, before in ((generator, generator_before), (critic, critic_before)):
+            assert all(parameter.grad is not None for parameter in module.parameters())
+            for key, value in module.state_dict().items():
+                torch.testing.assert_close(value, before[key], rtol=0, atol=0)
+        generator_step()
+        for key, value in critic.state_dict().items():
+            torch.testing.assert_close(value, critic_before[key], rtol=0, atol=0)
 
     def critic_step():
-        # Critic backward must not have reached the field generator.
-        assert all(parameter.grad is None for parameter in generator.parameters())
-        for key, value in generator.state_dict().items():
-            torch.testing.assert_close(value, generator_before[key], rtol=0, atol=0)
+        generator_after = {key: value.clone() for key, value in generator.state_dict().items()}
         actual_critic_step()
-        critic_after_update.update({key: value.clone() for key, value in critic.state_dict().items()})
+        for key, value in generator.state_dict().items():
+            torch.testing.assert_close(value, generator_after[key], rtol=0, atol=0)
 
-    with patch.object(critic_optimizer, "step", side_effect=critic_step):
+    handle = critic.register_forward_hook(lambda module, inputs, output: forwards.append(
+        (module.training, all(parameter.requires_grad for parameter in module.parameters()))))
+    with (patch.object(generator_optimizer, "step", side_effect=update_generator),
+          patch.object(critic_optimizer, "step", side_effect=critic_step)):
         stage = GANTrainStage(
             generator=generator, discriminator=critic,
             generator_optimizer=generator_optimizer, discriminator_optimizer=critic_optimizer,
@@ -331,9 +344,8 @@ def test_updates_isolate_critic_weights():
         stage.run(TrainingContext(step_number=1, step_data=Z0GeneratorStepData(
             real_patches=torch.randn(4, 1, 3, 3),
         )))
-    # The generator forward must not update critic parameters.
-    for key, value in critic.state_dict().items():
-        torch.testing.assert_close(value, critic_after_update[key], rtol=0, atol=0)
+    handle.remove()
+    assert forwards == [(True, True)]
     assert all(parameter.grad is None for parameter in critic.parameters())
     assert critic.training and all(parameter.requires_grad for parameter in critic.parameters())
     assert any(not torch.equal(value, generator_before[key]) for key, value in generator.state_dict().items())

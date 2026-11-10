@@ -93,7 +93,7 @@ def run_training_step(device, z_level):
     assert any(not torch.equal(before, after) for before, after in zip(generator_before, generator.parameters()))
     assert any(not torch.equal(before, after) for before, after in zip(critic_before, critic.parameters()))
     assert torch.isfinite(data.generator_loss) and torch.isfinite(data.critic_loss)
-    assert len(forwards) == 2 and forwards[0][0] and not forwards[1][0]
+    assert len(forwards) == 1 and forwards[0][0]
     real_scores, fake_scores = forwards[0][1].chunk(2)
     expected_adversarial = F.elu(fake_scores).mean() + F.elu(-real_scores).mean()
     expected_center = forwards[0][1].mean(dim=0).square().mean()
@@ -102,7 +102,7 @@ def run_training_step(device, z_level):
     torch.testing.assert_close(data.critic_center_loss, expected_center)
     torch.testing.assert_close(data.critic_l1_loss, expected_l1)
     torch.testing.assert_close(data.critic_loss, expected_adversarial + 0.02 * expected_center + 0.00002 * expected_l1)
-    torch.testing.assert_close(data.generator_adversarial_loss, F.elu(-forwards[1][1]).mean())
+    torch.testing.assert_close(data.generator_adversarial_loss, F.elu(-fake_scores).mean())
     assert torch.isfinite(data.drift_loss) and data.drift_loss >= 0
     assert data.generated_drift.shape == (8, 1, 1, 1)
     torch.testing.assert_close(data.generator_loss,

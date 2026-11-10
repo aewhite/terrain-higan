@@ -72,6 +72,10 @@ and score L1 regularization. Critic weights are not spectrally normalized.
 The ELU term is logged under `loss/critic_adversarial`.
 Each patch's mean remains an explicit critic input with gradients to generated
 elevations, so the adversarial objective can improve mean selection as well as shape.
+Real and generated patches share one critic forward pass. Separate
+`torch.autograd.grad` calls select generator and critic parameter gradients
+from their respective losses before either optimizer updates its weights.
+Critic parameters remain trainable, with no second scoring pass.
 
 Each step generates four independent 188x188 fields and randomly selects 256
 non-overlapping 3x3 patches from each. The total is 1,024 fake patches and 1,024
