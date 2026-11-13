@@ -207,7 +207,7 @@ class ZnUpscalerTrainingCropsTest(unittest.TestCase):
         )
         torch.testing.assert_close(
             data.generator_parent_mean_loss,
-            F.avg_pool2d(expected_residual_patches[..., 1:3, :] * 0.3, 2, 2).square().mean(),
+            (F.avg_pool2d(expected_residual_patches[..., 1:3, :] * 0.3, 2, 2) / TERRAIN_STATS[1].residual_divisor).square().mean(),
         )
         self.assertEqual(len(gradients), 1)
         gradient = gradients[0].clone()

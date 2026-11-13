@@ -5,6 +5,7 @@ import torch
 import torch.nn.functional as F
 
 from terrain_higan.constants import TERRAIN_STATS
+from terrain_higan.models.upscaling import upscale_input_map_2x
 from terrain_higan.etopo.normalization import (
     denormalize_residuals,
     level_elevation_clip_range,
@@ -21,13 +22,27 @@ from terrain_higan.training import TrainingContext
 
 
 class ResidualMapMeanTest(unittest.TestCase):
+    def test_parent_mean_loss_and_prediction_gradients_are_zoom_relative(self) -> None:
+        reference_loss, reference_gradient = None, None
+        for divisor in (0.1, 0.01, 0.001):
+            prediction = torch.ones(1, 1, 4, 4, requires_grad=True)
+            output = prediction * divisor
+            loss = parent_mean_loss(output, torch.zeros(1, 1, 2, 2),
+                                    rows=torch.tensor([0]), columns=torch.tensor([0]),
+                                    patch_size=4, residual_divisor=divisor)
+            gradient, = torch.autograd.grad(loss, prediction)
+            if reference_loss is None:
+                reference_loss, reference_gradient = loss, gradient
+            torch.testing.assert_close(loss, reference_loss)
+            torch.testing.assert_close(gradient, reference_gradient)
+
     def test_parent_mean_alignment_detail_local_biases_and_gradients(self) -> None:
         parents = torch.arange(30.0).reshape(1, 1, 5, 6).expand(4, -1, -1, -1)
         input_map = F.pad(parents, (4, 4, 4, 4), value=999.).requires_grad_()
         detail = torch.tensor([[[[0.75, -0.25], [-0.25, -0.25]]]]).repeat(4, 1, 5, 6)
         output = F.interpolate(parents, scale_factor=2, mode="nearest") + detail
         rows, columns = torch.tensor([2, 3, 2, 3]), torch.tensor([2, 2, 3, 3])
-        kwargs = dict(rows=rows, columns=columns, patch_size=4)
+        kwargs = dict(rows=rows, columns=columns, patch_size=4, residual_divisor=1.)
         self.assertEqual(parent_mean_loss(output, input_map, **kwargs).item(), 0.)
         biases = torch.ones_like(parents)
         biases[1::2].neg_()
@@ -105,16 +120,17 @@ class ResidualMapMeanTest(unittest.TestCase):
         residuals, output_map = model(input_map, torch.zeros(1, 4, 12, 15)).split(1, dim=1)
         parent_map = input_map[..., 4:-4, 4:-4]
         learned_residual = denormalize_residuals(torch.tensor(1.0), 20)
-        expected_parent = F.interpolate(input_map, scale_factor=2, mode="nearest")[..., 8:-8, 8:-8]
-        reference_parent = F.interpolate(input_map, scale_factor=2, mode="nearest")[..., 8:-8, 8:-8]
+        expected_parent = upscale_input_map_2x(input_map)[..., 8:-8, 8:-8]
+        reference_parent = expected_parent
         expected_residuals = learned_residual + (expected_parent - reference_parent)
         torch.testing.assert_close(residuals, expected_residuals, rtol=0, atol=0)
         expected_output = model.global_clipper(reference_parent + expected_residuals)
         expected_drift = F.avg_pool2d(expected_output, 2, 2) - parent_map
         torch.testing.assert_close(F.avg_pool2d(output_map, 2, 2) - parent_map, expected_drift, atol=1e-8, rtol=1e-4)
         torch.testing.assert_close(
-            parent_mean_loss(output_map, input_map, rows=torch.tensor([0]), columns=torch.tensor([0]), patch_size=4),
-            expected_drift[..., :2, :2].square().mean(),
+            parent_mean_loss(output_map, input_map, rows=torch.tensor([0]), columns=torch.tensor([0]), patch_size=4,
+                             residual_divisor=TERRAIN_STATS[20].residual_divisor),
+            (expected_drift[..., :2, :2] / TERRAIN_STATS[20].residual_divisor).square().mean(),
         )
 
         data = ZnUpscalerStepData()

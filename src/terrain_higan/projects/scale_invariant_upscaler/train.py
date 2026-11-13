@@ -1,4 +1,4 @@
-"""Train the shared 5x5 -> 10x10 upscaler on selected zoom levels (default z10)."""
+"""Train the shared 5x5 -> 10x10 upscaler on equal samples from z8–z10 by default."""
 import argparse
 import json
 from dataclasses import asdict, fields
@@ -31,7 +31,7 @@ def train_scale_invariant_upscaler(config: ScaleInvariantUpscalerConfig) -> dict
     for z in config.z_levels:
         pdfs[z] = torch.load(config.analysis_dir / f"z{z}" / "patch_mean_pdf.pt", weights_only=True, map_location=device)
         PatchMeanSampler(pdfs[z])  # Validate uniform grid and positive finite density mass.
-    generator = ScaleInvariantUpscaler().to(device)
+    generator = ScaleInvariantUpscaler(z_level=config.z_level).to(device)
     critic, probes = PatchCritic().to(device), PatchHyperplanes().to(device)
     # Detect export failures before committing to a long training run.
     with TemporaryDirectory() as directory:
@@ -57,7 +57,7 @@ def train_scale_invariant_upscaler(config: ScaleInvariantUpscalerConfig) -> dict
         loop.run(should_continue=trend.should_continue)
         save_generator_checkpoint(generator, config.model_run_dir / "generator.pt",
                                   normalization=normalization, training_z_levels=config.z_levels)
-        torch.save(dict(critic_type="paired_patch", critic=critic.state_dict(), generator_optimizer=generator_optimizer.state_dict(),
+        torch.save(dict(critic_type="paired_residual", critic=critic.state_dict(), generator_optimizer=generator_optimizer.state_dict(),
                         critic_optimizer=critic_optimizer.state_dict(), steps=loop.context.step_number),
                    config.model_run_dir / "training_state.pt")
         paths = export_generator(generator, config.model_run_dir, normalization=normalization, training_z_levels=config.z_levels)

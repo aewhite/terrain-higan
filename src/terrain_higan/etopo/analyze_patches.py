@@ -19,10 +19,11 @@ from terrain_higan.etopo.normalization import (
     normalize_elevation,
     normalize_patch_deviations,
 )
-from terrain_higan.etopo.dct_scaling import real_targets, synthetic_transform
 from terrain_higan.etopo.sampling import evaluate_patch_mean_pdf
 from terrain_higan.models.zn_training_constants import PATCH_SIZES
 from terrain_higan.paths import DEFAULT_DATA_DIR
+from terrain_higan.projects.zn_map_upscaler.config import ZnUpscalerConfig
+from terrain_higan.projects.zn_map_upscaler.reference_patches import reference_patch_batches
 
 DEFAULT_OUTPUT_DIR = DEFAULT_DATA_DIR / "analysis"
 DEFAULT_SAMPLE_SIZE = 2_000_000
@@ -329,7 +330,13 @@ def _upscale_deltas(
 ) -> torch.Tensor:
     """Return packed target-minus-pooled-source residuals in training channel order."""
     source = real_patches if source_patches is None else source_patches
-    return F.pixel_unshuffle(real_patches - _pooled_upsample(source), 2)
+    return F.pixel_unshuffle(real_patches - _source_baseline(real_patches, source), 2)
+
+
+def _source_baseline(patches: torch.Tensor, source: torch.Tensor) -> torch.Tensor:
+    if source.shape[-2:] == patches.shape[-2:]:
+        return _pooled_upsample(source)
+    return F.interpolate(source, scale_factor=2, mode="nearest")
 
 
 def _update_patch_stats(
@@ -364,7 +371,7 @@ def _update_patch_stats(
         ).reshape(stats.patch_std_relationship.shape).cpu().numpy()
     source = patches if source_patches is None else source_patches
     stats.source_deviations.update(source - source.mean(dim=(1, 2, 3), keepdim=True))
-    stats.training_residuals.update(patches - _pooled_upsample(source))
+    stats.training_residuals.update(patches - _source_baseline(patches, source))
     if z_level:
         critic_inputs, _ = normalize_patch_deviations(patches, z_level)
         stats.critic_inputs.update(critic_inputs)
@@ -382,8 +389,10 @@ def analyze_patch_batches(
         source = next(sources, None) if sources is not None else None
         if sources is not None and source is None:
             raise ValueError("Source and target batch counts differ")
-        if source is not None and source.shape != patches.shape:
-            raise ValueError("Source and target batches must have the same shape")
+        if source is not None and (source.shape[:2] != patches.shape[:2] or source.shape[-2:] not in (
+            patches.shape[-2:], tuple(size // 2 for size in patches.shape[-2:]),
+        )):
+            raise ValueError("Source must match the target batch and have the same shape or half its spatial size")
         _update_patch_stats(stats.dataset, patches, z_level=z_level, source_patches=source)
     if sources is not None and next(sources, None) is not None:
         raise ValueError("Source and target batch counts differ")
@@ -488,72 +497,75 @@ def analyze_patches(
     sample_size: int = DEFAULT_SAMPLE_SIZE, batch_size: int = DEFAULT_BATCH_SIZE,
     normalization_sample_count: int = DEFAULT_SAMPLE_COUNT, seed: int = DEFAULT_SEED,
     device: torch.device | str = "cuda", z_levels: Iterable[int] | None = None,
+    maps_dir: Path = DEFAULT_DATA_DIR / "maps", scale_invariant_upscaler_path: Path | None = None,
 ) -> AnalysisResults:
-    """Scan all selected physical levels and synthesize z11-z20 from selected z10."""
+    """Scan physical shards and sample z11+ references from predecessor maps."""
     if min(sample_size, batch_size, normalization_sample_count) <= 0:
         raise ValueError("Sample sizes and batch size must be positive")
-    base_dir, output_dir = Path(base_dir), Path(output_dir)
+    base_dir, output_dir, maps_dir = Path(base_dir), Path(output_dir), Path(maps_dir)
+    device = torch.device(device)
     available = [z for z in range(11) if (base_dir / f"z{z}").is_dir()]
+    available.extend(z for z in range(11, 21) if (
+        maps_dir / ZnUpscalerConfig(z_level=z).predecessor_level_name
+    ).is_dir())
     selected = available if z_levels is None else sorted(set(z_levels))
     if not selected:
-        raise FileNotFoundError(f"No z-level datasets found in {base_dir}")
-    if any(z < 0 or z > 10 for z in selected):
-        raise ValueError("Select physical z-levels between 0 and 10")
-    paths_by_level = {z: _discover_shards(base_dir, z, PATCH_SIZES[z]) for z in selected}
-    omitted = [z for z in range(11) if z not in selected]
-    print(f"Physical levels: {selected}; omitted: {omitted}", flush=True)
+        raise FileNotFoundError(f"No z-level datasets or predecessor maps found in {base_dir} or {maps_dir}")
+    if any(z < 0 or z > 20 for z in selected):
+        raise ValueError("Select z-levels between 0 and 20")
+    physical = [z for z in selected if z <= 10]
+    paths_by_level = {z: _discover_shards(base_dir, z, PATCH_SIZES[z]) for z in physical}
+    omitted = [z for z in range(11) if z not in physical]
+    print(f"Levels: {selected}; omitted physical levels: {omitted}", flush=True)
     levels = []
     physical_total = PatchStats()
     z10_source = None
+    reference_path = None
     for z in selected:
         size = PATCH_SIZES[z]
-        zooms = range(10, 21) if z == 10 else (z,)
-        if z == 10:
-            synthetic_transform(11)  # Require z11 stats before scanning synthetic levels.
-        group = [LevelStats(
-            zoom, size, "physical shards" if zoom == z else f"z10 DCT log shift x {zoom - 10}; source z{zoom - 1}",
-        ) for zoom in zooms]
+        if z > 10:
+            config = ZnUpscalerConfig(z_level=z, maps_dir=maps_dir,
+                                      scale_invariant_upscaler_path=scale_invariant_upscaler_path)
+            reference_path = str(config.scale_invariant_upscaler_path.resolve())
+            level = LevelStats(z, size, f"scale-invariant upscaler; source {config.predecessor_level_name} maps")
+            batches = ((target, parent, None) for target, parent in reference_patch_batches(
+                config, sample_count=sample_size, device=device, seed=seed,
+            ))
+        else:
+            level = LevelStats(z, size, "physical shards")
+            batches = ((normalize_elevation(raw.to(device)), None, raw.to(device)) for raw in
+                       _iter_raw_patch_batches(paths_by_level[z], size, batch_size))
         sample_batches = []
+        source_batches = []
         sampled_count = 0
         print(f"Scanning z{z} ({size}x{size})...", flush=True)
-        for batch_index, raw_batch in enumerate(_iter_raw_patch_batches(paths_by_level[z], size, batch_size)):
-            device_raw = raw_batch.to(device)
-            patches = normalize_elevation(device_raw)
+        for batch_index, (patches, source, device_raw) in enumerate(batches):
             if sampled_count < sample_size:
                 sample = patches[:sample_size - sampled_count].cpu().clone()
                 sample_batches.append(sample)
+                if source is not None:
+                    source_batches.append(source[:len(sample)].cpu().clone())
                 sampled_count += len(sample)
-            source = patches
-            for level in group:
-                target = real_targets(patches, level.z_level)
-                _update_patch_stats(
-                    level.dataset, target, z_level=level.z_level,
-                    source_patches=source,
-                    raw_patches=device_raw if level.z_level == z else None,
-                )
-                source = target
+            _update_patch_stats(level.dataset, patches, z_level=z, source_patches=source, raw_patches=device_raw)
             if (batch_index + 1) % 128 == 0:
-                print(f"  scanned {group[0].dataset.patch_count:,} physical patches", flush=True)
+                print(f"  scanned {level.dataset.patch_count:,} patches", flush=True)
         if not sampled_count:
             raise ValueError(f"No patches found for z{z}")
-        physical_total.merge(group[0].dataset)
+        if z <= 10:
+            physical_total.merge(level.dataset)
         if z == 10:
-            z10_source = group[0].dataset
+            z10_source = level.dataset
         sample = torch.cat(sample_batches).to(device)
         del sample_batches
-        source_sample = sample
-        for level in group:
-            target = real_targets(sample, level.z_level)
-            level.sample = _analyze_sample(target, level.z_level,
-                                           source_patches=source_sample)
-            print(
-                f"  z{level.z_level}: {level.dataset.patch_count:,} patches; "
-                f"{level.dataset.flat_patch_count:,} flat; {level.sample.sample_count:,} fit samples",
-                flush=True,
-            )
-            source_sample = target
-        levels.extend(group)
-        del sample, source_sample, target
+        source_sample = torch.cat(source_batches).to(device) if source_batches else None
+        level.sample = _analyze_sample(sample, z, source_patches=source_sample)
+        print(
+            f"  z{z}: {level.dataset.patch_count:,} patches; "
+            f"{level.dataset.flat_patch_count:,} flat; {level.sample.sample_count:,} fit samples",
+            flush=True,
+        )
+        levels.append(level)
+        del sample, source_sample, source_batches
     estimate = None
     estimate_count = 0
     if z10_source:
@@ -562,9 +574,12 @@ def analyze_patches(
         estimate = Moments()
         estimate.update(torch.from_numpy(values))
     results = AnalysisResults({
-        "base_dir": str(base_dir), "physical_levels": selected, "omitted_physical_levels": omitted,
+        "base_dir": str(base_dir), "physical_levels": physical, "omitted_physical_levels": omitted,
+        "generated_levels": [z for z in selected if z > 10], "maps_dir": str(maps_dir),
+        "scale_invariant_upscaler_path": reference_path,
         "device": str(device), "batch_size": batch_size,
-        "sample_size_requested": sample_size, "fit_sampling": "first N patches in sorted shard order",
+        "sample_size_requested": sample_size,
+        "fit_sampling": "first N patches in sorted shard order for physical levels; seeded mean-balanced predecessor-map 5x5 crops for z11+",
         "normalization_sample_count_requested": normalization_sample_count,
         "normalization_sample_count_used": estimate_count, "seed": seed,
         "normalization_sampling": "one random pixel per distinct randomly selected z10 patch",
@@ -576,7 +591,7 @@ def analyze_patches(
         "physical_total_population": "selected physical shards; pixel-weighted elevation and patch-weighted patch metrics",
         "source_deviations": "source - mean(source); all patches; mean over each source patch",
         "critic_inputs": "asinh((target - mean(target)) / patch_deviation_divisor[z]); full-resolution targets, including flat patches; z1-z20 only",
-        "training_residuals": "target - upsample(pool(source)); all patches; source is target for physical levels and previous synthetic level otherwise",
+        "training_residuals": "target - nearest(parent); pooled target for physical levels; selected 5x5 predecessor crop for z11+",
         "histogram_edge_policy": "out-of-range values accumulate in edge bins; counts recorded separately",
     }, levels, physical_total, z10_source, estimate)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -902,7 +917,7 @@ def write_analysis_report(results: AnalysisResults, output_dir: Path) -> None:
                                  )]])
                 save(_table_page(f"Per-level elevation statistics ({units})", [
                     "Level", "Patch", "Patches", "Flat", "Min", "Mean", "Std", "Max",
-                ], rows, "Full scans include flat patches. z11-z20 are DCT-scaled z10 copies; they do not enter physical totals."),
+                ], rows, "Physical scans include flat patches. z11-z20 are frozen-upscaler samples from predecessor maps; excluded from physical totals."),
                      f"level_elevation_{attr}_{start}")
             rows = []
             for label, level in zip(labels, group):
@@ -917,7 +932,7 @@ def write_analysis_report(results: AnalysisResults, output_dir: Path) -> None:
             save(_table_page("Patch variability and residual extrema (normalized elevation)", [
                 "Level", "Non-flat patches", "Std min", "Std mean", "Std max", "Source dev min", "Source dev max", "Train min", "Train max",
             ], rows, "Source deviation = source - mean(source); all patches.\n"
-                "Train = target - upsample(pool(source)); all patches. Synthetic source is previous level. z0 pools 3x3 to 1x1."),
+                "Train = target - nearest(parent); all patches. z11+ uses selected 5x5 predecessor crops. z0 pools 3x3 to 1x1."),
                  f"level_variability_{start}")
             rows = []
             for label, level in zip(labels, group):
@@ -980,6 +995,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base-dir", type=Path, default=DEFAULT_ETOPO_BASE_DIR)
     parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT_DIR)
+    parser.add_argument("--maps-dir", type=Path, default=DEFAULT_DATA_DIR / "maps")
+    parser.add_argument("--scale-invariant-upscaler-path", type=Path)
     parser.add_argument("--sample-size", type=int, default=DEFAULT_SAMPLE_SIZE)
     parser.add_argument("--batch-size", type=int, default=DEFAULT_BATCH_SIZE)
     parser.add_argument("--normalization-sample-count", type=int, default=DEFAULT_SAMPLE_COUNT)

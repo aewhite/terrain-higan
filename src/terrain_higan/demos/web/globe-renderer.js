@@ -208,10 +208,13 @@ class GlobeRenderer {
         center.distanceTo(new THREE.Vector3(...east)),
         center.distanceTo(new THREE.Vector3(...north)),
       );
+    // Mobile LOD accepts two physical pixels per model sample. Let the camera
+    // reach that spacing at z20 instead of stopping at z19's one-pixel spacing.
+    const samplePixels = TerrainHiGAN.mobileView ? 2 : 1;
     return Math.max(
       MIN_ALTITUDE,
       (spacing * this.sphere.radius * this.canvas.height * 1.01) /
-        (2 * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2))),
+        (2 * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2)) * samplePixels),
     );
   }
 

@@ -365,6 +365,19 @@ async function checkCoastlineSeam(browser) {
     await page.waitForFunction(() => world.width === 2200 && world.height === 1520);
     await ready(page, 300000);
     await inspectCanvas(page, "desktop");
+    const deepestPage = await browser.newPage({ viewport: { width: 320, height: 240 } });
+    await deepestPage.goto(baseUrl + "?backend=wasm&workers=1#seed=4829347&z=20&x=-7&y=-3");
+    await deepestPage.waitForFunction(
+      () => document.getElementById("model").textContent === "z20s",
+      {},
+      { timeout: 120000 },
+    );
+    await ready(deepestPage);
+    assert.equal(await deepestPage.locator("#model").textContent(), "z20s");
+    assert.equal(await deepestPage.locator("#resolution").textContent(), "0.5 m / px");
+    assert.equal(new URLSearchParams(new URL(deepestPage.url()).hash.slice(1)).get("z"), "20");
+    await deepestPage.screenshot({ path: path.join(screenshots, "z20.png") });
+    await deepestPage.close();
     await checkCoastlineSeam(browser);
     const failurePage = await browser.newPage({
       viewport: { width: 320, height: 400 },

@@ -13,7 +13,6 @@ import torch.nn.functional as F
 
 import terrain_higan.etopo.analyze_patches as analysis
 from terrain_higan.constants import TERRAIN_STATS
-from terrain_higan.etopo.dct_scaling import real_targets
 from terrain_higan.etopo.normalization import (
     normalize_elevation,
     normalize_patch_deviations,
@@ -45,6 +44,7 @@ class AnalyzePatchesTests(unittest.TestCase):
         with patch.object(analysis, "write_analysis_report"):
             return analysis.analyze_patches(
                 base_dir=self.root / "dataset", output_dir=self.root / "output", device="cpu",
+                maps_dir=self.root / "maps",
                 batch_size=2, sample_size=4, normalization_sample_count=3, **kwargs,
             )
 
@@ -68,19 +68,39 @@ class AnalyzePatchesTests(unittest.TestCase):
         self.assertEqual(stats.nonflat_downsampled_patch_stds.moments.count, 11)
         self.assertEqual(int(stats.patch_std_relationship.sum()), 11)
         self.assertEqual(result.z10_source.patch_count, 5)
-        self.assertEqual(len(result.levels), 13)
+        self.assertEqual(len(result.levels), 3)
         for level in result.levels:
             self.assertEqual(level.sample.sample_count, 4)
         self.assertFalse((self.root / "output/patch_analysis.json").exists())
 
-    def test_synthetic_full_scans_and_fits_use_previous_synthetic_source(self):
+    def test_generated_scans_and_fits_use_matching_selected_parent_crops(self):
         raw = self.write_level(10, 10)
-        result = self.scan()
         normalized = normalize_elevation(torch.from_numpy(raw))
-        source = normalized
-        for index, level in enumerate(result.levels):
-            target = real_targets(normalized, 10 + index)
-            residuals = target - F.interpolate(F.avg_pool2d(source, 2), scale_factor=2, mode="nearest")
+        parents = torch.arange(100, dtype=torch.float32).reshape(4, 1, 5, 5) / 1000
+        parents[0] = 0
+        detail = torch.linspace(-0.02, 0.02, 100).reshape(1, 1, 10, 10).expand(4, -1, -1, -1).clone()
+        detail[0] = 0
+        calls = []
+
+        def references(config, **kwargs):
+            calls.append(config)
+            target = F.interpolate(parents, scale_factor=2, mode="nearest") + detail / (config.z_level - 10)
+            yield from zip(target.split(3), parents.split(3))
+
+        with patch.object(analysis, "reference_patch_batches", side_effect=references):
+            result = self.scan(z_levels=[10, 11, 12, 20])
+        self.assertEqual([config.predecessor_level_name for config in calls], ["z10", "z11s", "z19s"])
+        self.assertEqual(result.physical_total.patch_count, len(raw))
+        self.assertEqual(result.metadata["generated_levels"], [11, 12, 20])
+        for level in result.levels:
+            if level.z_level == 10:
+                target, source = normalized, normalized
+                baseline = F.interpolate(F.avg_pool2d(source, 2), scale_factor=2, mode="nearest")
+            else:
+                source = parents
+                baseline = F.interpolate(parents, scale_factor=2, mode="nearest")
+                target = baseline + detail / (level.z_level - 10)
+            residuals = target - baseline
             self.assertAlmostEqual(level.dataset.training_residuals.moments.minimum, residuals.min().item(), places=6)
             self.assertAlmostEqual(level.dataset.training_residuals.moments.maximum, residuals.max().item(), places=6)
             downsampled_stds = F.avg_pool2d(target.double(), 2).std(dim=(1, 2, 3), correction=0)
@@ -98,7 +118,6 @@ class AnalyzePatchesTests(unittest.TestCase):
             self.assertEqual(level.dataset.source_deviations.moments.count, centered.numel())
             self.assertAlmostEqual(level.dataset.source_deviations.moments.stddev, centered.double().std(correction=0).item())
             np.testing.assert_array_equal(level.dataset.source_deviations.histogram.counts, expected_centered.histogram.counts)
-            source = target
 
     def test_existing_normalization_is_used_while_estimates_are_reported(self):
         raw = self.write_level(10, 10)
@@ -431,8 +450,10 @@ class AnalyzePatchesTests(unittest.TestCase):
         self.assertIsNone(result.z10_source)
         with self.assertRaises(FileNotFoundError):
             self.scan(z_levels=[10])
-        with self.assertRaises(ValueError):
+        with self.assertRaises(FileNotFoundError):
             self.scan(z_levels=[11])
+        with self.assertRaises(ValueError):
+            self.scan(z_levels=[21])
 
 
 
@@ -467,7 +488,8 @@ def test_report_excludes_flat_patches_and_replaces_old_pdf(tmp_path) -> None:
 
     output = tmp_path / "patch_analysis.pdf"
     output.write_bytes(b"old report")
-    stats = analysis.analyze_patches(base_dir=base_dir, output_dir=tmp_path, batch_size=2, device="cpu").levels
+    stats = analysis.analyze_patches(base_dir=base_dir, maps_dir=tmp_path / "maps",
+                                     output_dir=tmp_path, batch_size=2, device="cpu").levels
 
     assert len(stats) == 2
     for level in stats:

@@ -167,7 +167,7 @@ async function ready(page) {
     console.log("Regional view ready", report.regionalMs);
     report.regional = await page.locator("#world").evaluate((canvas) => ({ ...canvas.dataset }));
     assert(Number(report.regional.cachedTiles) <= Number(report.regional.tileCapacity));
-    assert.equal(Number(report.regional.maxModelLevel), 19);
+    assert.equal(Number(report.regional.maxModelLevel), 20);
     assert(Number(report.regional.samplePixels) > 0);
     await page.mouse.move(320, 240);
     const terrainHeight = Number(

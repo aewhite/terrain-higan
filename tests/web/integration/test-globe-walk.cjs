@@ -96,7 +96,7 @@ const vm = require("node:vm");
     walk.selection.leaves.length < 6000,
     "scene has a bounded detailed disk and coarse backdrop",
   );
-  assert.equal(globe.WALK_MAX_LEVEL, 14);
+  assert.equal(globe.WALK_MAX_LEVEL, api.MAX_ZOOM);
   assert.equal(
     Math.max(...walk.selection.leaves.map((node) => node.depth + 2)),
     api.globe.WALK_MAX_LEVEL,
@@ -108,7 +108,7 @@ const vm = require("node:vm");
       assert.equal(
         node.depth + 2,
         api.globe.WALK_MAX_LEVEL,
-        "z14 covers the area around the entry point",
+        "the highest model level covers the area around the entry point",
       );
   const anchor = walk.anchor.clone();
   const north = new THREE.Vector3(0, 1, 0).addScaledVector(anchor, -anchor.y).normalize();
@@ -153,7 +153,7 @@ const vm = require("node:vm");
   for (const tile of snapshot.values()) {
     assert(
       tile.source.level <= api.globe.WALK_MAX_LEVEL,
-      "walking never requests models above z14",
+      "walking stays within the supported model chain",
     );
     assert.equal(
       tile.waterMesh.geometry.index.count,

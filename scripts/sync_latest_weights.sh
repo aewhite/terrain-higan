@@ -8,7 +8,7 @@ node -e 'if (Number(process.versions.node.split(".")[0]) < 22) { console.error(`
 #
 # <models-source> may be a local directory or an rsync remote, for example:
 #   trainer:/path/to/project/data/models
-# Include z11s through z19s; z20s remains excluded.
+# Include the complete z0-z20 chain, using each project's latest export.
 # Also refreshes the web demo's ONNX models and bundle manifest.
 
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -25,6 +25,8 @@ rsync \
   --prune-empty-dirs \
   --include='/zn_map_upscaler/z1[1-9]s/' \
   --include='/zn_map_upscaler/z1[1-9]s/latest/***' \
+  --include='/zn_map_upscaler/z20s/' \
+  --include='/zn_map_upscaler/z20s/latest/***' \
   --exclude='/zn_map_upscaler/z*s/***' \
   --include='*/' \
   --include='latest/***' \

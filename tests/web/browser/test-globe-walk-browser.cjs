@@ -106,8 +106,8 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
           0.01,
       );
     const initial = await page.locator("#world").evaluate((canvas) => ({ ...canvas.dataset }));
-    assert.equal(initial.maxModelLevel, "14");
-    assert.equal(initial.targetModelLevel, "14");
+    assert.equal(initial.maxModelLevel, "20");
+    assert.equal(initial.targetModelLevel, "20");
     const minimap = page.locator(".walk-minimap canvas");
     assert(await minimap.isVisible());
     const initialCone = await minimap.evaluate((canvas) => ({ ...canvas.dataset }));

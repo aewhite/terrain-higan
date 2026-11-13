@@ -27,7 +27,8 @@ const plain = (value) => JSON.parse(JSON.stringify(value));
     fixtures.philox.output,
   );
   assert.deepEqual(Array.from(api.coordinateWords(-1)), [4294967295, 4294967295]);
-  assert.throws(() => api.validateRegion({ zoom: 20, x: 0, y: 0, width: 1, height: 1 }), /0..19/);
+  api.validateRegion({ zoom: 20, x: 0, y: 0, width: 1, height: 1 });
+  assert.throws(() => api.validateRegion({ zoom: 21, x: 0, y: 0, width: 1, height: 1 }), /0..20/);
   assert.throws(
     () => api.validateRegion({ zoom: 0, x: Infinity, y: 0, width: 1, height: 1 }),
     /safe integer/,

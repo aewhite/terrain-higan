@@ -16,15 +16,16 @@ SUPPORTED_Z_LEVELS = tuple(z for z in range(11) if PATCH_SIZES[z] == 10)
 @dataclass
 class ScaleInvariantUpscalerConfig:
     device: str = "cuda:0"
-    z_levels: tuple[int, ...] = (10,)
+    z_level: int = 10  # Default inference/export level; training scales each sample by its own level.
+    z_levels: tuple[int, ...] = (8, 9, 10)
     candidates_per_level: int = 16384
     patches_per_batch: int = 1536
-    num_steps: int = 500000
+    num_steps: int = 50_000
     minimum_steps: int = 50000
     loss_lookback_steps: int = 10000
     learning_rate: float = 1e-4
     hyperplane_loss_weight: float = DEFAULT_HYPERPLANE_LOSS_WEIGHT
-    parent_mean_loss_weight: float = 1.0
+    parent_mean_loss_weight: float = 1.0  # MSE of uncorrected decoder 2x2 means, in raw model units.
     critic_center_loss_weight: float = 0.001
     critic_l1_loss_weight: float = 1e-5
     inverse_pdf_weight_central_fraction: float = 0.95

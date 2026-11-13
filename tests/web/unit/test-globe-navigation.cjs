@@ -174,6 +174,18 @@ const vm = require("node:vm");
   controller.reset("1");
   const deepest = Math.max(...controller.sequence.map((node) => node.depth + 2));
   assert.equal(deepest, api.MAX_ZOOM, "physical-pixel selection reaches the highest enabled model");
+  const previousMobile = api.mobileView;
+  api.mobileView = true;
+  renderer.zoom(1e-12);
+  controller.mobile = true;
+  controller.reset("1");
+  assert.equal(
+    Math.max(...controller.sequence.map((node) => node.depth + 2)),
+    api.MAX_ZOOM,
+    "mobile physical-pixel selection also reaches the highest model at minimum clearance",
+  );
+  controller.mobile = false;
+  api.mobileView = previousMobile;
   assert(controller.sequence.length < 2500, "close-up culling remains local");
   console.log("deepest desired tiles", controller.sequence.length);
   renderer.setView(20, -25, 250000);
@@ -253,7 +265,7 @@ const vm = require("node:vm");
         );
   }
   console.log(
-    "Globe grab direction, zoom sensitivity, ground collision, clipping, z19 selection, DPR and deep culling passed",
+    "Globe grab direction, zoom sensitivity, ground collision, clipping, z20 selection, DPR and deep culling passed",
   );
 })().catch((error) => {
   console.error(error);

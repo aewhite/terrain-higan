@@ -7,17 +7,19 @@ const { demoDir, demoRequire, loadModules } = require("../support/test-support.c
 
 (async () => {
   const { api } = loadModules();
-  assert.equal(api.MAX_ZOOM, 19);
-  assert.throws(() => api.validateRegion({ zoom: 20, x: 0, y: 0, width: 1, height: 1 }), /0..19/);
+  assert.equal(api.MAX_ZOOM, 20);
+  for (let zoom = 0; zoom <= 20; zoom++)
+    api.validateRegion({ zoom, x: 0, y: 0, width: 1, height: 1 });
+  assert.throws(() => api.validateRegion({ zoom: 21, x: 0, y: 0, width: 1, height: 1 }), /0..20/);
   const runtime = new api.ModelRuntime({}, new URLSearchParams(), () => {});
-  await assert.rejects(runtime.sessionFor(20), /0..19/);
+  await assert.rejects(runtime.sessionFor(21), /0..20/);
 
   const schema = path.resolve(
     path.dirname(demoRequire.resolve("onnxruntime-web")),
     "../lib/onnxjs/ort-schema/protobuf/onnx.js",
   );
   const { onnx } = require(schema);
-  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "terrain-z19-sync-"));
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "terrain-z20-sync-"));
   try {
     const demo = path.join(temporary, "demo"),
       weights = path.join(temporary, "weights");
@@ -30,7 +32,7 @@ const { demoDir, demoRequire, loadModules } = require("../support/test-support.c
       "prepare-runtime.cjs",
     ])
       fs.copyFileSync(path.join(demoDir, file), path.join(demo, file));
-    for (let z = 0; z <= 19; z++) {
+    for (let z = 0; z <= 20; z++) {
       const directory = path.join(
         weights,
         z === 0 ? "z0_generator/latest" : `zn_map_upscaler/${api.modelName(z)}/latest`,
@@ -56,7 +58,7 @@ const { demoDir, demoRequire, loadModules } = require("../support/test-support.c
         ),
       );
     }
-    const stale = path.join(demo, "assets/models/z20s.onnx");
+    const stale = path.join(demo, "assets/models/z21s.onnx");
     fs.writeFileSync(stale, "old synthetic model");
     const result = spawnSync(
       process.execPath,
@@ -69,7 +71,7 @@ const { demoDir, demoRequire, loadModules } = require("../support/test-support.c
     );
     assert.deepEqual(
       Object.keys(manifest.models),
-      Array.from({ length: 20 }, (_, z) => api.modelName(z)),
+      Array.from({ length: 21 }, (_, z) => api.modelName(z)),
     );
     assert.deepEqual(Object.keys(manifest.normalization), Object.keys(manifest.models));
     assert.equal(manifest.normalization.z10.mean, manifest.normalization.z0.mean);
@@ -78,8 +80,8 @@ const { demoDir, demoRequire, loadModules } = require("../support/test-support.c
       manifest.normalization.z10.stats.elevation_mean_m,
       manifest.normalization.z0.stats.elevation_mean_m,
     );
-    assert(fs.existsSync(path.join(demo, "assets/models/z19s.onnx")));
-    assert(!fs.existsSync(stale), "sync removes exports above z19");
+    assert(fs.existsSync(path.join(demo, "assets/models/z20s.onnx")));
+    assert(!fs.existsSync(stale), "sync removes exports above z20");
     const inconsistent = path.join(weights, "zn_map_upscaler/z5/latest/dataset_stats.json");
     const document = JSON.parse(fs.readFileSync(inconsistent, "utf8"));
     document.normalization.mean_m += 1;
@@ -92,7 +94,7 @@ const { demoDir, demoRequire, loadModules } = require("../support/test-support.c
     assert.notEqual(rejected.status, 0);
     assert.match(rejected.stderr, /must use the exported z0 normalization/);
     console.log(
-      "Web sync includes z11s through z19s, removes higher exports, and rejects disabled inference",
+      "Web sync includes z11s through z20s, removes higher exports, and rejects unsupported inference",
     );
   } finally {
     fs.rmSync(temporary, { recursive: true, force: true });

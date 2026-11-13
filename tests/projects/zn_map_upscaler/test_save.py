@@ -13,15 +13,18 @@ from terrain_higan.projects.zn_map_upscaler.save import load_zn_map_upscaler
 
 @pytest.mark.parametrize("z_level", [1, 11, 20])
 def test_current_checkpoint_round_trip(tmp_path, z_level):
+    from terrain_higan.inference.weights import load_upscaler
+
     model = ZnUpscalerModel(
         z_level=z_level, layer_specs="c8/k3 c8/k3/d2 shuffle/2 c4/k3 c3/k3 c2/k1 c1/k1",
     ).eval()
     path = tmp_path / "renamed.safetensors"
-    save_file(model.state_dict(), path, metadata={
+    metadata = {
         "stats": json.dumps(asdict(model.stats)), "normalization": json.dumps(asdict(model.normalization)),
         "layer_specs": model.layer_specs,
         "sin_cos_frequencies": json.dumps(model.sin_cos_frequencies),
-    })
+    }
+    save_file(model.state_dict(), path, metadata=metadata)
 
     loaded = load_zn_map_upscaler(path)
     assert loaded._z_level == z_level
@@ -33,6 +36,9 @@ def test_current_checkpoint_round_trip(tmp_path, z_level):
     parents = torch.randn(2, 1, 13, 15) * 0.01
     noise = torch.randn(2, 4, 13, 15)
     torch.testing.assert_close(loaded(parents, noise), model(parents, noise), rtol=0, atol=0)
+    inference = load_upscaler(path, checkpoint_zoom=z_level)
+    torch.testing.assert_close(inference(parents, noise, destination_zoom=z_level), model(parents, noise),
+                               rtol=0, atol=1e-6)
 
 
 @pytest.mark.parametrize("missing_field", ["stats", "normalization", "layer_specs", "sin_cos_frequencies"])

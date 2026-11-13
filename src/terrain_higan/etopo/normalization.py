@@ -66,15 +66,40 @@ def denormalize_residuals(
     return torch.sinh(residuals) * residual_scale
 
 
+def fit_asinh_divisor(values, *, chunk_size=8192 * 100):
+    """Fit one population divisor; bound temporary GPU storage to one batch."""
+    values = values.flatten()
+    high = torch.maximum(values.min().abs(), values.max().abs())
+    if high.item() == 0:
+        raise ValueError("Cannot calibrate a dataset with no spatial variation")
+    low = high.new_tensor(torch.finfo(values.dtype).eps)
+    for _ in range(48):
+        middle = (low + high) / 2
+        total, squared_total = values.new_zeros(()), values.new_zeros(())
+        for chunk in values.split(chunk_size):
+            transformed = torch.asinh(chunk / middle)
+            total += transformed.sum()
+            squared_total += transformed.square().sum()
+        variance = squared_total / values.numel() - (total / values.numel()).square()
+        above = variance > 1
+        low = torch.where(above, middle, low)
+        high = torch.where(above, high, middle)
+    return ((low + high) / 2).item()
+
+
+def asinh_patch_deviations(patches: torch.Tensor, divisor: float | torch.Tensor):
+    """Shared critic transform: subtract patch mean, divide by a fixed divisor, asinh."""
+    means = patches.mean(dim=(2, 3), keepdim=True)
+    return torch.asinh((patches - means) / divisor), means
+
+
 def normalize_patch_deviations(
     patches: torch.Tensor,
     z_level: int,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Asinh-normalize patch deviations and return the original patch means."""
     divisor = TERRAIN_STATS[z_level].patch_deviation_divisor
-    patch_means = patches.mean(dim=(2, 3), keepdim=True)
-    normalized_patches = torch.asinh((patches - patch_means) / divisor)
-    return normalized_patches, patch_means
+    return asinh_patch_deviations(patches, divisor)
 
 
 def apply_sin_cos_filters_at_frequencies(

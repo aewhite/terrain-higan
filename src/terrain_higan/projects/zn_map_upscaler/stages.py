@@ -18,6 +18,8 @@ from terrain_higan.etopo.normalization import (
 )
 from terrain_higan.projects.z0_generator.config import GENERATOR_SHRINK
 from terrain_higan.projects.z0_generator.export import EXPORT_MINIMUM_INPUT_SIZE
+from terrain_higan.projects.scale_invariant_upscaler.models import ScaleInvariantUpscaler
+from terrain_higan.projects.zn_map_upscaler.reference_patches import upscale_reference_patches
 from terrain_higan.projects.zn_map_upscaler.config import (
     LARGE_MAP_PREVIEW_TARGET_SIZE,
     METRIC_CONTEXT_MARGIN,
@@ -76,8 +78,10 @@ class ZnUpscalerStepData:
     generator_loss: torch.Tensor = field(init=False)
     critic_loss: torch.Tensor = field(init=False)
     input_metric_patches: torch.Tensor = field(init=False)
+    reference_input_patches: torch.Tensor = field(init=False)
     output_metric_rows: torch.Tensor = field(init=False)
     output_metric_columns: torch.Tensor = field(init=False)
+    output_patch_offsets: tuple[torch.Tensor, torch.Tensor] | None = None
 
 
 class MaterializedInputMapStage:
@@ -433,15 +437,15 @@ def residual_map_mean_loss(
 
 def parent_mean_loss(
     output_map: torch.Tensor, input_map: torch.Tensor, *,
-    rows: torch.Tensor, columns: torch.Tensor, patch_size: int,
+    rows: torch.Tensor, columns: torch.Tensor, patch_size: int, residual_divisor: float,
 ) -> torch.Tensor:
-    """Compare complete parent-aligned 2x2 blocks inside each selected patch."""
+    """Compare complete parent-aligned blocks in zoom-normalized residual units."""
     child_means = F.avg_pool2d(output_map, 2, 2)
     height, width = child_means.shape[-2:]
     row = (input_map.shape[-2] - height) // 2
     column = (input_map.shape[-1] - width) // 2
     parents = input_map[..., row:row + height, column:column + width].detach()
-    errors = (child_means - parents).square()
+    errors = ((child_means - parents) / residual_divisor).square()
     block_count = patch_size // 2
     selected_errors = _extract_patches(
         errors, torch.arange(len(errors), device=errors.device),
@@ -464,6 +468,32 @@ class ZnUpscalerLossTrendStage(LossTrendStage):
             lookback_steps, minimum_steps=minimum_steps,
             maximize=("critic_loss",), minimize=("generator_adversarial_loss",),
         )
+
+
+class UpscaleReferencePatchesStage:
+    """Create z11+ references from parent-aligned crops of the selected inputs."""
+
+    def __init__(self, generator: ScaleInvariantUpscaler, *, z_level: int) -> None:
+        self.generator = generator.eval().requires_grad_(False)
+        self._z_level = z_level
+
+    @torch.no_grad()
+    def run(self, context: TrainingContext[ZnUpscalerStepData]) -> None:
+        data = context.step_data
+        metric_patches = data.input_metric_patches
+        origins = torch.zeros(metric_patches.shape[0], dtype=torch.long, device=metric_patches.device)
+        with profile_range("references/select_parent_patches"):
+            patches, rows, columns = sample_patches_from_regions(
+                metric_patches, rows=origins, columns=origins,
+                region_size=metric_patches.shape[-1], patch_size=5,
+            )
+            data.reference_input_patches = patches
+            data.output_patch_offsets = (2 * rows, 2 * columns)
+        with profile_range("references/upscaler_forward"):
+            noise = torch.randn(patches.shape[0], *self.generator.noise_shape,
+                                dtype=patches.dtype, device=patches.device)
+            # Ordinary no-grad tensors can be saved for critic weight gradients.
+            data.real_patches = upscale_reference_patches(self.generator, patches, noise, self._z_level)
 
 
 class ZnUpscalerTrainStage:
@@ -504,11 +534,20 @@ class ZnUpscalerTrainStage:
         with profile_range("train/generated_patch_extraction"):
             row_offset = (output_maps.shape[-2] - output_region_size) // 2
             column_offset = (output_maps.shape[-1] - output_region_size) // 2
-            output_patches, patch_rows, patch_columns = sample_patches_from_regions(
-                output_maps, rows=data.output_metric_rows + row_offset,
-                columns=data.output_metric_columns + column_offset,
-                region_size=output_region_size, patch_size=self._patch_size,
-            )
+            rows = data.output_metric_rows + row_offset
+            columns = data.output_metric_columns + column_offset
+            if data.output_patch_offsets is None:
+                output_patches, patch_rows, patch_columns = sample_patches_from_regions(
+                    output_maps, rows=rows, columns=columns,
+                    region_size=output_region_size, patch_size=self._patch_size,
+                )
+            else:
+                patch_rows = rows + data.output_patch_offsets[0]
+                patch_columns = columns + data.output_patch_offsets[1]
+                output_patches = _extract_patches(
+                    output_maps, torch.arange(output_maps.shape[0], device=output_maps.device),
+                    patch_rows, patch_columns, self._patch_size,
+                )
             residual_patches, generated_patches = output_patches.split(1, dim=1)
             if generated_patches.shape[0] != self._patches_per_batch:
                 raise ValueError("Selected input count must match patches_per_batch")
@@ -526,6 +565,7 @@ class ZnUpscalerTrainStage:
             parent_mean = parent_mean_loss(
                 output_maps[:, 1:], input_map,
                 rows=patch_rows, columns=patch_columns, patch_size=self._patch_size,
+                residual_divisor=self._residual_divisor,
             )
         with profile_range("train/patch_normalization"):
             normalized = self._probes.normalize(generated_patches)

@@ -70,6 +70,7 @@ class ZnUpscalerConfig:
     base_dir: Path = DEFAULT_ETOPO_BASE_DIR
     reference_source: str = "real"
     patch_generator_path: Path | None = None
+    scale_invariant_upscaler_path: Path | None = None
     patch_mean_pdf_path: Path | None = None
     inverse_pdf_weight_central_fraction: float = 0.95
     inverse_pdf_weight_cap_stddevs: float = 5.0
@@ -98,6 +99,9 @@ class ZnUpscalerConfig:
         if self.patch_generator_path is None:
             object.__setattr__(self, "patch_generator_path", self.model_dir.parent / "patch_generator_etopo"
                                / f"z{self.z_level}" / "latest/generator.pt")
+        if self.scale_invariant_upscaler_path is None:
+            object.__setattr__(self, "scale_invariant_upscaler_path", self.model_dir.parent
+                               / "scale_invariant_upscaler/latest/generator.pt")
         if min(self.generator_hyperplane_loss_weight, self.generator_parent_mean_loss_weight,
                self.critic_center_loss_weight, self.critic_l1_loss_weight) < 0:
             raise ValueError("Hyperplane, parent mean, and critic regularizer weights must be nonnegative")
@@ -219,6 +223,10 @@ class ZnUpscalerConfig:
     @property
     def input_map_patch_mean_pdf_path(self) -> Path:
         return self.analysis_dir / f"z{self.z_level}" / f"{self.level_name}_input_map_patch_mean_pdf.pt"
+
+    @property
+    def siu_input_scale_path(self) -> Path:
+        return self.analysis_dir / f"z{self.z_level}" / "siu_input_scale.json"
 
     @property
     def predecessor_model_paths(self) -> tuple[Path, ...]:

@@ -23,7 +23,7 @@ def export_test_weights(output: Path):
         Z0Generator(stats=stats[0], normalization=normalization), Z0GeneratorConfig(),
         output_dir=output / "z0_generator/latest", update_latest=False,
     )
-    for z in range(1, 20):
+    for z in range(1, 21):
         config = ZnUpscalerConfig(z_level=z)
         model = ZnUpscalerModel(
             z_level=z, stats=stats[z], normalization=normalization,

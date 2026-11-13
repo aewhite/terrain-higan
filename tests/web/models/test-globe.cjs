@@ -230,7 +230,7 @@ const { bundleManifest } = demoRequire("./sync-models.cjs");
   assert(child.values.every(Number.isFinite));
   assert.notDeepEqual(Array.from(child.values), Array.from(parent.values));
   const deep = await generator.tile(seed, 5, globe.MAX_GLOBE_LEVEL - 2, 100, 100);
-  assert.equal(deep.model, "z19s");
+  assert.equal(deep.model, "z20s");
   assert.deepEqual(
     deep.vertexValues,
     await generator.vertices(seed, 5, globe.MAX_GLOBE_LEVEL, 100, 100),

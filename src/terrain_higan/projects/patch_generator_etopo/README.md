@@ -15,15 +15,13 @@ python -m terrain_higan.etopo.generate_dataset_stats 0
 
 Use the desired z-level as the positional argument. This replaces
 `data/stats/zN/stats.json` and `data/stats/zN/patch_mean_pdf.pt`, including the
-level's mean/std and patch-deviation divisor. Synthetic source/scaling overrides
-are handled internally. For z11–z20, generate z11 stats first: that call samples
-2,000,000 patches each from z9 and z10, including all eight rotation/reflection
-orientations, and stores the mean-log DCT shift in z11's existing stats JSON.
-Every synthetic level loads that matrix, multiplies z10 AC coefficients by
-`exp((z - 10) * shift)`, and inverts the DCT while preserving the patch mean.
-No additional calibration files are created. Generate the higher-level stats
-before training their generators. Regenerating z11 stats requires rebuilding all
-higher stats and retraining affected generators/upscalers and their map pools.
+level's mean/std and patch-deviation divisor. This workflow applies directly to
+physical z0-z10. The older z11-z20 patch-generator experiment still uses DCT-scaled
+z10 targets and requires its own saved shift and matching calibration.
+Current z11+ stats generation instead uses frozen scale-invariant upscaler
+references from predecessor maps; it no longer estimates or saves a DCT shift.
+Those references are used by the map-upscaler chain, which skips per-level
+patch-generator training above z10.
 
 Each selected real patch supplies its mean elevation as the generator condition.
 Before training, each selected real patch independently receives one of the eight

@@ -260,6 +260,26 @@ def test_training_cli_forwards_tensorboard_options_and_reference_source(monkeypa
     assert events == expected
 
 
+def test_training_cli_uses_latest_upscaler_for_stats_and_training(monkeypatch):
+    from terrain_higan import main
+
+    monkeypatch.setattr(main, "setup_pytorch", Mock())
+    monkeypatch.setattr(main.tensorboard_helpers, "start_tensorboard_detached", Mock())
+    stats = Mock()
+    train = Mock()
+    monkeypatch.setattr(main, "generate_dataset_stats", stats)
+    monkeypatch.setattr(main, "train_zn_map_upscaler", train)
+    monkeypatch.setattr(main, "train_patch_generator", Mock())
+    monkeypatch.setattr(main, "train_z0_generator", Mock())
+    main.main([])
+    assert stats.call_count == train.call_count > 0
+    for stats_call, train_call in zip(stats.call_args_list, train.call_args_list):
+        config = train_call.args[0]
+        assert stats_call.args[0] == config.z_level
+        assert "scale_invariant_upscaler_path" not in stats_call.kwargs
+        assert config.scale_invariant_upscaler_path.parent.name == "latest"
+
+
 @pytest.mark.parametrize("arguments,overrides,expected_source,expected_destination", [
     ([], {}, None, None),
     (["explicit-models"], {}, "explicit-models", None),
@@ -315,11 +335,11 @@ def test_weight_sync_uses_shared_paths_without_contacting_remote_hosts(
     assert (tmp_path / "node-arguments").read_text().splitlines()[-2:] == ["--weights-dir", destination]
 
 
-def test_weight_sync_includes_super_levels_through_z19(tmp_path):
+def test_weight_sync_includes_super_levels_through_z20(tmp_path):
     if shutil.which("rsync") is None:
         pytest.skip("rsync unavailable")
     source = tmp_path / "models"
-    for name in ("z0_generator", "zn_map_upscaler/z10", "zn_map_upscaler/z11s", "zn_map_upscaler/z12s", "zn_map_upscaler/z13s", "zn_map_upscaler/z19s", "zn_map_upscaler/z20s"):
+    for name in ("z0_generator", "zn_map_upscaler/z10", "zn_map_upscaler/z11s", "zn_map_upscaler/z12s", "zn_map_upscaler/z13s", "zn_map_upscaler/z19s", "zn_map_upscaler/z20s", "zn_map_upscaler/z21s"):
         directory = source / name / "latest"
         directory.mkdir(parents=True)
         (directory / "weights.onnx").write_bytes(b"model")
@@ -338,4 +358,5 @@ def test_weight_sync_includes_super_levels_through_z19(tmp_path):
     assert (destination / "zn_map_upscaler/z12s/latest/weights.onnx").is_file()
     assert (destination / "zn_map_upscaler/z13s/latest/weights.onnx").is_file()
     assert (destination / "zn_map_upscaler/z19s/latest/weights.onnx").is_file()
-    assert not (destination / "zn_map_upscaler/z20s").exists()
+    assert (destination / "zn_map_upscaler/z20s/latest/weights.onnx").is_file()
+    assert not (destination / "zn_map_upscaler/z21s").exists()

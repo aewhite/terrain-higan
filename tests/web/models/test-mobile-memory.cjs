@@ -29,7 +29,7 @@ const ort = demoRequire("onnxruntime-node");
     },
   };
   const runtime = new api.ModelRuntime(wrapper, new URLSearchParams("mobile=1"), () => {});
-  for (const zoom of [0, 1, 9, 10, 11, 12, 19]) {
+  for (const zoom of [0, 1, 9, 10, 11, 12, 19, 20]) {
     const height = zoom === 0 ? 80 : 44,
       width = zoom === 0 ? 96 : 48;
     const values = await api.normalField(7n, zoom, 0, 0, width, height);
@@ -86,7 +86,7 @@ const ort = demoRequire("onnxruntime-node");
   );
   assert(released.every((file) => !file.endsWith("z7.onnx")));
   console.log(
-    "Mobile inference: bounded 32px output patches match full z0/z1/z9/z10/z11/z12/z19 runs, including edges; disabled memory arenas and released LRU sessions",
+    "Mobile inference: bounded 32px output patches match full z0/z1/z9/z10/z11/z12/z19/z20 runs, including edges; disabled memory arenas and released LRU sessions",
   );
 })().catch((e) => {
   console.error(e);

@@ -61,18 +61,18 @@ const ort = demoRequire("onnxruntime-node");
       cropped.values.subarray(row * 32, row * 32 + 32),
       base.values.subarray((row + 48) * 128 + 48, (row + 48) * 128 + 80),
     );
-  const deep = await generate(19, -7, -3, 16, 16);
+  const deep = await generate(20, -7, -3, 16, 16);
   assert([...deep.values].every(Number.isFinite));
   generator.cache.clear();
-  const freshDeep = await generate(19, -7, -3, 16, 16);
+  const freshDeep = await generate(20, -7, -3, 16, 16);
   assert.deepEqual(
     Array.from(deep.values),
     Array.from(freshDeep.values),
-    "z19 is history-invariant",
+    "z20 is history-invariant",
   );
-  assert.notEqual(await runtime.sessionFor(18), await runtime.sessionFor(19));
-  assert.equal(deep.model, "z19s");
-  console.log("Canonical blocks, cropped cache reuse, and z19 history invariance passed");
+  assert.notEqual(await runtime.sessionFor(19), await runtime.sessionFor(20));
+  assert.equal(deep.model, "z20s");
+  console.log("Canonical blocks, cropped cache reuse, and z20 history invariance passed");
 
   const schema = path.resolve(
     path.dirname(demoRequire.resolve("onnxruntime-web")),
@@ -144,7 +144,7 @@ const ort = demoRequire("onnxruntime-node");
     }
     await session.release();
   }
-  console.log("z1-z19 residual formula passed");
+  console.log("z1-z20 residual formula passed");
 
   const bundle = "1234567890abcdef";
   const bytes = Uint8Array.from([1, 2, 3, 4]);

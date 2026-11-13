@@ -15,7 +15,7 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
       { bounded: false, view: "" },
       { bounded: true, view: "" },
       { bounded: true, view: "globe.html" },
-      { bounded: true, view: "globe.html", hash: "seed=4829347&altitude=1000&lat=20&lon=-25" },
+      { bounded: true, view: "globe.html", hash: "seed=4829347&altitude=2&lat=20&lon=-25" },
     ]) {
       const page = await browser.newPage({
         viewport: { width: 320, height: 400 },
@@ -76,7 +76,7 @@ WebAssembly.Memory = class extends TestNativeMemory {
         if (scenario.hash)
           assert.equal(
             Number(await page.locator("#world").getAttribute("data-max-model-level")),
-            10,
+            20,
             "near-ground test exercises the highest enabled model chain",
           );
         assert(reservations.every((pages) => pages <= 4096));

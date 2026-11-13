@@ -7,30 +7,22 @@ from torch.nn import functional as F
 from terrain_higan.projects.scale_invariant_upscaler.losses import shuffle_critic_pairs, paired_adversarial_losses
 
 
-def test_pair_shuffle_keeps_each_source_target_and_scalar_context_together(monkeypatch):
+def test_pair_shuffle_keeps_each_source_target_together_and_preserves_raw_gradients(monkeypatch):
     order = torch.tensor([1, 0, 0, 1]).reshape(4, 1, 1, 1)
     monkeypatch.setattr("terrain_higan.projects.scale_invariant_upscaler.losses.torch.randint",
                         lambda high, size, device: order.to(device))
     ids = torch.arange(4.).reshape(4, 1, 1, 1)
     real = ids.expand(-1, 1, 10, 10)
     generated = (real + 100).clone().requires_grad_()
-    real_mean, real_std = ids + 10, ids + 20
-    fake_mean, fake_std = (ids + 110).requires_grad_(), (ids + 120).requires_grad_()
-    pairs, means, stds, labels = shuffle_critic_pairs(real, generated, real_mean, fake_mean, real_std, fake_std)
+    pairs, labels = shuffle_critic_pairs(real, generated)
     assert pairs.shape == (4, 2, 10, 10)
-    assert means.shape == stds.shape == (4, 2)
     torch.testing.assert_close(labels, order.flatten(1).float())
     for row, first_real in enumerate(order.flatten().tolist()):
         first, second = (real[row], generated[row]) if first_real else (generated[row], real[row])
         torch.testing.assert_close(pairs[row, :1], first)
         torch.testing.assert_close(pairs[row, 1:], second)
-        for actual, real_value, fake_value in ((means, real_mean, fake_mean), (stds, real_std, fake_std)):
-            expected = torch.stack((real_value[row].squeeze(), fake_value[row].squeeze()))
-            torch.testing.assert_close(actual[row], expected if first_real else expected.flip(0))
-    # Neither slot nor its moment context detaches generated values.
-    (pairs.sum() + means.sum() + stds.sum()).backward()
-    for value in (generated, fake_mean, fake_std):
-        torch.testing.assert_close(value.grad, torch.ones_like(value))
+    pairs.sum().backward()
+    torch.testing.assert_close(generated.grad, torch.ones_like(generated))
 
 
 @pytest.mark.parametrize("magnitude", [-1000., -2., 0., 2., 1000.])

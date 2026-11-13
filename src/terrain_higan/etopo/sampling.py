@@ -7,6 +7,9 @@ Keeping them here avoids importing another project's trainer or the analysis
 report script. This is an importable helper module, not a command-line script.
 """
 from functools import lru_cache
+from pathlib import Path
+
+import numpy as np
 
 import torch
 
@@ -108,3 +111,54 @@ class PatchMeanSampler:
         bins = torch.multinomial(self.probabilities, count, replacement=True)
         offsets = torch.rand(count, device=self.grid.device, dtype=self.grid.dtype) - 0.5
         return (self.grid[bins] + offsets * self.bin_width).reshape(-1, 1)
+
+
+def sample_patches(base_dir: Path, zoom: int, count: int,
+                   rng: np.random.Generator) -> np.ndarray:
+    shards = sorted((base_dir / f"z{zoom}" / "10x10").glob("shard-*"))
+    sizes = []
+    for shard in shards:
+        size = shard.stat().st_size
+        if size % 400:
+            raise ValueError(f"Incomplete float32 10x10 patch in {shard}")
+        sizes.append(size // 400)
+    total = sum(sizes)
+    if total < count:
+        raise ValueError(f"z{zoom}: requested {count:,} candidates but only {total:,} available")
+    indices = np.sort(rng.choice(total, count, replace=False))
+    patches = np.empty((count, 10, 10), dtype=np.float32)
+    offset = 0
+    for shard, size in zip(shards, sizes):
+        first, last = np.searchsorted(indices, [offset, offset + size])
+        if last > first:
+            source = np.memmap(shard, dtype=np.float32, mode="r", shape=(size, 10, 10))
+            patches[first:last] = source[indices[first:last] - offset]
+        offset += size
+    return patches
+
+
+def balanced_indices(means: np.ndarray, count: int, bins: int,
+                     rng: np.random.Generator) -> np.ndarray:
+    """Equal quotas over occupied equal-width bins, limited by available samples."""
+    if len(means) < count:
+        raise ValueError(f"Need {count:,} nonflat patches; found {len(means):,}")
+    _, edges = np.histogram(means, bins=bins)
+    labels = np.searchsorted(edges[1:-1], means, side="right")
+    capacities = np.bincount(labels, minlength=bins)
+    quotas = np.zeros(bins, dtype=int)
+    remaining = count
+    while remaining:
+        active = np.flatnonzero(quotas < capacities)
+        # Randomize who gets a remainder when count is not divisible by bins.
+        rng.shuffle(active)
+        increment = max(1, remaining // len(active))
+        for index in active:
+            take = min(increment, capacities[index] - quotas[index], remaining)
+            quotas[index] += take
+            remaining -= take
+    order = np.argsort(labels, kind="stable")
+    boundaries = np.concatenate(([0], np.cumsum(capacities)))
+    return np.concatenate([
+        rng.choice(order[boundaries[i]:boundaries[i + 1]], quota, replace=False)
+        for i, quota in enumerate(quotas) if quota
+    ])

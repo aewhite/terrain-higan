@@ -13,6 +13,7 @@ from torch.utils.tensorboard import SummaryWriter
 
 from terrain_higan.constants import TERRAIN_STATS
 from terrain_higan.etopo.normalization import normalize_residuals
+from terrain_higan.projects.scale_invariant_upscaler.models import ScaleInvariantUpscaler
 from terrain_higan.projects.zn_map_upscaler import stages
 from terrain_higan.projects.zn_map_upscaler.config import ZnUpscalerConfig
 from terrain_higan.projects.zn_map_upscaler.generate_input_maps import MapBatchSource
@@ -296,13 +297,20 @@ def _check_training(z_level, device_name, block_mean_loss_weight=0.3):
     initial_critic = [parameter.detach().clone() for parameter in critic.parameters()]
     data = stages.ZnUpscalerStepData()
     data.real_patches = torch.randn(2, 1, size, size, device=device) * 0.1
-    real_before = data.real_patches.clone()
     metric_size = config.input_metric_patch_size
     data.input_map = torch.zeros(2, 1, metric_size + 8, metric_size + 8, device=device)
     data.input_metric_patches = torch.zeros(2, 1, metric_size, metric_size, device=device)
     data.output_metric_rows = torch.zeros(2, dtype=torch.long, device=device)
     data.output_metric_columns = torch.zeros(2, dtype=torch.long, device=device)
     context = TrainingContext(step_number=1, step_data=data)
+    reference_upscaler = None
+    if z_level > 10:
+        data.input_map.normal_(std=0.01)
+        data.input_metric_patches = data.input_map[..., 4:-4, 4:-4]
+        reference_upscaler = ScaleInvariantUpscaler().to(device)
+        reference_upscaler.set_patch_scale(z_level, 1.)
+        stages.UpscaleReferencePatchesStage(reference_upscaler, z_level=z_level).run(context)
+    real_before = data.real_patches.clone()
     bounds = (-0.001, 0.001)
     effective_mean_weight = config.generator_residual_map_mean_loss_weight
     stage = stages.ZnUpscalerTrainStage(
@@ -346,7 +354,7 @@ def _check_training(z_level, device_name, block_mean_loss_weight=0.3):
         children = full_outputs[0][index:index + 1, :, 2 * first_row:2 * last_row, 2 * first_column:2 * last_column]
         parents = data.input_map[index:index + 1, :, 4 + first_row:4 + last_row, 4 + first_column:4 + last_column]
         parent_errors.append((F.avg_pool2d(children, 2, 2) - parents).square().flatten())
-    expected_parent_mean = torch.cat(parent_errors).mean()
+    expected_parent_mean = torch.cat(parent_errors).mean() / TERRAIN_STATS[z_level].residual_divisor ** 2
     torch.testing.assert_close(data.generator_hyperplane_loss, expected_hyperplane)
     torch.testing.assert_close(data.generator_residual_bounds_loss, expected_bounds)
     torch.testing.assert_close(data.generator_residual_map_mean_loss, expected_mean)
@@ -364,4 +372,6 @@ def _check_training(z_level, device_name, block_mean_loss_weight=0.3):
         assert any(not torch.equal(old, new) for old, new in zip(initial, module.parameters()))
         assert all(torch.isfinite(parameter).all() and parameter.grad is None for parameter in module.parameters())
     assert not data.output_map.requires_grad
+    if reference_upscaler is not None:
+        assert all(not parameter.requires_grad and parameter.grad is None for parameter in reference_upscaler.parameters())
     return stage, data

@@ -8,6 +8,7 @@ from terrain_higan.constants import TERRAIN_STATS, upscaler_sin_cos_frequencies
 from terrain_higan.etopo.normalization import level_elevation_clip_range
 from terrain_higan.inference.models import Upscaler
 from terrain_higan.models.zn_training_constants import PATCH_SIZES
+from terrain_higan.models.upscaling import upscale_input_map_2x
 from terrain_higan.projects.patch_generator_etopo.models import PatchGenerator
 from terrain_higan.projects.zn_map_upscaler.models import ZnUpscalerModel
 from terrain_higan.projects.zn_map_upscaler.config import ZnUpscalerConfig
@@ -55,7 +56,6 @@ class ZnUpscalerModelTest(unittest.TestCase):
         input_map = torch.zeros(1, 1, 12, 15)
         input_map[..., 5, 6] = 0.01
         noise = torch.randn(1, 4, 12, 15) * 4
-        nearest = F.interpolate(input_map, scale_factor=2, mode="nearest")
         for z_level in (1, 10, 11, 20):
             with self.subTest(z_level=z_level):
                 expected_features = [input_map]
@@ -89,7 +89,7 @@ class ZnUpscalerModelTest(unittest.TestCase):
                 residuals, output_map = training_maps.split(1, dim=1)
                 self.assertEqual(residuals.shape, (2, 1, 8, 14))
                 stats = TERRAIN_STATS[z_level]
-                upscaled_input = F.interpolate(input_map, scale_factor=2, mode="nearest")
+                upscaled_input = upscale_input_map_2x(input_map)
                 expected = (
                         upscaled_input[..., 8:-8, 8:-8]
                         + residuals
@@ -145,7 +145,7 @@ class ZnUpscalerModelTest(unittest.TestCase):
         input_map = torch.zeros(1, 1, 12, 15)
         input_map[..., 5, 6] = 0.001
         noise = torch.zeros(1, 4, 12, 15)
-        nearest_parent = F.interpolate(input_map, scale_factor=2, mode="nearest")[..., 8:-8, 8:-8]
+        baseline_parent = F.interpolate(input_map, scale_factor=2, mode="nearest")[..., 8:-8, 8:-8]
         for z_level in range(1, 21):
             with self.subTest(z_level=z_level):
                 model = ZnUpscalerModel(z_level=z_level, layer_specs="c8/k3 c8/k3/d2 shuffle/2 c4/k3 c2/k3 c1/k1")
@@ -161,10 +161,11 @@ class ZnUpscalerModelTest(unittest.TestCase):
 
                 model._network.register_forward_hook(capture_network_output)
                 residuals, output_map = model(input_map, noise).split(1, dim=1)
-                expected_parent = nearest_parent
-                expected_residual = expected_parent - nearest_parent
+                expected_parent = baseline_parent
+                expected_residual = torch.zeros_like(expected_parent)
                 torch.testing.assert_close(residuals, expected_residual, rtol=0, atol=0)
                 torch.testing.assert_close(output_map, expected_parent, rtol=0, atol=1e-10)
+                torch.testing.assert_close(F.avg_pool2d(output_map, 2), input_map[..., 4:-4, 4:-4])
                 block_means = F.avg_pool2d(residuals, 2, 2)
                 torch.testing.assert_close(block_means, torch.zeros_like(block_means), rtol=0, atol=1e-10)
                 with torch.no_grad():

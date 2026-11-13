@@ -39,7 +39,7 @@ def main(argv: list[str] | None = None):
 
     for z in range(11, 21):
         generate_dataset_stats(z)
-        if args.reference_source == "frozen":
+        if args.reference_source == "frozen" and z <= 10:
             train_patch_generator(PatchGeneratorConfig(z_level=z))
         train_zn_map_upscaler(ZnUpscalerConfig(z_level=z, reference_source=args.reference_source))
 

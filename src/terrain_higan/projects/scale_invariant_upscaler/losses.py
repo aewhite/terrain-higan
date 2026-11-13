@@ -3,17 +3,13 @@ import torch
 from torch.nn import functional as F
 
 
-def shuffle_critic_pairs(real_normalized, generated_normalized, real_mean, generated_mean, real_std, generated_std):
+def shuffle_critic_pairs(real_residuals, generated_residuals):
     """Shuffle only the two slots within each row, preserving source/target pairs."""
-    real_first = torch.randint(2, (len(real_normalized), 1, 1, 1), device=real_normalized.device).bool()
-    first = torch.where(real_first, real_normalized, generated_normalized)
-    second = torch.where(real_first, generated_normalized, real_normalized)
-    means = torch.cat((torch.where(real_first, real_mean, generated_mean),
-                       torch.where(real_first, generated_mean, real_mean)), dim=1).flatten(1)
-    stds = torch.cat((torch.where(real_first, real_std, generated_std),
-                      torch.where(real_first, generated_std, real_std)), dim=1).flatten(1)
-    labels = real_first.flatten(1).to(real_normalized.dtype)
-    return torch.cat((first, second), dim=1), means, stds, labels
+    real_first = torch.randint(2, (len(real_residuals), 1, 1, 1), device=real_residuals.device).bool()
+    first = torch.where(real_first, real_residuals, generated_residuals)
+    second = torch.where(real_first, generated_residuals, real_residuals)
+    labels = real_first.flatten(1).to(real_residuals.dtype)
+    return torch.cat((first, second), dim=1), labels
 
 
 def paired_adversarial_losses(scores: torch.Tensor, labels: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:

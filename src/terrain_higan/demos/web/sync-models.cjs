@@ -19,7 +19,7 @@ const { onnx } = require(schema);
 const modelNames = [
   "z0",
   ...Array.from({ length: 10 }, (_, index) => `z${index + 1}`),
-  ...Array.from({ length: 9 }, (_, index) => `z${index + 11}s`),
+  ...Array.from({ length: 10 }, (_, index) => `z${index + 11}s`),
 ];
 const destinationDir = path.join(__dirname, "assets/models");
 const manifestPath = path.join(destinationDir, "manifest.json");

@@ -11,6 +11,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from terrain_higan.dataset_stats import TERRAIN_STATS, load_elevation_normalization
+from terrain_higan.etopo.normalization import asinh_patch_deviations
 
 
 class PatchHyperplanes(nn.Module):
@@ -27,9 +28,7 @@ class PatchHyperplanes(nn.Module):
                              torch.tensor(self.stats.patch_deviation_divisor))
 
     def normalize(self, patches: torch.Tensor) -> torch.Tensor:
-        return torch.asinh(
-            (patches - patches.mean(dim=(2, 3), keepdim=True)) / self.patch_deviation_divisor
-        )
+        return asinh_patch_deviations(patches, self.patch_deviation_divisor)[0]
 
     def forward(self, normalized_patches: torch.Tensor) -> torch.Tensor:
         projected = normalized_patches.flatten(1) @ self.directions.T

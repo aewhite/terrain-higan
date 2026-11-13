@@ -91,8 +91,8 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
     const minimap = page.locator(".walk-minimap canvas");
     assert(await minimap.isVisible());
     const initial = await page.locator("#walk-world").evaluate((canvas) => ({ ...canvas.dataset }));
-    assert.equal(initial.maxModelLevel, "14");
-    assert.equal(initial.targetModelLevel, "14");
+    assert.equal(initial.maxModelLevel, "20");
+    assert.equal(initial.targetModelLevel, "20");
     assert.equal(Number(await page.locator("#walk-speed").getAttribute("max")), 50);
     await page.locator("#walk-speed").evaluate((input) => {
       input.value = "50";
@@ -138,7 +138,7 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
           )
         );
       }),
-      "z14 covers the entry area with bounded, progressively coarser scenery",
+      "the highest model level covers the entry area with bounded, progressively coarser scenery",
     );
     assert.equal(moved.modelRuns, initial.modelRuns, "motion/rotation never infer new terrain");
     assert.equal(moved.walkSceneTiles, initial.walkSceneTiles);

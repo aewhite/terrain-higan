@@ -47,6 +47,7 @@ class ZnUpscalerExportTest(unittest.TestCase):
                 saved = load_file(paths[0])
                 with safe_open(paths[0], framework="pt", device="cpu") as checkpoint:
                     self.assertEqual(checkpoint.metadata()["layer_specs"], layer_specs)
+                    self.assertNotIn("baseline_mode", checkpoint.metadata())
                     self.assertEqual(json.loads(checkpoint.metadata()["sin_cos_frequencies"]), list(model.sin_cos_frequencies))
                 self.assertEqual(saved.keys(), original.keys())
                 for name, tensor in saved.items():

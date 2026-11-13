@@ -14,6 +14,7 @@ from terrain_higan.projects.zn_map_upscaler.analyze_input_maps import analyze_in
 from terrain_higan.projects.zn_map_upscaler.config import ZnUpscalerConfig
 from terrain_higan.projects.zn_map_upscaler.generate_input_maps import generate_maps
 from terrain_higan.projects.zn_map_upscaler.models import ZnUpscalerModel
+from terrain_higan.projects.zn_map_upscaler.reference_patches import load_reference_upscaler
 from terrain_higan.models.patch_critic import PatchCritic
 from terrain_higan.training.patch_loader_stage import PatchLoaderStage
 from terrain_higan.training.generated_patches import GenerateReferencePatchesStage, load_reference_generator
@@ -27,6 +28,7 @@ from terrain_higan.projects.zn_map_upscaler.profiling import (
 from terrain_higan.projects.zn_map_upscaler.save import load_zn_map_upscaler, save_zn_map_upscaler
 from terrain_higan.projects.zn_map_upscaler.stages import (
     MaterializedInputMapStage,
+    UpscaleReferencePatchesStage,
     ZnUpscalerLargeMapPreviewStage,
     ZnUpscalerLossTrendStage,
     ZnUpscalerStepData,
@@ -56,7 +58,16 @@ def _train_and_save(config: ZnUpscalerConfig) -> None:
     probes = PatchHyperplanes(z_level=config.z_level, patch_size=config.patch_size).to(device)
     reference_config = {}
     patch_mean_pdf = None
-    if config.reference_source == "frozen":
+    if config.z_level > 10:
+        checkpoint_path = config.scale_invariant_upscaler_path.resolve(strict=True)
+        reference_upscaler = load_reference_upscaler(config, device=device)
+        reference_config.update(reference_source="scale_invariant", scale_invariant_upscaler_path=checkpoint_path,
+                                reference_z_level=config.z_level,
+                                reference_upscaler_architecture=reference_upscaler.architecture,
+                                reference_normalization="SIU(parent, noise, z_levels); internal asinh normalization and linear nearest reconstruction")
+        reference_config["siu_patch_scale"] = reference_upscaler.patch_scale_by_z[config.z_level]
+        reference_config["siu_normalization"] = "asinh"
+    elif config.reference_source == "frozen":
         checkpoint_path = config.patch_generator_path.resolve(strict=True)
         reference_generator = load_reference_generator(
             checkpoint_path, z_level=config.z_level, patch_size=config.patch_size,
@@ -121,7 +132,9 @@ def _train_and_save(config: ZnUpscalerConfig) -> None:
             device=device,
         )
         stages = [input_map_stage]
-        if config.reference_source == "frozen":
+        if config.z_level > 10:
+            stages.append(UpscaleReferencePatchesStage(reference_upscaler, z_level=config.z_level))
+        elif config.reference_source == "frozen":
             stages.append(GenerateReferencePatchesStage(
                 reference_generator, patches_per_batch=config.patches_per_batch,
             ))
@@ -289,8 +302,11 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--profile-stacks", action="store_true", help="Record operator source call stacks")
     parser.add_argument("--profile-only", action="store_true", help="Stop after capture without saving trained models or rebuilding maps")
     parser.add_argument("--base-dir", type=Path, default=defaults.base_dir)
-    parser.add_argument("--reference-source", choices=("frozen", "real"), default=defaults.reference_source)
+    parser.add_argument("--reference-source", choices=("frozen", "real"), default=defaults.reference_source,
+                        help="Reference source for z1-z10; z11+ use the scale-invariant upscaler")
     parser.add_argument("--patch-generator-path", type=Path)
+    parser.add_argument("--scale-invariant-upscaler-path", type=Path,
+                        help="Frozen 5x5-to-10x10 generator checkpoint for z11+")
     parser.add_argument("--patch-mean-pdf-path", type=Path)
     parser.add_argument("--model-layer-specs", default=defaults.model_layer_specs)
     for name in ("generator_hyperplane_loss_weight", "critic_center_loss_weight", "critic_l1_loss_weight"):
@@ -311,6 +327,7 @@ def main(argv: list[str] | None = None) -> None:
             base_dir=args.base_dir,
             reference_source=args.reference_source,
             patch_generator_path=args.patch_generator_path,
+            scale_invariant_upscaler_path=args.scale_invariant_upscaler_path,
             patch_mean_pdf_path=args.patch_mean_pdf_path,
             model_layer_specs=args.model_layer_specs,
             generator_hyperplane_loss_weight=args.generator_hyperplane_loss_weight,

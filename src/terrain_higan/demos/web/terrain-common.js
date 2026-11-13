@@ -5,7 +5,7 @@ globalThis.TerrainHiGAN ||= {};
  */
 (() => {
   const MIN_ZOOM = 0;
-  const MAX_ZOOM = 19; // Higher synthetic levels remain disabled.
+  const MAX_ZOOM = 20;
   const HALO = 8;
   const MAX_COORDINATE = 2 ** 50;
   const clamp = (value, low, high) => Math.max(low, Math.min(high, value));

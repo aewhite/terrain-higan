@@ -250,10 +250,14 @@ use every patch, including the final partial batch. Divisors and the smoothed
 patch-mean PDF use a deterministic uniform sample of up to 2,000,000 patches.
 Divisors calibrate the population standard deviation of asinh-transformed values
 to one. Z0 residuals are deviations from each patch mean; other levels measure
-residuals against the nearest-upsampled pooled target. For z11–z20, DCT scaling
-produces the target before pooling; no previous-level patch enters this calibration.
-After changing this calibration, regenerate z11–z20 stats and retrain/re-export
-the affected models and their generated map pools.
+residuals against the nearest-upsampled pooled target. For
+z11–z20, the frozen scale-invariant model produces targets using the destination
+zoom's residual divisor; the baseline upscales the selected 5×5 predecessor crop
+with nearest-neighbor interpolation. New scale-invariant reference models also
+use nearest reconstruction; saved checkpoints retain their recorded baseline.
+Regenerate any calibration produced
+with the bilinear map baseline before training nearest-baseline map models.
+Map checkpoints preserve their recorded baseline; missing metadata means nearest.
 
 All levels use z0's elevation mean/std for normalization. Per-level files retain
 their observed meter-space mean/std as dataset summaries; their bounds, divisors,

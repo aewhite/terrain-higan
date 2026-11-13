@@ -6,13 +6,13 @@ from terrain_higan.dataset_stats import load_elevation_normalization
 
 import torch
 import torch.nn as nn
-import torch.nn.functional as functional
 
 from terrain_higan.constants import TERRAIN_STATS, upscaler_sin_cos_frequencies
 from terrain_higan.models.responsive_clipper import ResponsiveClipper
 from terrain_higan.models import deep_conv2d
 from terrain_higan.models.upscaling import (
     build_upscaler_network,
+    upscale_input_map_2x,
 )
 
 from .constants import UPSCALER_SHRINK
@@ -75,7 +75,7 @@ class Upscaler(nn.Module):
             features.extend((torch.sin(phase), torch.cos(phase)))
         features.append(noise)
         normalized_residual = self._network(torch.cat(features, dim=1))
-        upscaled_input = functional.interpolate(input_map, scale_factor=2, mode="nearest")
+        upscaled_input = upscale_input_map_2x(input_map, "nearest")
         residual = torch.sinh(self.residual_clipper(normalized_residual)) * self.residual_divisor
         halo = UPSCALER_SHRINK // 2
         parent = upscaled_input[..., halo:-halo, halo:-halo]

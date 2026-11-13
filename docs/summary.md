@@ -45,9 +45,16 @@ for z in range(1, 21):
     train_zn_map_upscaler(ZnUpscalerConfig(z_level=z))
 ```
 
-The reference source defaults to real ETOPO patches. Use `--reference-source frozen`
-to train and use frozen patch generators across the chain. The real-reference
-workflow skips patch-generator training; each project also has a direct entry point.
+For z1-z10, references default to real ETOPO patches; `--reference-source frozen`
+uses frozen patch generators instead. At z11 and above, the frozen scale-invariant
+patch upscaler produces 10x10 references from 5x5 crops of balanced predecessor
+inputs. These levels skip per-level patch-generator training and reference shards.
+Each project also has a direct entry point.
+
+Generated levels first fit SIU input calibration from predecessor-map parents
+and save it in `data/stats/zN/siu_input_scale.json`. SIU then generates reference
+patches used to fit the destination critic and residual divisors in `stats.json`.
+SIU does not read those output-derived divisors.
 
 ### ETOPO Data Loading
 
@@ -63,7 +70,7 @@ workflow skips patch-generator training; each project also has a direct entry po
 `src/terrain_higan/etopo/` contains one-off data scripts.
 
 - `process_etopo.py` samples random LAEA-projected patches from an ETOPO2022 VRT, downsamples them into zoom levels `z0` through `z10`, writes binary shard files, and logs preview images to TensorBoard.
-- `analyze_patches.py` scans physical z0-z10 shards and derived z11-z20 patches, producing per-level and pooled statistics, histogram PNGs, a PDF report, and patch-mean PDF tensors. It also estimates research normalization summaries; training calibration is generated separately by `generate_dataset_stats(z)`. Its shared patch-mean helpers are reused by generated input-map analysis and training.
+- `analyze_patches.py` scans physical z0-z10 shards and samples z11-z20 references from materialized predecessor maps using the frozen scale-invariant upscaler. It produces per-level and pooled statistics, histogram PNGs, a PDF report, and patch-mean PDF tensors. Training calibration is generated separately by `generate_dataset_stats(z)`, using the same mean-balanced predecessor-map 5x5 sampler for z11+. Both calibration and map training pass original parent elevations directly to SIU, which handles patch normalization and reconstruction internally and selects its fitted residual scale by destination zoom. Its shared patch-mean helpers are reused by generated input-map analysis and training.
 - Each analyzed level produces one `zN_analysis.png` containing its applicable charts, each with linear and log views. Aggregate statistics remain in the PDF report. Signed log axes use symlog; empty frequency bins and bins touching zero on positive log axes are omitted, with omitted observations noted.
 - `shuffle_shards.py` and `fixup_zero_samples.py` are maintenance utilities for generated shards.
 
@@ -109,7 +116,8 @@ elevation-space patches and canonical asinh inputs during
 training, plus the removed mean for a drift penalty. A conditional critic,
 sorted hyperplane-score distribution loss, and divisor-scaled drift loss
 train against approximately elevation-balanced real patches. z11-z20 use DCT-scaled
-z10 targets, with a shared log-magnitude shift computed during z11 stats generation.
+z10 targets in the older spectral experiment. That experiment requires its own
+saved DCT shift; z11+ map calibration now uses frozen-upscaler references instead.
 After at least 50,000 steps, adjacent 10,000-step loss windows keep
 training while generator adversarial or hyperplane loss falls, or critic loss
 rises, up to a 250,000-step cap. Both patch training and upscaling use the shared
@@ -120,21 +128,25 @@ for training, checkpoint inference, and PT2/ONNX export details.
 
 ### `terrain_higan.projects.scale_invariant_upscaler`
 
-A standalone shared 5x5-to-10x10 upscaler trained on z10 by default.
+A standalone shared 5x5-to-10x10 upscaler trained on z8, z9, and z10 by default.
 `--z-levels` selects physical 10x10 levels from z7-z10, mixed in equal,
 mean-balanced proportions. Inputs are average-pooled real targets.
 The generator packs one 15x15 noise channel into nine 5x5 channels and encodes
-them together with patch-standardized terrain into one 32-channel context.
-The joint encoder also receives mean. A
-context-aware decoder sees upsampled terrain, noise, and coordinates; zero-mean
+them together with mean-centered, per-zoom asinh-normalized terrain into one 32-channel context.
+The joint encoder also receives the original mean as its only scalar context. A
+context-aware decoder sees upsampled terrain, noise, and coordinates; zero-mean 2×2-block
 residuals reconstruct a patch-only output with the input mean
 preserved and unconstrained residual std. There are no scalar adjustment heads.
-The critic compares each generated patch with its matched real target, randomly
+The critic compares raw model residuals with matched real residuals, randomly
 swapping pair slots per row and using opposite, slot-aware ELU losses for critic
-and generator. Both patches
-are standardized separately, with their means/log-stds supplied as scalar context. Normalized
-hyperplane losses and a soft 2x2 parent-mean loss supplement adversarial training.
-No per-level patch-stat divisors or sinh/asinh transforms are used. This project
+and generator. A shared nearest-upscaled input supplies the
+third spatial channel, with only the input mean as scalar context. Real
+residuals invert reconstruction using fixed patch scales and each sample's zoom divisor.
+Zoom labels select only the reconstruction/target scale and never enter learned layers.
+Asinh residual hyperplane losses and an auxiliary loss on uncorrected decoder 2×2
+means supplement adversarial training. Both real and generated residuals are
+block-centered, and reconstruction preserves each parent cell's mean.
+Fixed per-level asinh divisors replace per-patch std division; reconstruction stays linear. This project
 has its own training entry point, TensorBoard logs, checkpoints, and PT2/ONNX
 exports; it is not integrated into the existing chain. See the
 [project README](../src/terrain_higan/projects/scale_invariant_upscaler/README.md).
@@ -197,10 +209,10 @@ PT2/ONNX artifacts capture the configured architecture and activations at export
 
 Upscalers use the shared `PatchCritic` with unnormalized feature/context weights,
 LeakyReLU, and an unrestricted score head. References default to real ETOPO patches selected with the analysis mean PDF.
-With `--reference-source frozen`, the target-level patch generator is conditioned
-on detached means of selected predecessor metric crops; synthetic levels
-apply their target DCT gains to z10 patches before selection. Both sources receive
-random rotations and reflections. Training uses shared symmetric ELU critic/generator
+For z1-z10, `--reference-source frozen` conditions the target-level patch generator
+on detached means of selected predecessor metric crops. Physical references receive
+random rotations and reflections. Z11+ uses frozen scale-invariant upscaler outputs
+from matching 5x5 parent crops, retaining their orientation. Training uses shared symmetric ELU critic/generator
 adversarial objectives and calibrated hyperplane losses, retaining residual bounds and
 whole-map mean penalties. A parent-mean MSE (weight 0.1) compares complete 2x2 blocks
 inside the selected output patch with aligned parent pixels. Critic score centering and L1 weights are 1.0 and 0.01.
@@ -264,8 +276,9 @@ physical statistics exclude synthetic levels. Training calibration is generated 
 
 The source-deviation histogram measures `source - mean(source)`, with the mean
 computed separately for each patch and flat patches included. The source is the
-target itself at physical z0-z10 and the previous synthetic level at z11-z20.
-Training residuals measure `target - upsample(pool(source))`. z0 shows source
+target itself at physical z0-z10 and the selected 5x5 predecessor crop at z11-z20.
+Training residuals measure `target - nearest(parent)`, using the pooled target
+for physical levels and the selected parent for generated references. z0 shows source
 deviations once, since its training residuals are identical; upscaler calibration
 and downsampling detail charts are omitted there. Reconstruction residuals are
 no longer collected.
@@ -289,7 +302,24 @@ Signed quantities use symmetric log axes to retain negative values and zero.
 Obsolete individual chart PNGs for the analyzed levels and old aggregate PNGs
 are removed when the report is written.
 
-Use `--base-dir` and `--output-dir` for other locations, `--z-levels 0 1` for selected physical levels, and `--device cpu --sample-size 1000 --batch-size 256` for a small CPU run. Selecting z10 also analyzes synthetic z11-z20. `--normalization-sample-count` and `--seed` control the independent z10 random-pixel estimate.
+Use `--base-dir`, `--maps-dir`, and `--output-dir` for other locations. Explicit
+`--z-levels` accepts z0-z20 and analyzes only those levels. Without it, analysis
+includes available physical datasets and levels with materialized predecessor
+maps. Use `--scale-invariant-upscaler-path` to override the frozen checkpoint.
+`--device cpu --sample-size 1000 --batch-size 256` runs a small physical analysis;
+for z11+, `--sample-size` is the generated reference count.
+`--normalization-sample-count` and `--seed` control the independent z10
+random-pixel estimate; the seed also controls generated reference sampling.
+
+Generate training calibration with `python -m terrain_higan.etopo.generate_dataset_stats N`.
+For z11+, first materialize the predecessor map pool and train/export the
+scale-invariant upscaler. Calibration generates a fixed-seed sample of 2,000,000
+references from uniformly random predecessor-map 5x5 crops, retaining each
+original parent for residual bounds and divisor fitting. The same outputs supply
+the patch-mean PDF and elevation moments.
+Use `--maps-dir` and `--scale-invariant-upscaler-path` for custom sources.
+Regenerate existing DCT-derived or mean-balanced high-zoom calibration before training with the
+new references; the stats record the selected checkpoint and source map directory.
 
 ### Train the Generator and Upscalers
 
@@ -326,8 +356,9 @@ Each training-loop step assembles `input_maps_per_batch` predecessor maps
 (default 16,384), then uses input-map PDF selection to choose `patches_per_batch`
 examples (default 512). The default real mode uses a separate ETOPO candidate pool and inverse-PDF
 selection to produce 512 reference patches, matching the fake count. Optional
-frozen mode supplies one generated reference per selected crop. Synthetic real
-targets use mean-preserving DCT-scaled z10 patches and the target zoom's PDF.
+frozen mode supplies one generated reference per selected crop. At z11+, both
+settings use the scale-invariant upscaler to refine a matching 5x5 crop from each
+selected predecessor region into a 10x10 reference.
 Configure counts with `--input-maps-per-batch` and `--patches-per-batch`. The separate
 `input_map_generation_batch_size` controls inference batches when materializing
 maps after training (default 512 per forward call). A group of 2,048 maps is

@@ -75,7 +75,7 @@ def test_super_checkpoint_loads_with_its_own_residual_statistics(tmp_path) -> No
         path.parent.mkdir(parents=True)
         save_file(model.state_dict(), path, metadata={
             "stats": json.dumps(asdict(model.stats)), "normalization": json.dumps(asdict(model.normalization)),
-        "layer_specs": model.layer_specs, "sin_cos_frequencies": json.dumps(model.sin_cos_frequencies),
+            "layer_specs": model.layer_specs, "sin_cos_frequencies": json.dumps(model.sin_cos_frequencies),
         })
 
         loaded = load_zn_map_upscaler(path)

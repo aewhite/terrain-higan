@@ -54,7 +54,9 @@
   const { metersPerPixel, clamp, elevationMeters, summarizeElevations, TileController } =
     TerrainHiGAN;
   const formatDistance = (meters) =>
-    meters >= 1000 ? `${Math.round(meters / 1000)} km` : `${Math.max(1, Math.round(meters))} m`;
+    meters >= 1000
+      ? `${Math.round(meters / 1000)} km`
+      : `${meters >= 1 ? Math.round(meters) : Math.round(meters * 10) / 10} m`;
   let urlTimer = 0;
   const saveUrl = () => {
     clearTimeout(urlTimer);
