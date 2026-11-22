@@ -35,7 +35,7 @@ def test_generate_stats_scans_tail_and_replaces_artifacts(tmp_path, monkeypatch)
 def test_normalization_uses_z0_despite_different_level_moments(tmp_path, monkeypatch):
     from dataclasses import asdict, replace
     import terrain_higan.dataset_stats as storage
-    from terrain_higan.inference.units import normalize_elevation, denormalize_elevation
+    from terrain_higan.etopo.normalization import normalize_elevation, denormalize_elevation
 
     z0 = replace(storage.TERRAIN_STATS[0], elevation_mean_m=-100, elevation_std_m=50)
     z1 = replace(storage.TERRAIN_STATS[1], elevation_mean_m=200, elevation_std_m=20)
@@ -192,16 +192,15 @@ def test_generated_calibration_uses_actual_references_and_parents(z, device, sam
     def unexpected_shards(*args, **kwargs):
         raise AssertionError("Generated calibration must not read physical shards or DCT shifts")
 
-    monkeypatch.setattr(builder, "calibrate_reference_patch_scale", lambda *args, **kwargs: 2.)
     monkeypatch.setattr(builder, "reference_patch_batches", references)
     monkeypatch.setattr(builder, "_discover_shards", unexpected_shards)
     monkeypatch.setattr(builder, "compute_dct_shift", unexpected_shards)
     checkpoint = tmp_path / "generator.pt"
     builder.generate_dataset_stats(z, device=device, maps_dir=tmp_path / "maps",
-                                   scale_invariant_upscaler_path=checkpoint)
+                                   refiner_path=checkpoint)
     config, kwargs = calls[0]
     assert len(calls) == 1
-    assert kwargs == dict(sample_count=sample_count, device=torch.device(device), seed=builder.SAMPLE_SEED, patch_scale=2.)
+    assert kwargs == dict(sample_count=sample_count, device=torch.device(device), seed=builder.SAMPLE_SEED)
     predecessor = "z10" if z == 11 else f"z{z - 1}s"
     assert config.input_map_source_dir == tmp_path / "maps" / predecessor
     stats = storage.load_dataset_stats(z)
@@ -223,16 +222,13 @@ def test_generated_calibration_uses_actual_references_and_parents(z, device, sam
     pdf = torch.load(tmp_path / f"stats/z{z}/patch_mean_pdf.pt", weights_only=True)
     torch.testing.assert_close(pdf, builder._pdf(targets.double().mean((-2, -1)).flatten()))
     document = json.loads((tmp_path / f"stats/z{z}/stats.json").read_text())
-    assert document["reference_source"] == "scale_invariant"
+    assert document["reference_source"] == "stochastic_patch_refiner"
     assert document["source_z_level"] == z - 1
-    assert document["scale_invariant_upscaler_path"] == str(checkpoint.resolve())
+    assert document["refiner_path"] == str(checkpoint.resolve())
     assert document["input_map_source_dir"] == str(config.input_map_source_dir.resolve())
     assert document["reference_sampling"] == "mean_balanced_5x5"
-    assert "SIU" in document["reference_normalization"]
+    assert document["reference_training_z_level"] == 10
     assert document["reference_z_level"] == z
-    assert document["siu_patch_scale"] == 2.
-    assert document["siu_asinh_divisor"] == 0.5
-    assert document["siu_normalization"] == "asinh"
     assert document["residual_baseline"] == "nearest(selected 5x5 parent)"
     assert "input_maps_per_batch" not in document
     assert document["calibration_patch_count"] == sample_count
@@ -244,10 +240,10 @@ def test_generated_calibration_uses_actual_references_and_parents(z, device, sam
 def test_generated_stats_bootstrap_from_predecessor_maps_without_target_stats(z, device, tmp_path, monkeypatch):
     from dataclasses import asdict
     import terrain_higan.dataset_stats as storage
-    from terrain_higan.projects.scale_invariant_upscaler.models import ScaleInvariantUpscaler
-    from terrain_higan.projects.scale_invariant_upscaler.export import save_generator_checkpoint
+    from terrain_higan.projects.stochastic_patch_refiner.models import PatchRefiner, frozen_refinement
+    from terrain_higan.projects.stochastic_patch_refiner.export import save_generator
     from terrain_higan.projects.zn_map_upscaler.config import ZnUpscalerConfig
-    from terrain_higan.projects.zn_map_upscaler.reference_patches import load_reference_upscaler
+    from terrain_higan.projects.zn_map_upscaler.reference_patches import load_reference_refiner
 
     if device.startswith("cuda") and not torch.cuda.is_available():
         pytest.skip("CUDA unavailable")
@@ -263,31 +259,29 @@ def test_generated_stats_bootstrap_from_predecessor_maps_without_target_stats(z,
     z0_path.parent.mkdir(parents=True)
     z0_path.write_text(json.dumps({"format_version": 3, "stats": z0_stats}))
     config = ZnUpscalerConfig(z_level=z, maps_dir=tmp_path / "maps", analysis_dir=root,
-                             scale_invariant_upscaler_path=tmp_path / "generator.pt")
+                             refiner_path=tmp_path / "generator.pt")
     config.input_map_source_dir.mkdir(parents=True)
     maps = np.random.default_rng(42).normal(0.2, 0.03, (4, 1, 8, 8)).astype(np.float32)
     np.save(config.input_map_source_dir / "maps_000000.npy", maps)
-    save_generator_checkpoint(ScaleInvariantUpscaler(), config.scale_invariant_upscaler_path,
+    save_generator(PatchRefiner(), config.refiner_path,
                               normalization=asdict(normalization))
     target_stats = root / f"z{z}" / "stats.json"
-    assert not target_stats.exists() and not config.siu_input_scale_path.exists()
+    assert not target_stats.exists()
 
     builder.generate_dataset_stats(z, device=device, maps_dir=config.maps_dir,
-                                   scale_invariant_upscaler_path=config.scale_invariant_upscaler_path)
+                                   refiner_path=config.refiner_path)
 
-    calibration = json.loads(config.siu_input_scale_path.read_text())
     document = json.loads(target_stats.read_text())
-    assert calibration["calibration_patch_count"] == 7
-    assert calibration["siu_patch_scale"] == document["siu_patch_scale"]
+    assert document["calibration_patch_count"] == 7
     assert document["stats"]["residual_divisor"] > 0
     assert document["stats"]["patch_deviation_divisor"] > 0
-    # SIU can still load and run after the output-derived stats are removed.
+    # The refiner can load and run with only the z0 normalization.
     target_stats.unlink()
-    generator = load_reference_upscaler(config, device=device)
+    generator = load_reference_refiner(config.refiner_path, device=device)
     parents = torch.from_numpy(maps[:2, :, :5, :5]).to(device)
     noise = torch.zeros(2, *generator.noise_shape, device=device)
     with torch.inference_mode():
-        result = generator(parents, noise, torch.full((2,), z, device=device))
+        result = frozen_refinement(generator, parents, noise=noise)
     torch.testing.assert_close(torch.nn.functional.avg_pool2d(result, 2), parents)
 
 

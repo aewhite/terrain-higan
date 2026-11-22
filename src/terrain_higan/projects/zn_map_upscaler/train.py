@@ -2,6 +2,7 @@ import argparse
 import gc
 import json
 from dataclasses import asdict
+from itertools import chain
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -13,22 +14,24 @@ from terrain_higan.etopo.dataloader import _discover_shards
 from terrain_higan.projects.zn_map_upscaler.analyze_input_maps import analyze_input_maps
 from terrain_higan.projects.zn_map_upscaler.config import ZnUpscalerConfig
 from terrain_higan.projects.zn_map_upscaler.generate_input_maps import generate_maps
-from terrain_higan.projects.zn_map_upscaler.models import ZnUpscalerModel
-from terrain_higan.projects.zn_map_upscaler.reference_patches import load_reference_upscaler
-from terrain_higan.models.patch_critic import PatchCritic
+from terrain_higan.projects.zn_map_upscaler.models import ZnPatchCritic, ZnUpscalerModel
+from terrain_higan.projects.zn_map_upscaler.reference_patches import load_reference_refiner
 from terrain_higan.training.patch_loader_stage import PatchLoaderStage
 from terrain_higan.training.generated_patches import GenerateReferencePatchesStage, load_reference_generator
 from terrain_higan.training.real_patches import SelectRealPatchesStage
-from terrain_higan.training.patch_hyperplanes import PatchHyperplanes
+from terrain_higan.training.patch_hyperplanes import RandomHyperplanes
 from terrain_higan.projects.zn_map_upscaler.profiling import (
     ProfiledStage,
     run_training_loop,
     validate_profile_device,
 )
-from terrain_higan.projects.zn_map_upscaler.save import load_zn_map_upscaler, save_zn_map_upscaler
+from terrain_higan.projects.zn_map_upscaler.save import (
+    load_zn_map_upscaler, restore_upscaler_scalars, save_upscaler_scalars,
+    save_zn_map_upscaler, upscaler_scalar_parameters,
+)
 from terrain_higan.projects.zn_map_upscaler.stages import (
     MaterializedInputMapStage,
-    UpscaleReferencePatchesStage,
+    RefineReferencePatchesStage,
     ZnUpscalerLargeMapPreviewStage,
     ZnUpscalerLossTrendStage,
     ZnUpscalerStepData,
@@ -55,18 +58,14 @@ def train_zn_map_upscaler(config: ZnUpscalerConfig) -> None:
 def _train_and_save(config: ZnUpscalerConfig) -> None:
     validate_profile_device(config)
     device = torch.device(config.device)
-    probes = PatchHyperplanes(z_level=config.z_level, patch_size=config.patch_size).to(device)
+    probes = RandomHyperplanes(patch_size=config.patch_size).to(device)
     reference_config = {}
     patch_mean_pdf = None
     if config.z_level > 10:
-        checkpoint_path = config.scale_invariant_upscaler_path.resolve(strict=True)
-        reference_upscaler = load_reference_upscaler(config, device=device)
-        reference_config.update(reference_source="scale_invariant", scale_invariant_upscaler_path=checkpoint_path,
-                                reference_z_level=config.z_level,
-                                reference_upscaler_architecture=reference_upscaler.architecture,
-                                reference_normalization="SIU(parent, noise, z_levels); internal asinh normalization and linear nearest reconstruction")
-        reference_config["siu_patch_scale"] = reference_upscaler.patch_scale_by_z[config.z_level]
-        reference_config["siu_normalization"] = "asinh"
+        checkpoint_path = config.refiner_path.resolve(strict=True)
+        refiner = load_reference_refiner(checkpoint_path, device=device)
+        reference_config.update(reference_source="stochastic_patch_refiner", refiner_path=checkpoint_path,
+                                reference_training_z_level=10, refiner_format_version=refiner.format_version)
     elif config.reference_source == "frozen":
         checkpoint_path = config.patch_generator_path.resolve(strict=True)
         reference_generator = load_reference_generator(
@@ -85,20 +84,30 @@ def _train_and_save(config: ZnUpscalerConfig) -> None:
         config.input_map_patch_mean_pdf_path,
         device=device,
     )
-    model = ZnUpscalerModel(
-        z_level=config.stats_z_level,
-        layer_specs=config.model_layer_specs,
-        sin_cos_frequencies=config.sin_cos_frequencies,
-    ).to(device)
-    critic = PatchCritic(config.critic_layer_specs).to(device)
+    model = ZnUpscalerModel(layer_specs=config.model_layer_specs).to(device)
+    scalar_source = restore_upscaler_scalars(model, config)
+    if scalar_source is not None:
+        print(f"Restored upscaler scalars from {scalar_source}")
+    critic = ZnPatchCritic(config.critic_layer_specs).to(device)
     _probe_model_save(model, config)
+    scalars = tuple(upscaler_scalar_parameters(model).values())
+    scalar_ids = {id(parameter) for parameter in scalars}
     model_optimizer = torch.optim.AdamW(
-        model.parameters(),
+        [
+            {"params": [parameter for parameter in model.parameters() if id(parameter) not in scalar_ids]},
+            # A flat batch gives log_pixel_step zero gradient, so keep this group free of momentum and decay.
+            {"params": scalars, "lr": config.scalar_learning_rate,
+             "betas": (0.0, config.adam_betas[1]), "weight_decay": 0.0},
+        ],
         lr=config.learning_rate,
         betas=config.adam_betas,
     )
     critic_optimizer = torch.optim.AdamW(
-        critic.parameters(),
+        [
+            {"params": chain(critic.first_layer.parameters(), critic.network.parameters())},
+            {"params": critic.input_normalization.parameters(),
+             "lr": config.scalar_learning_rate, "weight_decay": 0.0},
+        ],
         lr=config.learning_rate,
         betas=config.adam_betas,
     )
@@ -106,7 +115,6 @@ def _train_and_save(config: ZnUpscalerConfig) -> None:
         config.model_run_dir.mkdir(parents=True, exist_ok=True)
         training_config = asdict(config)
         training_config.update(reference_config)
-        training_config["sin_cos_frequencies"] = model.sin_cos_frequencies
         (config.model_run_dir / "training_config.json").write_text(json.dumps(training_config, default=str, indent=2) + "\n")
         if patch_mean_pdf is not None:
             torch.save(patch_mean_pdf.cpu(), config.model_run_dir / "patch_mean_pdf.pt")
@@ -133,7 +141,7 @@ def _train_and_save(config: ZnUpscalerConfig) -> None:
         )
         stages = [input_map_stage]
         if config.z_level > 10:
-            stages.append(UpscaleReferencePatchesStage(reference_upscaler, z_level=config.z_level))
+            stages.append(RefineReferencePatchesStage(refiner))
         elif config.reference_source == "frozen":
             stages.append(GenerateReferencePatchesStage(
                 reference_generator, patches_per_batch=config.patches_per_batch,
@@ -155,7 +163,6 @@ def _train_and_save(config: ZnUpscalerConfig) -> None:
             ZnUpscalerTrainStage(
                 model=model,
                 critic=critic,
-                z_level=config.stats_z_level,
                 model_optimizer=model_optimizer,
                 critic_optimizer=critic_optimizer,
                 probes=probes,
@@ -164,19 +171,19 @@ def _train_and_save(config: ZnUpscalerConfig) -> None:
                 hyperplane_loss_weight=config.generator_hyperplane_loss_weight,
                 critic_center_loss_weight=config.critic_center_loss_weight,
                 critic_l1_loss_weight=config.critic_l1_loss_weight,
-                residual_bounds_loss_weight=config.generator_residual_bounds_loss_weight,
-                residual_map_mean_loss_weight=config.generator_residual_map_mean_loss_weight,
-                residual_limits=config.residual_limits,
+                raw_moments_loss_weight=config.raw_moments_loss_weight,
+                real_normalization_loss_weight=config.real_normalization_loss_weight,
                 parent_mean_loss_weight=config.generator_parent_mean_loss_weight,
             ),
             loss_trend,
             ZnUpscalerTensorBoardStage(
                 writer,
-                z_level=config.stats_z_level,
+                model=model,
+                critic=critic,
+                scalar_cache_path=None if config.profile_only else config.scalar_cache_path,
                 log_every_steps=config.log_every_steps,
                 image_every_steps=config.image_every_steps,
                 critic_extreme_patch_count=config.critic_extreme_patch_count,
-                sin_cos_frequencies=model.sin_cos_frequencies,
             ),
             ZnUpscalerLargeMapPreviewStage(
                 writer,
@@ -202,6 +209,7 @@ def _train_and_save(config: ZnUpscalerConfig) -> None:
         (config.model_run_dir / "training_state.json").write_text(json.dumps({
             "steps": loop.context.step_number, "stopped_early": loop.context.step_number < config.num_steps,
         }, indent=2) + "\n")
+        save_upscaler_scalars(model, config.scalar_cache_path)
         model_path, pt2_path, onnx_path = save_zn_map_upscaler(model, config)
         print(f"Saved zn upscaler state dict: {model_path}")
         print(f"Exported zn upscaler PT2: {pt2_path}")
@@ -305,8 +313,8 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--reference-source", choices=("frozen", "real"), default=defaults.reference_source,
                         help="Reference source for z1-z10; z11+ use the scale-invariant upscaler")
     parser.add_argument("--patch-generator-path", type=Path)
-    parser.add_argument("--scale-invariant-upscaler-path", type=Path,
-                        help="Frozen 5x5-to-10x10 generator checkpoint for z11+")
+    parser.add_argument("--refiner-path", type=Path,
+                        help="Frozen z10 stochastic patch refiner checkpoint for z11+")
     parser.add_argument("--patch-mean-pdf-path", type=Path)
     parser.add_argument("--model-layer-specs", default=defaults.model_layer_specs)
     for name in ("generator_hyperplane_loss_weight", "critic_center_loss_weight", "critic_l1_loss_weight"):
@@ -327,7 +335,7 @@ def main(argv: list[str] | None = None) -> None:
             base_dir=args.base_dir,
             reference_source=args.reference_source,
             patch_generator_path=args.patch_generator_path,
-            scale_invariant_upscaler_path=args.scale_invariant_upscaler_path,
+            refiner_path=args.refiner_path,
             patch_mean_pdf_path=args.patch_mean_pdf_path,
             model_layer_specs=args.model_layer_specs,
             generator_hyperplane_loss_weight=args.generator_hyperplane_loss_weight,

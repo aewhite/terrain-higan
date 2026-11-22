@@ -50,7 +50,7 @@ world = TerrainWorld.from_default_weights(
 )
 terrain = world.generate(zoom=0, x=-32, y=16, width=64, height=48)
 print(terrain.shape)  # (1, 1, 48, 64), CPU float32, normalized elevation
-elevation_m = denormalize_elevation(terrain)
+elevation_m = denormalize_elevation(terrain, world.elevation_normalization())
 print(meters_per_pixel(19))  # 1.0
 ```
 
@@ -58,10 +58,9 @@ Zoom is any integer from 0 through 20 inclusive. Horizontal resolution is
 512 meters per pixel at z10, 1 meter at z19, and 0.5 meters at z20. Origins
 are pixel coordinates at the requested zoom: x increases right, y down.
 Increasing zoom by one halves meters per pixel. z11 through z20 use their
-corresponding super-level checkpoints with each level's residual statistics and
-bilinear 2x interpolation (`align_corners=False`), matching the web demo.
-The bilinear-minus-nearest interpolation delta is included in the total residual
-before clipping against that level's residual bounds.
+corresponding super-level checkpoints. Each upscaler adds its learned residual
+to a nearest-neighbor 2× baseline. Elevation conversions use the calibration
+stored in the z0 checkpoint.
 
 The same seed, checkpoint set, and coordinates use the same model sequence and
 coordinate-addressed noise field as the web demo. PyTorch and ONNX backends are

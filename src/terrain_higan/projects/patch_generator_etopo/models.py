@@ -1,51 +1,28 @@
-"""Define the mean-conditioned patch generator and its conditional critic.
-
-The generator encodes spatial noise and coordinates into an elevation-conditioned
-context vector, then conditions local convolutions on that vector and elevation.
-It corrects the requested mean after inverse sinh, applies stats-derived responsive clipping, and
-provides consistent elevation-space and asinh-space patches for training.
-The critic keeps normalized residual patches spatial and conditions its first
-convolution on target elevation. Critic convolutions and the context projection
-use ordinary unnormalized weights, with an unrestricted final score convolution.
-"""
-
-import math
-
-from terrain_higan.dataset_stats import load_elevation_normalization
+"""Mean-conditioned patches with learned sinh/asinh scaling and no clipping."""
 
 import torch
 from torch import nn
 
-from terrain_higan.models.responsive_clipper import ResponsiveClipper
-from terrain_higan.constants import TERRAIN_STATS
-from terrain_higan.models.patch_critic import PatchCritic
+from terrain_higan.models.scaled_sinh import ScaledSinh
 from terrain_higan.models import deep_conv2d, parse_conv2d_layer_spec
 from terrain_higan.models.context_aware_conv2d import ContextAwareConv2d
-from terrain_higan.projects.patch_generator_etopo.config import (
-    DEFAULT_GENERATOR_LAYER_SPECS, ENCODER_LAYER_SPECS_BY_PATCH_SIZE, validate_generator_layout,
-)
+from terrain_higan.models.patch_normalization import normalize_patch as normalize_patch
+from terrain_higan.projects.patch_generator_etopo.config import MAX_Z_LEVEL, validate_generator_layout
 
 
 class PatchGenerator(nn.Module):
     coordinates: torch.Tensor
+    min_target_elevation: torch.Tensor
+    max_target_elevation: torch.Tensor
 
     def __init__(
-        self, *, z_level: int, patch_size: int, patch_deviation_divisor: float, encoder_layer_specs: str | None = None,
-        generator_layer_specs: str = DEFAULT_GENERATOR_LAYER_SPECS, stats=None, normalization=None,
+        self, *, z_level: int, patch_size: int,
+        encoder_layer_specs: str, generator_layer_specs: str,
     ) -> None:
         super().__init__()
         self.z_level = z_level
-        self.stats = stats = TERRAIN_STATS[z_level] if stats is None else stats
-        self.normalization = load_elevation_normalization() if normalization is None else normalization
-        self.global_clipper = ResponsiveClipper(stats.dataset_minimum_value, stats.dataset_maximum_value)
-        self.residual_clipper = ResponsiveClipper(
-            math.asinh(stats.dataset_minimum_patch_deviation / patch_deviation_divisor),
-            math.asinh(stats.dataset_maximum_patch_deviation / patch_deviation_divisor),
-        )
-        if not math.isfinite(patch_deviation_divisor) or patch_deviation_divisor <= 0:
-            raise ValueError("patch_deviation_divisor must be finite and positive")
-        if encoder_layer_specs is None:
-            encoder_layer_specs = ENCODER_LAYER_SPECS_BY_PATCH_SIZE[patch_size]
+        if not 0 <= z_level <= MAX_Z_LEVEL:
+            raise ValueError(f"z_level must be in 0..{MAX_Z_LEVEL}")
         self.context_channels = validate_generator_layout(patch_size, encoder_layer_specs, generator_layer_specs)
         self.architecture = dict(
             patch_size=patch_size, encoder_layer_specs=encoder_layer_specs,
@@ -53,11 +30,13 @@ class PatchGenerator(nn.Module):
         )
         self.patch_size = patch_size
         self.noise_shape = (1, patch_size + 4, patch_size + 4)
-        self.register_buffer("patch_deviation_divisor", torch.tensor(patch_deviation_divisor))
+        self.output_response = ScaledSinh()
         coordinates = torch.linspace(-2, 2, patch_size + 4)
         y, x = torch.meshgrid(coordinates, coordinates, indexing="ij")
         # register_buffer assigns self.coordinates, saves it, and moves it with the model.
         self.register_buffer("coordinates", torch.stack((x, y)).unsqueeze(0))
+        self.register_buffer("min_target_elevation", torch.tensor(torch.inf))
+        self.register_buffer("max_target_elevation", torch.tensor(-torch.inf))
 
         first_spec, *remaining_specs = encoder_layer_specs.split()
         channels, kernel, stride, dilation = parse_conv2d_layer_spec(first_spec)
@@ -74,35 +53,48 @@ class PatchGenerator(nn.Module):
             3, channels, context_channels=self.context_channels + 1,
             kernel_size=kernel, stride=stride, dilation=dilation,
         )
-        # Predict asinh deviations before responsive clipping.
+        # Predict unrestricted inputs to the learned output response.
         self.convolutions = nn.Sequential(
             nn.LeakyReLU(),
             *deep_conv2d(channels, " ".join(remaining_specs), activation=nn.LeakyReLU)[:-1],
         )
+        self.output_log_scale = nn.Linear(self.context_channels + 1, 1)
+        nn.init.zeros_(self.output_log_scale.weight)
+        nn.init.zeros_(self.output_log_scale.bias)
 
-    def forward(
-        self, noise: torch.Tensor, target_elevation: torch.Tensor,
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Return elevation patch, canonical asinh patch, and removed mean drift.
-
-        Noise is [B, 1, H+4, W+4], targets are [B, 1], patches are [B, 1, H, W],
-        and drift is [B, 1, 1, 1] in shared z0-normalized elevation units.
-        Drift retains gradients so training can penalize the discarded offset.
-        Global clipping after mean correction can shift the final mean.
-        """
+    def forward(self, noise: torch.Tensor, target_elevation: torch.Tensor):
+        """Return patches in eval mode and all generator outputs in training mode."""
         inputs = torch.cat((noise, self.coordinates.expand(noise.shape[0], -1, -1, -1)), dim=1)
         encoded = self.encoder(self.encoder_first_layer(inputs, target_elevation)).flatten(start_dim=1)
         context = torch.cat((encoded, target_elevation), dim=1)
-        features = self.generator_first_layer(inputs, context)
-        normalized_output = self.convolutions(features)
-        deviations = torch.sinh(self.residual_clipper(normalized_output)) * self.patch_deviation_divisor
+        raw = self.convolutions(self.generator_first_layer(inputs, context))
+        output_scale = self.output_log_scale(context).exp().reshape(-1, 1, 1, 1)
+        deviations = output_scale * self.output_response(raw)
         drift = deviations.mean(dim=(2, 3), keepdim=True)
-        deviations = deviations - drift
-        patch = self.global_clipper(deviations + target_elevation.reshape(-1, 1, 1, 1))
-        # Centering after sinh changes the asinh representation: the raw network
-        # output no longer describes the corrected patch. Recalculate from the
-        # actual clipped patch so the critic/probes see matching values.
-        normalized = torch.asinh(
-            (patch - patch.mean(dim=(2, 3), keepdim=True)) / self.patch_deviation_divisor
+        patch = deviations - drift + target_elevation.reshape(-1, 1, 1, 1)
+        if self.training:
+            minimum, maximum = torch.aminmax(target_elevation.detach())
+            self.min_target_elevation.copy_(torch.minimum(self.min_target_elevation, minimum))
+            self.max_target_elevation.copy_(torch.maximum(self.max_target_elevation, maximum))
+            asinh_patch, mean, log_std = normalize_patch(patch)
+            return patch, asinh_patch, drift, raw, output_scale, mean, log_std
+        return patch
+
+
+class PatchCritic(nn.Module):
+    """Score local asinh patches conditioned on their mean and log standard deviation."""
+
+    def __init__(self, layer_specs: str) -> None:
+        super().__init__()
+        first_spec, *tail_specs = layer_specs.split()
+        channels, kernel, stride, dilation = parse_conv2d_layer_spec(first_spec)
+        self.first_layer = ContextAwareConv2d(
+            1, channels, context_channels=2, kernel_size=kernel, stride=stride,
+            dilation=dilation, activation=nn.LeakyReLU,
         )
-        return patch, normalized, drift
+        self.network = deep_conv2d(channels, " ".join(tail_specs), activation=nn.LeakyReLU)[:-1]
+        nn.init.normal_(self.first_layer.linear.weight, std=0.02)
+
+    def forward(self, asinh_patches: torch.Tensor, mean: torch.Tensor, log_std: torch.Tensor) -> torch.Tensor:
+        context = torch.cat((mean, log_std), dim=1)
+        return self.network(self.first_layer(asinh_patches, context)).flatten(1)

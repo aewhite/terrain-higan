@@ -6,7 +6,6 @@ from unittest.mock import patch
 
 import pytest
 import torch
-from terrain_higan.dataset_stats import TERRAIN_STATS
 from terrain_higan.etopo.sampling import PatchMeanSampler
 from terrain_higan.projects.patch_generator_etopo.export import save_generator_checkpoint
 from terrain_higan.projects.patch_generator_etopo.models import PatchGenerator
@@ -18,7 +17,7 @@ from terrain_higan.training.training_loop import TrainingContext
 @pytest.mark.parametrize("source", ["input", "pdf"])
 def test_frozen_reference_conditioning_augmentation_and_gradients(source):
     size, count = 4, 8
-    generator = PatchGenerator(z_level=1, patch_size=size, patch_deviation_divisor=0.1)
+    generator = make_patch_generator(z_level=1, patch_size=size)
     before = {name: value.clone() for name, value in generator.state_dict().items()}
     crops = torch.linspace(-0.5, 0.5, count).reshape(count, 1, 1, 1).expand(count, 1, 3, 3).requires_grad_()
     data = SimpleNamespace(input_metric_patches=crops, input_map=torch.full((count, 1, 13, 13), 99.))
@@ -27,7 +26,7 @@ def test_frozen_reference_conditioning_augmentation_and_gradients(source):
     stage = GenerateReferencePatchesStage(generator, patches_per_batch=count, mean_sampler=sampler)
     calls = []
     handle = generator.register_forward_hook(
-        lambda module, args, output: calls.append((args[0].clone(), args[1].clone(), output[0].clone())),
+        lambda module, args, output: calls.append((args[0].clone(), args[1].clone(), output.clone())),
     )
     with patch("torch.randint", return_value=torch.arange(8).reshape(count, 1, 1, 1)):
         stage.run(TrainingContext(1, data))
@@ -57,17 +56,12 @@ def test_frozen_reference_conditioning_augmentation_and_gradients(source):
     assert crops.grad is None and all(parameter.grad is None for parameter in generator.parameters())
 
 
-@pytest.mark.parametrize("mismatch", [None, "level", "shape", "divisor", "normalization"])
+@pytest.mark.parametrize("mismatch", [None, "level", "shape"])
 def test_reference_checkpoint_calibration_is_validated(tmp_path, mismatch):
-    divisor = TERRAIN_STATS[1].patch_deviation_divisor
-    generator = PatchGenerator(z_level=1, patch_size=4, patch_deviation_divisor=divisor)
-    if mismatch == "normalization":
-        generator.normalization = replace(generator.normalization, std_m=generator.normalization.std_m * 2)
+    generator = make_patch_generator(z_level=1, patch_size=4)
     checkpoint = tmp_path / "generator.pt"
     save_generator_checkpoint(generator, checkpoint, z_level=1)
     probes = PatchHyperplanes(count=4, z_level=1, patch_size=4)
-    if mismatch == "divisor":
-        probes.patch_deviation_divisor.mul_(2)
     kwargs = dict(z_level=2 if mismatch == "level" else 1, patch_size=6 if mismatch == "shape" else 4,
                   probes=probes, device=torch.device("cpu"))
     if mismatch:
@@ -79,7 +73,14 @@ def test_reference_checkpoint_calibration_is_validated(tmp_path, mismatch):
 
 
 def test_input_reference_count_must_match_fake_count():
-    generator = PatchGenerator(z_level=1, patch_size=4, patch_deviation_divisor=0.1)
+    generator = make_patch_generator(z_level=1, patch_size=4)
     stage = GenerateReferencePatchesStage(generator, patches_per_batch=2)
     with pytest.raises(ValueError, match="count"):
         stage.run(TrainingContext(1, SimpleNamespace(input_metric_patches=torch.zeros(3, 1, 3, 3))))
+
+
+def make_patch_generator(**kwargs):
+    from terrain_higan.projects.patch_generator_etopo.config import PatchGeneratorConfig
+    config = PatchGeneratorConfig(z_level=kwargs["z_level"])
+    return PatchGenerator(**kwargs, encoder_layer_specs=config.encoder_layer_specs,
+                          generator_layer_specs=config.generator_layer_specs)

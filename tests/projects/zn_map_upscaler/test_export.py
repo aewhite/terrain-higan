@@ -1,5 +1,6 @@
 import unittest
 import json
+from dataclasses import asdict
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -11,9 +12,10 @@ from safetensors import safe_open
 from onnx.reference import ReferenceEvaluator
 from safetensors.torch import load_file
 
+from terrain_higan.dataset_stats import load_elevation_normalization
 from terrain_higan.projects.zn_map_upscaler.config import ZnUpscalerConfig
 from terrain_higan.projects.zn_map_upscaler.models import ZnUpscalerModel
-from terrain_higan.projects.zn_map_upscaler.save import load_zn_map_upscaler, save_zn_map_upscaler
+from terrain_higan.projects.zn_map_upscaler.save import load_zn_map_upscaler, save_zn_map_upscaler, upscaler_layers
 
 
 pytestmark = pytest.mark.export
@@ -26,7 +28,12 @@ class ZnUpscalerExportTest(unittest.TestCase):
             (11, "c8/k3 c8/k3/d2 shuffle/2 c4/k1 c3/k3 c2/k3 c1/k1"),
         ):
             with self.subTest(z_level=z_level), TemporaryDirectory() as directory:
-                model = ZnUpscalerModel(z_level=z_level, layer_specs=layer_specs)
+                model = ZnUpscalerModel(layer_specs=layer_specs)
+                with torch.no_grad():
+                    model.log_pixel_step.fill_(-2.0)
+                    model.residual_clipper.observe(torch.tensor([-0.1, 0.1]))
+                    model.global_clipper.observe(torch.tensor([-0.05, 0.05]))
+                    model.output_response.hs.fill_(0.3)
                 for parameter in model.parameters():
                     parameter.grad = torch.full_like(parameter, 0.01)
                 original = {name: tensor.detach().clone() for name, tensor in model.state_dict().items()}
@@ -37,7 +44,9 @@ class ZnUpscalerExportTest(unittest.TestCase):
                 self.assertEqual([path.name for path in paths], ["upscaler.safetensors", "upscaler.pt2", "upscaler.onnx"])
                 self.assertTrue(all(path.stat().st_size for path in paths))
                 self.assertEqual((config.model_dir / config.level_name / "latest").readlink(), Path(config.run_dir.name))
-                self.assertEqual(set(config.model_run_dir.iterdir()), set(paths) | {config.model_run_dir / "dataset_stats.json"})
+                sidecar = config.model_run_dir / "dataset_stats.json"
+                self.assertEqual(set(config.model_run_dir.iterdir()), set(paths) | {sidecar})
+                self.assertEqual(json.loads(sidecar.read_text())["normalization"], asdict(load_elevation_normalization()))
                 self.assertTrue(model.training)
                 for name, tensor in model.state_dict().items():
                     torch.testing.assert_close(tensor, original[name], rtol=0, atol=0)
@@ -46,16 +55,19 @@ class ZnUpscalerExportTest(unittest.TestCase):
                     torch.testing.assert_close(parameter.grad, gradient, rtol=0, atol=0)
                 saved = load_file(paths[0])
                 with safe_open(paths[0], framework="pt", device="cpu") as checkpoint:
-                    self.assertEqual(checkpoint.metadata()["layer_specs"], layer_specs)
+                    metadata = checkpoint.metadata()
+                    self.assertNotIn("layer_specs", metadata)
+                    layers = json.loads(metadata["layers"])
+                    self.assertEqual(layers[2]["options"]["dilation"], [2, 2])
+                    self.assertEqual(layers[4], {"type": "PixelShuffle", "options": {"upscale_factor": 2}})
                     self.assertNotIn("baseline_mode", checkpoint.metadata())
-                    self.assertEqual(json.loads(checkpoint.metadata()["sin_cos_frequencies"]), list(model.sin_cos_frequencies))
+                    self.assertNotIn("normalization", checkpoint.metadata())
                 self.assertEqual(saved.keys(), original.keys())
                 for name, tensor in saved.items():
                     torch.testing.assert_close(tensor, original[name], rtol=0, atol=0)
                 loaded = load_zn_map_upscaler(paths[0])
-                self.assertEqual(loaded.layer_specs, layer_specs)
-                self.assertEqual(loaded.sin_cos_frequencies, model.sin_cos_frequencies)
-                self.assertEqual(loaded._z_level, z_level)
+                self.assertEqual(upscaler_layers(loaded), upscaler_layers(model))
+                torch.testing.assert_close(loaded.log_pixel_step, model.log_pixel_step)
                 self.assertFalse(loaded.training)
                 exported = torch.export.load(paths[1]).module()
                 graph = onnx.load(paths[2])
@@ -72,6 +84,6 @@ class ZnUpscalerExportTest(unittest.TestCase):
                     with torch.inference_mode():
                         expected = loaded(input_map, noise)
                         torch.testing.assert_close(exported(input_map, noise), expected)
-                        torch.testing.assert_close(model(input_map, noise)[:, 1:2], expected, rtol=0, atol=0)
+                        torch.testing.assert_close(model(input_map, noise)[:, 2:3], expected, rtol=0, atol=0)
                     actual = evaluator.run(None, {"input_map": input_map.numpy(), "noise": noise.numpy()})[0]
                     np.testing.assert_allclose(actual, expected.numpy(), rtol=1e-4, atol=1e-6)

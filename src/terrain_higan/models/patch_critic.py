@@ -8,11 +8,11 @@ from terrain_higan.models.context_aware_conv2d import ContextAwareConv2d
 
 
 CRITIC_LAYER_SPECS_BY_PATCH_SIZE = {
-    3: "c128/k3 c64/k1 c16/k1 c4/k1 c1/k1",
-    4: "c128/k3 c64/k2 c16/k1 c4/k1 c1/k1",
-    6: "c128/k3 c64/k2/s2 c16/k2 c4/k1 c1/k1",
-    8: "c128/k3 c64/k2/s2 c16/k3 c4/k1 c1/k1",
-    10: "c128/k3 c64/k2/s2 c16/k3 c4/k2 c1/k1",
+    3: "c32/k3 c128/k1 c64/k1 c16/k1 c4/k1 c1/k1",
+    4: "c32/k3 c128/k2 c64/k1 c16/k1 c4/k1 c1/k1",
+    6: "c32/k3 c128/k2/s2 c64/k2 c16/k1 c4/k1 c1/k1",
+    8: "c32/k3 c128/k2/s2 c64/k3 c16/k1 c4/k1 c1/k1",
+    10: "c32/k3 c128/k2/s2 c256/k3 c64/k2 c16/k1 c4/k1 c1/k1",
 }
 
 

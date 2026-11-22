@@ -2,7 +2,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from terrain_higan.constants import DEFAULT_HYPERPLANE_LOSS_WEIGHT, TERRAIN_STATS, upscaler_sin_cos_frequencies
+from terrain_higan.constants import DEFAULT_HYPERPLANE_LOSS_WEIGHT
 from terrain_higan.etopo.dataloader import DEFAULT_ETOPO_BASE_DIR
 from terrain_higan.models.zn_training_constants import PATCH_SIZES
 from terrain_higan.models.patch_critic import CRITIC_LAYER_SPECS_BY_PATCH_SIZE
@@ -62,15 +62,16 @@ class ZnUpscalerConfig:
     learning_rate: float = 1e-4
     adam_betas: tuple[float, float] = (0.0, 0.9)
     generator_hyperplane_loss_weight: float = DEFAULT_HYPERPLANE_LOSS_WEIGHT
-    generator_residual_bounds_loss_weight: float = 1.00
-    generator_residual_map_mean_loss_weight: float = 0.1
-    generator_parent_mean_loss_weight: float = 0.1
+    scalar_learning_rate: float = 1e-3
+    raw_moments_loss_weight: float = 1.0
+    real_normalization_loss_weight: float = 1.0
+    generator_parent_mean_loss_weight: float = 1.0
     critic_center_loss_weight: float = 1.0
     critic_l1_loss_weight: float = 0.01
     base_dir: Path = DEFAULT_ETOPO_BASE_DIR
     reference_source: str = "real"
     patch_generator_path: Path | None = None
-    scale_invariant_upscaler_path: Path | None = None
+    refiner_path: Path | None = None
     patch_mean_pdf_path: Path | None = None
     inverse_pdf_weight_central_fraction: float = 0.95
     inverse_pdf_weight_cap_stddevs: float = 5.0
@@ -99,12 +100,15 @@ class ZnUpscalerConfig:
         if self.patch_generator_path is None:
             object.__setattr__(self, "patch_generator_path", self.model_dir.parent / "patch_generator_etopo"
                                / f"z{self.z_level}" / "latest/generator.pt")
-        if self.scale_invariant_upscaler_path is None:
-            object.__setattr__(self, "scale_invariant_upscaler_path", self.model_dir.parent
-                               / "scale_invariant_upscaler/latest/generator.pt")
+        if self.refiner_path is None:
+            object.__setattr__(self, "refiner_path", self.model_dir.parent
+                               / "stochastic_patch_refiner/latest/generator.pt")
         if min(self.generator_hyperplane_loss_weight, self.generator_parent_mean_loss_weight,
-               self.critic_center_loss_weight, self.critic_l1_loss_weight) < 0:
-            raise ValueError("Hyperplane, parent mean, and critic regularizer weights must be nonnegative")
+               self.critic_center_loss_weight, self.critic_l1_loss_weight, self.real_normalization_loss_weight,
+               self.raw_moments_loss_weight) < 0:
+            raise ValueError("Loss weights must be nonnegative")
+        if self.scalar_learning_rate <= 0:
+            raise ValueError("scalar_learning_rate must be positive")
         if self.patch_mean_pdf_path is None:
             object.__setattr__(self, "patch_mean_pdf_path", self.analysis_dir / f"z{self.z_level}" / "patch_mean_pdf.pt")
         if self.input_map_loading_workers <= 0:
@@ -164,10 +168,6 @@ class ZnUpscalerConfig:
         return self.level_config.super_scaler
 
     @property
-    def stats_z_level(self) -> int:
-        return self.z_level
-
-    @property
     def dataset_z_level(self) -> int:
         return min(self.z_level, 10)
 
@@ -192,21 +192,16 @@ class ZnUpscalerConfig:
         return self.patch_size // 2 + 1
 
     @property
-    def residual_limits(self) -> tuple[float, float]:
-        stats = TERRAIN_STATS[self.stats_z_level]
-        return stats.dataset_minimum_raw_residual, stats.dataset_maximum_raw_residual
-
-    @property
-    def sin_cos_frequencies(self) -> tuple[float, float]:
-        return upscaler_sin_cos_frequencies(TERRAIN_STATS[self.stats_z_level].patch_deviation_divisor)
-
-    @property
     def critic_layer_specs(self) -> str:
         return CRITIC_LAYER_SPECS_BY_PATCH_SIZE[self.patch_size]
 
     @property
     def model_run_dir(self) -> Path:
         return self.model_dir / self.level_name / self.run_dir.name
+
+    @property
+    def scalar_cache_path(self) -> Path:
+        return self.model_dir / self.level_name / "response_scalars.json"
 
     @property
     def model_path(self) -> Path:
@@ -223,10 +218,6 @@ class ZnUpscalerConfig:
     @property
     def input_map_patch_mean_pdf_path(self) -> Path:
         return self.analysis_dir / f"z{self.z_level}" / f"{self.level_name}_input_map_patch_mean_pdf.pt"
-
-    @property
-    def siu_input_scale_path(self) -> Path:
-        return self.analysis_dir / f"z{self.z_level}" / "siu_input_scale.json"
 
     @property
     def predecessor_model_paths(self) -> tuple[Path, ...]:

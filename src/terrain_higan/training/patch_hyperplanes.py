@@ -1,9 +1,8 @@
-"""Compare patch distributions using fresh, real-calibrated hyperplanes.
+"""Random patch projections, optional z-level calibration, and rank losses.
 
-This module loads calibration into nontrainable buffers and compares sorted
-real/generated probe scores. It accepts canonical asinh inputs, preserving
-generator gradients. Training refreshes directions and projection moments each batch;
-the level's disk calibration supplies the patch-deviation divisor.
+RandomHyperplanes projects caller-normalized patches without changing their
+scale. PatchHyperplanes adds z-level input normalization and real-batch projection
+standardization for the trainers that already use that weighting.
 """
 
 import torch
@@ -14,14 +13,31 @@ from terrain_higan.dataset_stats import TERRAIN_STATS, load_elevation_normalizat
 from terrain_higan.etopo.normalization import asinh_patch_deviations
 
 
-class PatchHyperplanes(nn.Module):
+class RandomHyperplanes(nn.Module):
+    """Project caller-normalized scalar patches; refresh before scoring a batch."""
+
+    def __init__(self, *, patch_size: int, count: int = 16) -> None:
+        super().__init__()
+        self.register_buffer("directions", torch.zeros(count, patch_size**2))
+
+    @torch.no_grad()
+    def refresh(self) -> None:
+        self.directions.copy_(F.normalize(torch.randn_like(self.directions), dim=1))
+
+    def forward(self, normalized_patches: torch.Tensor) -> torch.Tensor:
+        return normalized_patches.flatten(1) @ self.directions.T
+
+
+class PatchHyperplanes(RandomHyperplanes):
     """Nontrainable projections of canonical asinh inputs, not raw elevations."""
 
     def __init__(self, *, z_level: int, patch_size: int, count: int = 16) -> None:
-        super().__init__()
+        super().__init__(patch_size=patch_size, count=count)
         self.stats = TERRAIN_STATS[z_level]
         self.normalization = load_elevation_normalization()
-        self.register_buffer("directions", F.normalize(torch.randn(count, patch_size**2), dim=1))
+        # Preserve the existing constructor's one random draw and flat buffer
+        # names so training seeds and saved probe state remain compatible.
+        super().refresh()
         self.register_buffer("projection_means", torch.zeros(count))
         self.register_buffer("projection_stds", torch.ones(count))
         self.register_buffer("patch_deviation_divisor",
@@ -31,7 +47,7 @@ class PatchHyperplanes(nn.Module):
         return asinh_patch_deviations(patches, self.patch_deviation_divisor)[0]
 
     def forward(self, normalized_patches: torch.Tensor) -> torch.Tensor:
-        projected = normalized_patches.flatten(1) @ self.directions.T
+        projected = super().forward(normalized_patches)
         return (projected - self.projection_means) / self.projection_stds
 
     @torch.no_grad()
@@ -41,10 +57,9 @@ class PatchHyperplanes(nn.Module):
         Call once before scoring both populations. The std floor keeps flat or
         nearly flat real projections finite without changing patch preprocessing.
         """
-        directions = F.normalize(torch.randn_like(self.directions), dim=1)
-        projections = real_normalized.flatten(1) @ directions.T
+        super().refresh()
+        projections = super().forward(real_normalized)
         variance, means = torch.var_mean(projections, dim=0, correction=0)
-        self.directions.copy_(directions)
         self.projection_means.copy_(means)
         self.projection_stds.copy_(variance.sqrt().clamp_min(1e-4))
 

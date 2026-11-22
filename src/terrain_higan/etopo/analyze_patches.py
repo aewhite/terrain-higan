@@ -497,7 +497,7 @@ def analyze_patches(
     sample_size: int = DEFAULT_SAMPLE_SIZE, batch_size: int = DEFAULT_BATCH_SIZE,
     normalization_sample_count: int = DEFAULT_SAMPLE_COUNT, seed: int = DEFAULT_SEED,
     device: torch.device | str = "cuda", z_levels: Iterable[int] | None = None,
-    maps_dir: Path = DEFAULT_DATA_DIR / "maps", scale_invariant_upscaler_path: Path | None = None,
+    maps_dir: Path = DEFAULT_DATA_DIR / "maps", refiner_path: Path | None = None,
 ) -> AnalysisResults:
     """Scan physical shards and sample z11+ references from predecessor maps."""
     if min(sample_size, batch_size, normalization_sample_count) <= 0:
@@ -525,9 +525,9 @@ def analyze_patches(
         size = PATCH_SIZES[z]
         if z > 10:
             config = ZnUpscalerConfig(z_level=z, maps_dir=maps_dir,
-                                      scale_invariant_upscaler_path=scale_invariant_upscaler_path)
-            reference_path = str(config.scale_invariant_upscaler_path.resolve())
-            level = LevelStats(z, size, f"scale-invariant upscaler; source {config.predecessor_level_name} maps")
+                                      refiner_path=refiner_path)
+            reference_path = str(config.refiner_path.resolve())
+            level = LevelStats(z, size, f"stochastic z10 patch refiner; source {config.predecessor_level_name} maps")
             batches = ((target, parent, None) for target, parent in reference_patch_batches(
                 config, sample_count=sample_size, device=device, seed=seed,
             ))
@@ -576,7 +576,7 @@ def analyze_patches(
     results = AnalysisResults({
         "base_dir": str(base_dir), "physical_levels": physical, "omitted_physical_levels": omitted,
         "generated_levels": [z for z in selected if z > 10], "maps_dir": str(maps_dir),
-        "scale_invariant_upscaler_path": reference_path,
+        "refiner_path": reference_path,
         "device": str(device), "batch_size": batch_size,
         "sample_size_requested": sample_size,
         "fit_sampling": "first N patches in sorted shard order for physical levels; seeded mean-balanced predecessor-map 5x5 crops for z11+",
@@ -996,7 +996,7 @@ def main() -> None:
     parser.add_argument("--base-dir", type=Path, default=DEFAULT_ETOPO_BASE_DIR)
     parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT_DIR)
     parser.add_argument("--maps-dir", type=Path, default=DEFAULT_DATA_DIR / "maps")
-    parser.add_argument("--scale-invariant-upscaler-path", type=Path)
+    parser.add_argument("--refiner-path", type=Path)
     parser.add_argument("--sample-size", type=int, default=DEFAULT_SAMPLE_SIZE)
     parser.add_argument("--batch-size", type=int, default=DEFAULT_BATCH_SIZE)
     parser.add_argument("--normalization-sample-count", type=int, default=DEFAULT_SAMPLE_COUNT)

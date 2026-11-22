@@ -27,7 +27,6 @@ def _dataset_calibration(tmp_path_factory):
             ]
         (path / "stats.json").write_text(json.dumps(document))
     monkeypatch.setattr(dataset_stats, "DEFAULT_STATS_DIR", root)
-    monkeypatch.setattr(dataset_stats, "BUNDLED_STATS_DIR", tmp_path / "absent-bundle")
     dataset_stats.load_dataset_stats.cache_clear()
     yield root
     dataset_stats.load_dataset_stats.cache_clear()

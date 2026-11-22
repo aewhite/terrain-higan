@@ -26,12 +26,11 @@ def export_test_weights(output: Path):
     for z in range(1, 21):
         config = ZnUpscalerConfig(z_level=z)
         model = ZnUpscalerModel(
-            z_level=z, stats=stats[z], normalization=normalization,
             layer_specs="c8/k3 c8/k3/d2 shuffle/2 c4/k3 c2/k3 c1/k1",
         )
         save_zn_map_upscaler(model, config,
                             output_dir=output / f"zn_map_upscaler/{config.level_name}/latest",
-                            update_latest=False)
+                            update_latest=False, elevation_normalization=normalization)
 
 
 if __name__ == "__main__":

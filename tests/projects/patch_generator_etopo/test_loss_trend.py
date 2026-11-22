@@ -50,10 +50,12 @@ class PatchGeneratorLossTrendTest(unittest.TestCase):
             with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
                 PatchGeneratorConfig(**kwargs)
         from terrain_higan.projects.patch_generator_etopo import train
-        with patch.object(train, "train_patch_generator") as launch:
+        with (patch.object(train, "train_patch_generator") as launch,
+              patch.object(train.tensorboard_helpers, "start_tensorboard_detached")):
             train.main(["--num-steps", "100", "--minimum-steps", "50", "--loss-lookback-steps", "10"])
-        config = launch.call_args.args[0]
-        self.assertEqual((config.num_steps, config.minimum_steps, config.loss_lookback_steps), (100, 50, 10))
+        for call in launch.call_args_list:
+            config = call.args[0]
+            self.assertEqual((config.num_steps, config.minimum_steps, config.loss_lookback_steps), (100, 50, 10))
 
     @unittest.skipUnless(torch.cuda.is_available(), "CUDA host required")
     def test_early_stop_saves_completed_steps_instead_of_the_cap(self):

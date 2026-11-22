@@ -1,23 +1,17 @@
-from dataclasses import asdict
 from types import SimpleNamespace
-import json
 from unittest.mock import patch
 
 import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from safetensors.torch import save_file
 
 import terrain_higan.projects.zn_map_upscaler.analyze_input_maps as input_analysis
 import terrain_higan.projects.zn_map_upscaler.generate_input_maps as input_maps
 import terrain_higan.projects.zn_map_upscaler.stages as zn_stages
-from terrain_higan.constants import TERRAIN_STATS
 from terrain_higan.models.zn_training_constants import PATCH_SIZES
 from terrain_higan.projects.zn_map_upscaler.config import Z_LEVEL_CONFIGS, ZnUpscalerConfig, ZnUpscalerLevelConfig
-from terrain_higan.projects.zn_map_upscaler.models import ZnUpscalerModel
 from terrain_higan.projects.zn_map_upscaler.geometry import center_crop
-from terrain_higan.projects.zn_map_upscaler.save import load_zn_map_upscaler
 from terrain_higan.projects.zn_map_upscaler.stages import (
     MaterializedInputMapStage,
 )
@@ -46,9 +40,6 @@ def test_super_config_keeps_real_target_calibration_and_map_series_separate(tmp_
     assert ZnUpscalerLevelConfig(3).super_scaler is False
     assert normal.model_run_dir.parent == paths["model_dir"] / "z10"
     assert normal.output_map_dir == paths["maps_dir"] / "z10"
-    assert first.stats_z_level == 11
-    assert second.stats_z_level == 12
-    assert last.stats_z_level == 20
     assert first.patch_size == 10
     assert first.patch_mean_pdf_path == paths["analysis_dir"] / "z11" / "patch_mean_pdf.pt"
     assert first.input_map_patch_mean_pdf_path == paths["analysis_dir"] / "z11" / "z11s_input_map_patch_mean_pdf.pt"
@@ -60,29 +51,6 @@ def test_super_config_keeps_real_target_calibration_and_map_series_separate(tmp_
     assert second.input_map_source_dir == paths["maps_dir"] / "z11s"
     assert second.predecessor_model_paths[-1] == paths["model_dir"] / "z11s/latest/upscaler.safetensors"
     assert last.predecessor_model_paths[-1] == paths["model_dir"] / "z19s/latest/upscaler.safetensors"
-    assert last.residual_limits == (
-        TERRAIN_STATS[20].dataset_minimum_raw_residual,
-        TERRAIN_STATS[20].dataset_maximum_raw_residual,
-    )
-
-
-def test_super_checkpoint_loads_with_its_own_residual_statistics(tmp_path) -> None:
-    input_map = torch.randn(1, 1, 16, 16)
-    noise = torch.randn(1, 4, 16, 16)
-    for z_level in (11, 20):
-        model = ZnUpscalerModel(z_level=z_level, layer_specs="c8/k3 c8/k3/d2 shuffle/2 c4/k3 c2/k3 c1/k1").eval()
-        path = tmp_path / f"z{z_level}s" / "latest/upscaler.safetensors"
-        path.parent.mkdir(parents=True)
-        save_file(model.state_dict(), path, metadata={
-            "stats": json.dumps(asdict(model.stats)), "normalization": json.dumps(asdict(model.normalization)),
-            "layer_specs": model.layer_specs, "sin_cos_frequencies": json.dumps(model.sin_cos_frequencies),
-        })
-
-        loaded = load_zn_map_upscaler(path)
-
-        assert loaded._z_level == z_level
-        with torch.inference_mode():
-            assert torch.equal(loaded(input_map, noise), model(input_map, noise))
 
 
 def test_materialized_stage_can_read_super_predecessor(tmp_path) -> None:

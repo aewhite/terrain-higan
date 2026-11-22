@@ -1,8 +1,4 @@
-"""Shared model geometry and training configuration.
-
-Keep this module free of tensor and training dependencies so standalone inference
-can load the same disk calibration used by preprocessing and training.
-"""
+"""Shared training geometry, configuration, and dataset calibration."""
 
 import math
 
@@ -16,10 +12,8 @@ Z0_SHRINK = 16
 UPSCALER_SHRINK = 16
 
 
-def upscaler_sin_cos_frequencies(patch_deviation_divisor: float) -> tuple[float, float]:
-    """Generator feature frequencies matched to the critic's [-1, 1] elevation span."""
-    high_frequency = 1.0 / (2.0 * math.sinh(1.0) * patch_deviation_divisor)
-    return high_frequency / 8.0, high_frequency
+# Preserve the original default high frequency of 1 / (2 * sinh(1)) at initialization.
+DEFAULT_UPSCALER_LOG_PIXEL_STEP = math.log(math.sinh(1.0) / 2.0)
 
 
 # Dataset calibration is loaded lazily from data/stats/zN/stats.json.

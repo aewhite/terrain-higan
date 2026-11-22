@@ -1,40 +1,37 @@
-"""Show patch mean elevation and small terrain deviations in separate colors.
+"""Show local patch structure with its removed elevation statistics."""
 
-Terrain-colored previews lose local contrast at high zoom levels. These companion
-views encode the mean in red and signed asinh-normalized deviations in green,
-using the same fixed scales for real and generated patches at each level.
-"""
+import math
+
 import torch
+from matplotlib.figure import Figure
 
-from terrain_higan.etopo.normalization import denormalize_elevation
-from terrain_higan.visualization.grids import _make_grid
-from terrain_higan.visualization.terrain import DEFAULT_MAX_ELEV_M, DEFAULT_MIN_ELEV_M
-
-DELTA_DISPLAY_LIMIT = 5.0
+from terrain_higan.dataset_stats import load_elevation_normalization
 
 
 @torch.no_grad()
-def mean_delta_colors(patches: torch.Tensor, divisor: torch.Tensor) -> torch.Tensor:
-    """Return RGB patches: red=mean elevation, green=normalized delta, blue=0.
+def make_normalized_patch_figure(
+    patches: torch.Tensor, *, max_images: int = 16, n_cols: int | None = None,
+) -> Figure:
+    """Display per-patch z-scores and annotate the original mean/std in meters."""
+    patches = patches[:max_images, 0].detach().cpu()
+    means = patches.mean(dim=(1, 2), keepdim=True)
+    stds = patches.std(dim=(1, 2), correction=0, keepdim=True)
+    normalized = (patches - means) / torch.where(stds > 0, stds, torch.ones_like(stds))
+    elevation = load_elevation_normalization()
+    means_m = means.flatten() * elevation.std_m + elevation.mean_m
+    stds_m = stds.flatten() * elevation.std_m
 
-    Inputs use shared z0-normalized elevations. Red is constant within a patch
-    and spans the shared terrain palette's meter range. Green maps asinh deltas
-    from [-5, 5] to [0, 1], with 0.5 at the mean. Clipping is display-only.
-    """
-    means = patches.mean(dim=(2, 3), keepdim=True)
-    mean_meters = denormalize_elevation(means)
-    red = ((mean_meters - DEFAULT_MIN_ELEV_M) / (DEFAULT_MAX_ELEV_M - DEFAULT_MIN_ELEV_M)).clamp(0, 1)
-    normalized_delta = torch.asinh((patches - means) / divisor)
-    green = ((normalized_delta + DELTA_DISPLAY_LIMIT) / (2 * DELTA_DISPLAY_LIMIT)).clamp(0, 1)
-    return torch.cat((red.expand_as(patches), green, torch.zeros_like(patches)), dim=1)
-
-
-def make_mean_delta_image_grid(
-    patches: torch.Tensor, divisor: torch.Tensor, *, max_images: int = 16, upscale_factor: int = 4,
-    n_cols: int | None = None,
-) -> torch.Tensor:
-    """Use the same tile order, layout, and spacing as the terrain previews."""
-    return _make_grid(
-        patches.detach(), min(len(patches), max_images), n_cols, upscale_factor, 4,
-        lambda batch: mean_delta_colors(batch, divisor),
-    )
+    count = len(patches)
+    n_cols = math.ceil(math.sqrt(count)) if n_cols is None else n_cols
+    n_rows = math.ceil(count / n_cols)
+    figure = Figure(figsize=(2.4 * n_cols, 2.8 * n_rows), layout="constrained")
+    axes = figure.subplots(n_rows, n_cols, squeeze=False)
+    for index, axis in enumerate(axes.flat):
+        axis.set_axis_off()
+        if index < count:
+            image = axis.imshow(normalized[index].numpy(), cmap="RdBu_r", vmin=-3, vmax=3,
+                                interpolation="nearest")
+            axis.set_title(f"mean = {means_m[index].item():.1f} m\nstd = {stds_m[index].item():.3g} m", fontsize=10)
+    figure.colorbar(image, ax=axes.ravel().tolist(), shrink=0.8, ticks=[-3, 0, 3],
+                    label="Height relative to patch mean (standard deviations)")
+    return figure

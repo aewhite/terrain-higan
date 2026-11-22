@@ -1,10 +1,8 @@
 import argparse
+from pathlib import Path
 
 import torch
 
-from terrain_higan.etopo.generate_dataset_stats import generate_dataset_stats
-from terrain_higan.projects.patch_generator_etopo.config import PatchGeneratorConfig
-from terrain_higan.projects.patch_generator_etopo.train import train_patch_generator
 from terrain_higan.projects.z0_generator.train import train_z0_generator
 from terrain_higan.projects.z0_generator.config import Z0GeneratorConfig
 from terrain_higan.projects.zn_map_upscaler.config import ZnUpscalerConfig
@@ -26,22 +24,19 @@ def setup_pytorch():
 def main(argv: list[str] | None = None):
     parser = argparse.ArgumentParser(description="Train terrain generators with frozen or real patch references")
     parser.add_argument("--reference-source", choices=("frozen", "real"), default="real")
+    parser.add_argument("--refiner-path", type=Path, help="Frozen z10 patch refiner for z11–z20")
     parser.add_argument("--tensorboard-host")
     parser.add_argument("--tensorboard-port", type=int)
     args = parser.parse_args(argv)
     setup_pytorch()
     tensorboard_helpers.start_tensorboard_detached(host=args.tensorboard_host, port=args.tensorboard_port)
 
-    # generate_dataset_stats(0)
-    # if args.reference_source == "frozen":
-    #     train_patch_generator(PatchGeneratorConfig(z_level=0))
     # train_z0_generator(config=Z0GeneratorConfig(reference_source=args.reference_source))
 
-    for z in range(11, 21):
-        generate_dataset_stats(z)
-        if args.reference_source == "frozen" and z <= 10:
-            train_patch_generator(PatchGeneratorConfig(z_level=z))
-        train_zn_map_upscaler(ZnUpscalerConfig(z_level=z, reference_source=args.reference_source))
+    for z in range(1, 21):
+        train_zn_map_upscaler(ZnUpscalerConfig(
+            z_level=z, reference_source=args.reference_source, refiner_path=args.refiner_path,
+        ))
 
 if __name__ == "__main__":
     main()

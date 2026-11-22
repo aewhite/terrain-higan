@@ -10,7 +10,8 @@ import torch
 from terrain_higan.dataset_stats import load_elevation_normalization
 from terrain_higan.etopo.sampling import PatchMeanSampler
 from terrain_higan.projects.scale_invariant_upscaler.config import ScaleInvariantUpscalerConfig, SUPPORTED_Z_LEVELS
-from terrain_higan.projects.scale_invariant_upscaler.models import ScaleInvariantUpscaler, PatchCritic, PatchHyperplanes
+from terrain_higan.projects.scale_invariant_upscaler.models import ScaleInvariantUpscaler, PatchCritic
+from terrain_higan.training.patch_hyperplanes import RandomHyperplanes
 from terrain_higan.projects.scale_invariant_upscaler.export import export_generator, save_generator_checkpoint
 from terrain_higan.projects.scale_invariant_upscaler.stages import StepData, SelectPatchesStage, TrainStage, LogStage
 from terrain_higan.training.patch_loader_stage import PatchLoaderStage
@@ -32,7 +33,7 @@ def train_scale_invariant_upscaler(config: ScaleInvariantUpscalerConfig) -> dict
         pdfs[z] = torch.load(config.analysis_dir / f"z{z}" / "patch_mean_pdf.pt", weights_only=True, map_location=device)
         PatchMeanSampler(pdfs[z])  # Validate uniform grid and positive finite density mass.
     generator = ScaleInvariantUpscaler(z_level=config.z_level).to(device)
-    critic, probes = PatchCritic().to(device), PatchHyperplanes().to(device)
+    critic, probes = PatchCritic().to(device), RandomHyperplanes(patch_size=10).to(device)
     # Detect export failures before committing to a long training run.
     with TemporaryDirectory() as directory:
         export_generator(generator, Path(directory), normalization=normalization, training_z_levels=config.z_levels)

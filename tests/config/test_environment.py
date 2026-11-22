@@ -229,13 +229,9 @@ def test_upscaler_cli_uses_config_defaults_and_explicit_level_overrides(monkeypa
 def test_training_cli_forwards_tensorboard_options_and_reference_source(monkeypatch, source):
     from terrain_higan import main
 
-    events = []
-    monkeypatch.setattr(main, "generate_dataset_stats", Mock(side_effect=lambda z: events.append(("stats", z))))
     monkeypatch.setattr(main, "setup_pytorch", Mock())
-    monkeypatch.setattr(main, "train_zn_map_upscaler", Mock(side_effect=lambda config: events.append(("upscaler", config.z_level))))
-    monkeypatch.setattr(main, "train_z0_generator", Mock(side_effect=lambda *, config: events.append(("z0", 0))))
-    patches = Mock(side_effect=lambda config: events.append(("patches", config.z_level)))
-    monkeypatch.setattr(main, "train_patch_generator", patches)
+    monkeypatch.setattr(main, "train_zn_map_upscaler", Mock())
+    monkeypatch.setattr(main, "train_z0_generator", Mock())
     launch = Mock()
     monkeypatch.setattr(main.tensorboard_helpers, "start_tensorboard_detached", launch)
     arguments = ["--tensorboard-host", "127.0.0.1", "--tensorboard-port", "6013"]
@@ -244,40 +240,25 @@ def test_training_cli_forwards_tensorboard_options_and_reference_source(monkeypa
     main.main(arguments)
     source = source or "real"
     launch.assert_called_once_with(host="127.0.0.1", port=6013)
-    assert [call.args[0].z_level for call in patches.call_args_list] == (list(range(21)) if source == "frozen" else [])
     assert [call.args[0].z_level for call in main.train_zn_map_upscaler.call_args_list] == list(range(1, 21))
     assert main.train_z0_generator.call_args.kwargs["config"].reference_source == source
     assert all(call.args[0].reference_source == source for call in main.train_zn_map_upscaler.call_args_list)
-    expected = [("stats", 0)]
-    if source == "frozen":
-        expected.append(("patches", 0))
-    expected.append(("z0", 0))
-    for z in range(1, 21):
-        expected.append(("stats", z))
-        if source == "frozen":
-            expected.append(("patches", z))
-        expected.append(("upscaler", z))
-    assert events == expected
+    assert all(call.args[0].refiner_path.parent.name == "latest"
+               for call in main.train_zn_map_upscaler.call_args_list if call.args[0].z_level > 10)
 
 
-def test_training_cli_uses_latest_upscaler_for_stats_and_training(monkeypatch):
+def test_training_chain_forwards_refiner_checkpoint(monkeypatch, tmp_path):
     from terrain_higan import main
 
     monkeypatch.setattr(main, "setup_pytorch", Mock())
     monkeypatch.setattr(main.tensorboard_helpers, "start_tensorboard_detached", Mock())
-    stats = Mock()
     train = Mock()
-    monkeypatch.setattr(main, "generate_dataset_stats", stats)
     monkeypatch.setattr(main, "train_zn_map_upscaler", train)
-    monkeypatch.setattr(main, "train_patch_generator", Mock())
     monkeypatch.setattr(main, "train_z0_generator", Mock())
-    main.main([])
-    assert stats.call_count == train.call_count > 0
-    for stats_call, train_call in zip(stats.call_args_list, train.call_args_list):
-        config = train_call.args[0]
-        assert stats_call.args[0] == config.z_level
-        assert "scale_invariant_upscaler_path" not in stats_call.kwargs
-        assert config.scale_invariant_upscaler_path.parent.name == "latest"
+    checkpoint = tmp_path / "refiner.pt"
+    main.main(["--refiner-path", str(checkpoint)])
+    assert all(call.args[0].refiner_path == checkpoint
+               for call in train.call_args_list if call.args[0].z_level > 10)
 
 
 @pytest.mark.parametrize("arguments,overrides,expected_source,expected_destination", [

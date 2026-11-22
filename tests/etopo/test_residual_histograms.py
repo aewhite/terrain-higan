@@ -7,10 +7,10 @@ import pytest
 import torch
 from torch.nn import functional as F
 
-from terrain_higan.etopo.plot_residual_histograms import (
+from terrain_higan.etopo.plot_dct_histograms import (
     balanced_indices, normalized_residuals,
-    sample_patches, save_plots, plot_dct_means, plot_raw_residual_std,
-    normalize_residual_dct, ZOOMS,
+    sample_patches, save_plots, plot_dct_means, plot_raw_std,
+    normalize_dct, prepare_patches, ZOOMS,
 )
 from terrain_higan.etopo.dct_scaling import dct_coefficients
 
@@ -60,11 +60,11 @@ def test_spectral_normalization_uses_one_scalar_and_centers_pooled_log_dct():
     for z in ZOOMS:
         residuals = np.random.default_rng(z).normal(size=(8, 10, 10)) * z
         original = residuals.copy()
-        scaled, mean = normalize_residual_dct(residuals)
-        expected_mean = np.log(np.abs(dct_coefficients(residuals))).mean()
+        scaled, mean = normalize_dct(residuals)
+        expected_mean = np.log(np.abs(dct_coefficients(residuals))).reshape(len(residuals), -1)[:, 1:].mean()
         np.testing.assert_allclose(mean, expected_mean)
         np.testing.assert_allclose(scaled, residuals * np.exp(-expected_mean))
-        np.testing.assert_allclose(np.log(np.abs(dct_coefficients(scaled))).mean(), 0, atol=1e-12)
+        np.testing.assert_allclose(np.log(np.abs(dct_coefficients(scaled))).reshape(len(scaled), -1)[:, 1:].mean(), 0, atol=1e-12)
         np.testing.assert_array_equal(residuals, original)
 
 
@@ -75,7 +75,7 @@ def test_dct_mean_grid_shares_linear_ranges_and_preserves_values(tmp_path):
     logs = {z: np.arange(200).reshape(2, 10, 10) * 0.1 - z for z in ZOOMS}
     for z in ZOOMS:
         logs[z][:, 0, 0] = 1e6 if z % 2 else -1e6
-    with patch("terrain_higan.etopo.plot_residual_histograms.plt.close"):
+    with patch("terrain_higan.etopo.plot_dct_histograms.plt.close"):
         plot_dct_means(logs, tmp_path / "means.png")
         fig = plt.gcf()
     try:
@@ -106,8 +106,8 @@ def test_raw_residual_std_plot_shows_linear_and_natural_log_values(tmp_path):
     import matplotlib.pyplot as plt
 
     stds = {7: 0.8, 8: 0.4, 9: 0.2, 10: 0.1}
-    with patch("terrain_higan.etopo.plot_residual_histograms.plt.close"):
-        plot_raw_residual_std(stds, tmp_path / "std.png")
+    with patch("terrain_higan.etopo.plot_dct_histograms.plt.close"):
+        plot_raw_std(stds, tmp_path / "std.png")
         fig = plt.gcf()
     try:
         assert len(fig.axes) == 2
@@ -121,23 +121,59 @@ def test_raw_residual_std_plot_shows_linear_and_natural_log_values(tmp_path):
         plt.close(fig)
 
 
-def test_plots_and_statistics_include_every_frequency(tmp_path):
+@pytest.mark.parametrize("source", ["raw", "residual"])
+def test_plots_and_statistics_include_every_frequency(tmp_path, source):
     import csv
-    residuals = {z: normalized_residuals(np.random.default_rng(z).normal(size=(4, 10, 10)))
+    residuals = {z: prepare_patches(np.random.default_rng(z).normal(size=(4, 10, 10)), source)
                  for z in ZOOMS}
     residuals[7][0] = 0  # Exact zeros are excluded from residual log statistics.
-    original_dct_means = {z: np.log(np.maximum(np.abs(dct_coefficients(x)), 1e-12)).mean()
+    original_dct_means = {z: np.log(np.maximum(np.abs(dct_coefficients(x)), 1e-12)).reshape(len(x), -1)[:, 1:].mean()
                           for z, x in residuals.items()}
     scaled_residuals = {z: x * np.exp(-original_dct_means[z]) for z, x in residuals.items()}
-    save_plots(residuals, tmp_path, bins=8)
-    assert (tmp_path / "residuals.png").is_file()
-    assert (tmp_path / "residual_dct.png").is_file()
-    assert (tmp_path / "residual_dct_means.png").is_file()
-    assert (tmp_path / "residual_log_std.png").is_file()
-    assert (tmp_path / "residual_log_scale.png").is_file()
-    assert (tmp_path / "residual_dct_normalization.png").is_file()
-    assert (tmp_path / "residual_raw_std.png").is_file()
-    with (tmp_path / "residual_scales.csv").open() as stream:
+    prefix = "raw" if source == "raw" else "residual"
+    save_plots(residuals, tmp_path, bins=8, source=source)
+    assert (tmp_path / ("raw_patches.png" if source == "raw" else "residuals.png")).is_file()
+    assert (tmp_path / f"{prefix}_dct.png").is_file()
+    assert (tmp_path / f"{prefix}_dct_means_after_spectral_normalization.png").is_file()
+    assert (tmp_path / f"{prefix}_dct_means_before_normalization.png").is_file()
+    assert (tmp_path / f"{prefix}_log_std.png").is_file()
+    assert (tmp_path / f"{prefix}_log_scale.png").is_file()
+    assert (tmp_path / f"{prefix}_dct_normalization.png").is_file()
+    assert (tmp_path / f"{prefix}_raw_std.png").is_file()
+    assert (tmp_path / f"{prefix}_asinh_scales.png").is_file()
+    with (tmp_path / f"{prefix}_asinh_scales.csv").open() as stream:
+        asinh_scales = list(csv.DictReader(stream))
+    assert [int(row["zoom"]) for row in asinh_scales] == list(ZOOMS)
+    for row in asinh_scales:
+        scale = float(row["s"])
+        values = residuals[int(row["zoom"])]
+        assert int(row["pixel_count"]) == values.size
+        np.testing.assert_allclose(np.arcsinh(values * scale).std(ddof=0), 1.0, atol=1e-9)
+        np.testing.assert_allclose(float(row["achieved_std"]), 1.0, atol=1e-9)
+        np.testing.assert_allclose(float(row["ln_s"]), np.log(scale))
+        np.testing.assert_allclose(float(row["divisor"]), 1.0 / scale)
+    assert (tmp_path / f"{prefix}_dct_log_predictions.png").is_file()
+    assert (tmp_path / f"{prefix}_dct_magnitude_predictions.png").is_file()
+    with (tmp_path / f"{prefix}_dct_fits.csv").open() as stream:
+        fits = list(csv.DictReader(stream))
+    assert len(fits) == 99
+    assert all((int(row["row"]), int(row["col"])) != (0, 0) for row in fits)
+    raw_means = {z: np.log(np.maximum(np.abs(dct_coefficients(residuals[z])), 1e-12)).mean(axis=0)
+                 for z in (9, 10)}
+    for record in fits:
+        row, col = int(record["row"]), int(record["col"])
+        np.testing.assert_allclose(float(record["log_at_10"]), raw_means[10][row, col])
+        np.testing.assert_allclose(float(record["log_slope"]), raw_means[10][row, col] - raw_means[9][row, col])
+    with (tmp_path / f"{prefix}_dct_predictions.csv").open() as stream:
+        predictions = list(csv.DictReader(stream))
+    assert len(predictions) == 990
+    for row in predictions:
+        index = int(row["row"]) * 10 + int(row["col"]) - 1
+        fit = fits[index]
+        expected = float(fit["log_at_10"]) + (int(row["zoom"]) - 10) * float(fit["log_slope"])
+        np.testing.assert_allclose(float(row["predicted_log_mean"]), expected)
+        np.testing.assert_allclose(float(row["geometric_mean_magnitude"]), np.exp(expected))
+    with (tmp_path / f"{prefix}_scales.csv").open() as stream:
         scales = list(csv.DictReader(stream))
     assert len(scales) == 4
     for row in scales:
@@ -155,13 +191,13 @@ def test_plots_and_statistics_include_every_frequency(tmp_path):
         np.testing.assert_allclose(float(row["geometric_scale"]), expected_scale)
         np.testing.assert_allclose(float(row["mean_log_abs"]), np.log(expected_scale))
         np.testing.assert_allclose(float(row["original_dct_log_mean"]), original_dct_means[zoom])
-        np.testing.assert_allclose(float(row["residual_multiplier"]), np.exp(-original_dct_means[zoom]))
-        expected_dct_mean = np.log(np.maximum(np.abs(dct_coefficients(original)), 1e-12)).mean()
+        np.testing.assert_allclose(float(row[f"{prefix}_multiplier"]), np.exp(-original_dct_means[zoom]))
+        expected_dct_mean = np.log(np.maximum(np.abs(dct_coefficients(original)), 1e-12)).reshape(len(original), -1)[:, 1:].mean()
         np.testing.assert_allclose(float(row["scaled_dct_log_mean"]), expected_dct_mean, atol=1e-12)
     with (tmp_path / "statistics.csv").open() as stream:
         rows = list(csv.DictReader(stream))
     assert len(rows) == 404
-    residual_rows = [row for row in rows if row["distribution"] == "ln_abs_residual"]
+    residual_rows = [row for row in rows if row["distribution"] == f"ln_abs_{prefix}"]
     assert len(residual_rows) == 4
     for row in residual_rows:
         values = scaled_residuals[int(row["zoom"])]

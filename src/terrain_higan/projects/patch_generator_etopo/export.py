@@ -11,21 +11,7 @@ from tempfile import TemporaryDirectory
 
 import torch
 
-from dataclasses import asdict
-from terrain_higan.dataset_stats import TerrainStats, ElevationNormalization
 from terrain_higan.projects.patch_generator_etopo.models import PatchGenerator
-
-
-class PatchGeneratorInferenceModule(torch.nn.Module):
-    """Keep file exports patch-only while the training model also returns diagnostics."""
-
-    def __init__(self, generator: PatchGenerator) -> None:
-        super().__init__()
-        self.generator = generator
-
-    def forward(self, noise: torch.Tensor, target_elevation: torch.Tensor) -> torch.Tensor:
-        patch, _, _ = self.generator(noise, target_elevation)
-        return patch
 
 
 def save_generator_checkpoint(generator: PatchGenerator, path: Path, *, z_level: int) -> None:
@@ -33,8 +19,7 @@ def save_generator_checkpoint(generator: PatchGenerator, path: Path, *, z_level:
         raise ValueError("Patch generator checkpoint has the wrong zoom level")
     path.parent.mkdir(parents=True, exist_ok=True)
     checkpoint = {
-        "format_version": 5, "z_level": z_level, "stats": asdict(generator.stats),
-        "normalization": asdict(generator.normalization),
+        "format_version": 13, "z_level": z_level,
         "architecture": generator.architecture,
         "state_dict": {key: value.detach().cpu().clone() for key, value in generator.state_dict().items()},
     }
@@ -48,17 +33,15 @@ def load_patch_generator(
     expected_z_level: int | None = None,
 ) -> PatchGenerator:
     checkpoint = torch.load(path, map_location="cpu", weights_only=True)
-    if checkpoint["format_version"] != 5:
+    version = checkpoint["format_version"]
+    if version != 13:
         raise ValueError("Unsupported patch generator checkpoint format")
     if expected_z_level is not None and checkpoint["z_level"] != expected_z_level:
         raise ValueError("Patch generator checkpoint has the wrong zoom level")
-    stats = TerrainStats(**checkpoint["stats"])
-    normalization = ElevationNormalization(**checkpoint["normalization"])
     state_dict = checkpoint["state_dict"]
     model = PatchGenerator(
-        z_level=checkpoint["z_level"], stats=stats, normalization=normalization,
+        z_level=checkpoint["z_level"],
         **checkpoint["architecture"],
-        patch_deviation_divisor=state_dict["patch_deviation_divisor"].item(),
     )
     model.load_state_dict(state_dict)
     return model.to(device).eval()
@@ -77,7 +60,6 @@ def export_patch_generator(generator: PatchGenerator, output_dir: Path, *, z_lev
     from onnx.reference import ReferenceEvaluator
 
     model = copy.deepcopy(generator).cpu().eval()
-    export_module = PatchGeneratorInferenceModule(model).eval()
     paths = {name: output_dir / filename for name, filename in (
         ("checkpoint", "generator.pt"), ("pt2", "generator.pt2"),
         ("onnx", "generator.onnx"), ("metadata", "generator.json"),
@@ -92,7 +74,7 @@ def export_patch_generator(generator: PatchGenerator, output_dir: Path, *, z_lev
         batch = torch.export.Dim("batch", min=1)
         with torch.inference_mode():
             program = torch.export.export(
-                export_module, (noise, target),
+                model, (noise, target),
                 dynamic_shapes={"noise": {0: batch}, "target_elevation": {0: batch}},
             )
             torch.export.save(program, staging / paths["pt2"].name)
@@ -111,20 +93,21 @@ def export_patch_generator(generator: PatchGenerator, output_dir: Path, *, z_lev
             for count in (1, 3):
                 test_noise = torch.randn(count, *model.noise_shape, generator=rng)
                 test_target = torch.linspace(-2, 2, count).reshape(count, 1)
-                expected, _, _ = model(test_noise, test_target)
+                expected = model(test_noise, test_target)
                 torch.testing.assert_close(loaded(test_noise, test_target), expected, rtol=1e-4, atol=2e-6)
                 actual = torch.from_numpy(evaluator.run(None, {
                     "noise": test_noise.numpy(), "target_elevation": test_target.numpy(),
                 })[0])
                 torch.testing.assert_close(actual, expected, rtol=1e-4, atol=2e-6)
         save_generator_checkpoint(model, staging / paths["checkpoint"].name, z_level=z_level)
+        minimum = model.min_target_elevation.item()
+        maximum = model.max_target_elevation.item()
         metadata = {
-            "format_version": 2, "model_type": "patch_generator_etopo", "z_level": z_level,
+            "format_version": 3, "model_type": "patch_generator_etopo", "z_level": z_level,
             "architecture": model.architecture,
-            "patch_deviation_divisor": model.patch_deviation_divisor.item(),
-            "elevation_mean_m": generator.normalization.mean_m, "elevation_std_m": generator.normalization.std_m,
             "input_units": "z0_normalized_elevation",
             "inputs": {"noise": ["batch", *model.noise_shape], "target_elevation": ["batch", 1]},
+            "target_elevation_range": [minimum, maximum] if minimum <= maximum else None,
             "coordinates": {"channels": ["x", "y"], "range": [-2, 2], "endpoints_included": True,
                             "branches": ["encoder", "generator"]},
             "output": {"elevation_normalized": ["batch", 1, model.patch_size, model.patch_size]},

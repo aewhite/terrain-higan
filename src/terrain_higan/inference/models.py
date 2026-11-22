@@ -1,31 +1,30 @@
 """Inference-only model definitions compatible with current project checkpoints."""
 
-import math
-
-from terrain_higan.dataset_stats import load_elevation_normalization
-
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 
-from terrain_higan.constants import TERRAIN_STATS, upscaler_sin_cos_frequencies
-from terrain_higan.models.responsive_clipper import ResponsiveClipper
-from terrain_higan.models import deep_conv2d
-from terrain_higan.models.upscaling import (
-    build_upscaler_network,
-    upscale_input_map_2x,
-)
-
-from .constants import UPSCALER_SHRINK
+from ._layers import ElevationClipper, ScaledSinh, build_conv_network
+from .constants import DEFAULT_UPSCALER_LOG_PIXEL_STEP, UPSCALER_SHRINK
+from .units import ElevationNormalization
 
 
 class Z0Generator(nn.Module):
-    def __init__(self, *, stats=None, normalization=None) -> None:
+    def __init__(self, *, normalization: ElevationNormalization | None = None) -> None:
         super().__init__()
-        self.context_network = deep_conv2d(1, "c32/k3 c64/k3/d3 c128/k3/d2", activation=nn.LeakyReLU)
-        self.finalization_network = deep_conv2d(129, "c64/k3 c16/k3 c4/k1 c1/k1", activation=nn.LeakyReLU)[:-1]
-        self.stats = stats = TERRAIN_STATS[0] if stats is None else stats
-        self.normalization = load_elevation_normalization() if normalization is None else normalization
-        self.global_clipper = ResponsiveClipper(stats.dataset_minimum_value, stats.dataset_maximum_value)
+        self.context_network = nn.Sequential(
+            nn.Conv2d(1, 32, 3), nn.LeakyReLU(),
+            nn.Conv2d(32, 64, 3, dilation=3), nn.LeakyReLU(),
+            nn.Conv2d(64, 128, 3, dilation=2), nn.LeakyReLU(),
+        )
+        self.finalization_network = nn.Sequential(
+            nn.Conv2d(129, 64, 3), nn.LeakyReLU(),
+            nn.Conv2d(64, 16, 3), nn.LeakyReLU(),
+            nn.Conv2d(16, 4, 1), nn.LeakyReLU(),
+            nn.Conv2d(4, 1, 1),
+        )
+        self.normalization = normalization
+        self.global_clipper = ElevationClipper()
 
     def forward(self, noise: torch.Tensor) -> torch.Tensor:
         noise = torch.clamp(noise, -5.0, 5.0)
@@ -38,45 +37,27 @@ class Z0Generator(nn.Module):
 class Upscaler(nn.Module):
     """A map upscaler that composes residuals into elevation internally."""
 
-    def __init__(
-        self,
-        *,
-        checkpoint_zoom: int,
-        layer_specs: str,
-        sin_cos_frequencies: tuple[float, float] | None = None,
-        stats=None, normalization=None,
-    ) -> None:
+    def __init__(self, *, layers: list[dict]) -> None:
         super().__init__()
-        if not 1 <= checkpoint_zoom <= 20:
-            raise ValueError("checkpoint_zoom must be in 1..20")
-        self.layer_specs = layer_specs
-        self._network = build_upscaler_network(self.layer_specs)
-        self._checkpoint_zoom = checkpoint_zoom
-        self.stats = stats = TERRAIN_STATS[checkpoint_zoom] if stats is None else stats
-        self.normalization = load_elevation_normalization() if normalization is None else normalization
-        self.residual_divisor = stats.residual_divisor
-        self.global_clipper = ResponsiveClipper(stats.dataset_minimum_value, stats.dataset_maximum_value)
-        self.residual_clipper = ResponsiveClipper(
-            math.asinh(stats.dataset_minimum_raw_residual / stats.residual_divisor),
-            math.asinh(stats.dataset_maximum_raw_residual / stats.residual_divisor),
-        )
-        self.sin_cos_frequencies = (sin_cos_frequencies if sin_cos_frequencies is not None
-                                    else upscaler_sin_cos_frequencies(stats.patch_deviation_divisor))
+        self._network = build_conv_network(layers)
+        self.output_response = ScaledSinh()
+        self.residual_clipper = ElevationClipper()
+        self.global_clipper = ElevationClipper()
+        self.register_buffer("log_pixel_step", torch.tensor(DEFAULT_UPSCALER_LOG_PIXEL_STEP, dtype=torch.float32))
 
-    def forward(self, input_map: torch.Tensor, noise: torch.Tensor, *, destination_zoom: int) -> torch.Tensor:
-        if destination_zoom != self._checkpoint_zoom:
-            raise ValueError("Upscaler checkpoint must match destination_zoom")
+    def forward(self, input_map: torch.Tensor, noise: torch.Tensor) -> torch.Tensor:
         if noise.shape[1] != 4:
             raise ValueError("noise must have four channels")
         noise = torch.clamp(noise, -5.0, 5.0)
         features = [input_map]
-        for frequency in self.sin_cos_frequencies:
+        high_frequency = 0.25 * (-self.log_pixel_step).exp()
+        for frequency in (high_frequency / 8.0, high_frequency):
             phase = frequency * 2.0 * torch.pi * input_map
             features.extend((torch.sin(phase), torch.cos(phase)))
         features.append(noise)
-        normalized_residual = self._network(torch.cat(features, dim=1))
-        upscaled_input = upscale_input_map_2x(input_map, "nearest")
-        residual = torch.sinh(self.residual_clipper(normalized_residual)) * self.residual_divisor
+        raw = self._network(torch.cat(features, dim=1))
+        upscaled_input = F.interpolate(input_map, scale_factor=2, mode="nearest")
+        residual = self.residual_clipper(self.output_response(raw))
         halo = UPSCALER_SHRINK // 2
         parent = upscaled_input[..., halo:-halo, halo:-halo]
         return self.global_clipper(parent + residual)

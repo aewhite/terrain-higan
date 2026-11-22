@@ -11,7 +11,7 @@ from safetensors import safe_open
 from safetensors.torch import load_file
 
 from .models import Upscaler, Z0Generator
-from terrain_higan.dataset_stats import TerrainStats, ElevationNormalization
+from .units import ElevationNormalization
 
 
 def checkpoint_path(zoom: int) -> Path:
@@ -22,14 +22,13 @@ def checkpoint_path(zoom: int) -> Path:
 
 
 def default_weights_dir() -> Path:
-    source_root = Path(__file__).resolve().parents[3]
-    development = (source_root / "src/terrain_higan/paths.py").is_file()
-    packaged = Path(__file__).with_name("weights")
+    module_dir = Path(__file__).resolve().parent
+    packaged = module_dir / "weights"
     if packaged.is_dir():
         _verify_packaged_weights(packaged)
         return packaged
-    if development:
-        return source_root / ".local" / "weights"
+    if module_dir.parent.parent.name == "src":
+        return module_dir.parents[2] / ".local" / "weights"
     raise FileNotFoundError("No packaged weights; pass weights_dir or use --weights-dir")
 
 
@@ -51,37 +50,33 @@ def _verify_packaged_weights(directory: Path) -> None:
             raise ValueError(f"Packaged weight checksum mismatch: {record['path']}")
 
 
-def load_z0(path: Path) -> Z0Generator:
+def load_z0_normalization(path: Path) -> ElevationNormalization:
     with safe_open(path, framework="pt", device="cpu") as checkpoint:
-        metadata = checkpoint.metadata()
-    model = Z0Generator(stats=TerrainStats(**json.loads(metadata["stats"])),
-                        normalization=ElevationNormalization(**json.loads(metadata["normalization"])))
-    _load(model, path)
+        return ElevationNormalization(**json.loads(checkpoint.metadata()["normalization"]))
+
+
+def load_z0(path: Path) -> Z0Generator:
+    state_dict = _state_dict(path)
+    model = Z0Generator(normalization=load_z0_normalization(path))
+    try:
+        model.load_state_dict(state_dict, strict=True)
+    except RuntimeError as error:
+        raise ValueError(f"Incompatible z0 checkpoint {path}: {error}") from error
     return model.eval()
 
 
-def load_upscaler(path: Path, *, checkpoint_zoom: int) -> Upscaler:
+def load_upscaler(path: Path) -> Upscaler:
     state_dict = _state_dict(path)
     with safe_open(path, framework="pt", device="cpu") as checkpoint:
         metadata = checkpoint.metadata()
-    model = Upscaler(
-        checkpoint_zoom=checkpoint_zoom, layer_specs=metadata["layer_specs"],
-        stats=TerrainStats(**json.loads(metadata["stats"])),
-        normalization=ElevationNormalization(**json.loads(metadata["normalization"])),
-        sin_cos_frequencies=tuple(json.loads(metadata["sin_cos_frequencies"])),
-    )
+    if not metadata or "layers" not in metadata:
+        raise ValueError(f"Missing upscaler layer descriptions in {path}. Re-export the checkpoint.")
+    model = Upscaler(layers=json.loads(metadata["layers"]))
     try:
         model.load_state_dict(state_dict, strict=True)
     except RuntimeError as error:
         raise ValueError(f"Incompatible upscaler checkpoint {path}: {error}") from error
     return model.eval()
-
-
-def _load(model: torch.nn.Module, path: Path) -> None:
-    try:
-        model.load_state_dict(_state_dict(path), strict=True)
-    except RuntimeError as error:
-        raise ValueError(f"Incompatible checkpoint {path}: {error}") from error
 
 
 def _state_dict(path: Path) -> dict[str, torch.Tensor]:

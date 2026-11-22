@@ -2,11 +2,12 @@ import pytest
 import torch
 from torch.nn import functional as F
 
+from terrain_higan.models.patch_critic import CRITIC_LAYER_SPECS_BY_PATCH_SIZE
 from terrain_higan.projects.scale_invariant_upscaler.models import (
-    ScaleInvariantUpscaler, PatchCritic, PatchHyperplanes, upscale_input_map_2x,
+    ScaleInvariantUpscaler, PatchCritic, upscale_input_map_2x,
     center_residual_blocks, model_space_residuals, normalize_patches, residual_output_scale, normalize_residual_inputs,
 )
-from terrain_higan.training.patch_hyperplanes import sorted_hyperplane_loss
+from terrain_higan.training.patch_hyperplanes import RandomHyperplanes, sorted_hyperplane_loss
 
 
 def test_normalization_and_flat_gradients():
@@ -304,7 +305,7 @@ def test_fixed_scale_keeps_flat_parent_targets_finite_and_reconstructable():
 
 
 def test_hyperplanes_match_rank_distributions_and_keep_flat_gradients_finite():
-    probes = PatchHyperplanes()
+    probes = RandomHyperplanes(patch_size=10)
     real = normalize_patches(torch.randn(4, 1, 10, 10))[0]
     probes.refresh()
     scores = probes(real)
@@ -316,7 +317,7 @@ def test_hyperplanes_match_rank_distributions_and_keep_flat_gradients_finite():
 
 
 def test_hyperplanes_use_raw_projections_even_when_real_scores_have_zero_variance():
-    probes = PatchHyperplanes()
+    probes = RandomHyperplanes(patch_size=10)
     probes.refresh()
     ramp = torch.linspace(-1, 1, 100).reshape(1, 1, 10, 10)
     real = normalize_patches(ramp.expand(32, -1, -1, -1))[0]
@@ -353,8 +354,16 @@ def test_training_residual_diagnostics_use_one_forward():
     torch.testing.assert_close(model(patches, noise, torch.full((len(patches),), model.z_level)), output)
 
 
-def test_critic_uses_only_mean_context_with_finite_gradients():
+@pytest.mark.parametrize("layer_specs", [None, "c7/k2/s2/d2 c1/k4"])
+def test_critic_uses_only_mean_context_with_finite_gradients(monkeypatch, layer_specs):
+    if layer_specs is not None:
+        monkeypatch.setitem(CRITIC_LAYER_SPECS_BY_PATCH_SIZE, 10, layer_specs)
     critic = PatchCritic()
+    if layer_specs is not None:
+        assert critic.first.conv.out_channels == 7
+        assert critic.first.conv.kernel_size == (2, 2)
+        assert critic.first.conv.stride == (2, 2)
+        assert critic.first.conv.dilation == (2, 2)
     patches = torch.randn(6, 2, 10, 10, requires_grad=True)
     base = torch.randn(6, 1, 10, 10)
     means = torch.arange(6.).reshape(6, 1).requires_grad_()
@@ -372,6 +381,7 @@ def test_critic_uses_only_mean_context_with_finite_gradients():
         handle.remove()
     torch.testing.assert_close(captured[0], means)
     assert captured[0].shape == (6, 1)
+    assert scores.shape == (6, 1)
     assert torch.isfinite(scores).all()
     assert torch.isfinite(means.grad).all()
     assert torch.isfinite(patches.grad).all()
@@ -395,9 +405,6 @@ def test_context_encoder_uses_every_terrain_noise_and_intermediate_cell():
                     layer.weight.fill_(1.)
                     layer.bias.zero_()
                 handles.append(layer.register_forward_hook(capture))
-    with torch.no_grad():
-        model.context_encoder_first.linear.weight.zero_()
-        model.context_encoder_first.linear.bias.zero_()
     try:
         packed = torch.cat((terrain, model.noise_pack(noise)), dim=1)
         context = model.context_encoder(model.context_encoder_first(packed, torch.zeros(1, 1)))

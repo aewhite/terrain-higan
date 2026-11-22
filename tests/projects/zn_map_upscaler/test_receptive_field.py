@@ -4,12 +4,14 @@ import torch
 
 from terrain_higan.inference.models import Upscaler
 from terrain_higan.projects.zn_map_upscaler.models import ZnUpscalerModel
+from terrain_higan.projects.zn_map_upscaler.save import upscaler_layers
 
 
 def _active_models():
+    training = ZnUpscalerModel("c4/k3 c4/k3/d2 shuffle/2 c2/k3 c2/k3 c1/k1")
     for name, model, arguments in (
-        ("training", ZnUpscalerModel(z_level=1, layer_specs="c4/k3 c4/k3/d2 shuffle/2 c2/k3 c2/k3 c1/k1"), {}),
-        ("inference", Upscaler(checkpoint_zoom=1, layer_specs="c4/k3 c4/k3/d2 shuffle/2 c2/k3 c2/k3 c1/k1").eval(), {"destination_zoom": 1}),
+        ("training", training, {}),
+        ("inference", Upscaler(layers=upscaler_layers(training)).eval(), {}),
     ):
         model = model.double()
         with torch.no_grad():
@@ -20,7 +22,7 @@ def _active_models():
 
 class UpscalerReceptiveFieldTest(unittest.TestCase):
     def test_valid_stride_one_layers_and_midpoint_shapes(self) -> None:
-        network = ZnUpscalerModel(z_level=1, layer_specs="c4/k3 c4/k3/d2 shuffle/2 c2/k3 c2/k3 c1/k1")._network
+        network = ZnUpscalerModel(layer_specs="c4/k3 c4/k3/d2 shuffle/2 c2/k3 c2/k3 c1/k1")._network
         for layer in network.modules():
             if isinstance(layer, torch.nn.Conv2d):
                 self.assertEqual(layer.stride, (1, 1))
@@ -35,7 +37,7 @@ class UpscalerReceptiveFieldTest(unittest.TestCase):
 
     def test_shuffle_channel_width_must_be_divisible_by_four(self) -> None:
         with self.assertRaisesRegex(ValueError, "divisible by 4"):
-            ZnUpscalerModel(z_level=1, layer_specs="c4/k3 c6/k3/d2 shuffle/2 c2/k3 c2/k3 c1/k1")
+            ZnUpscalerModel(layer_specs="c4/k3 c6/k3/d2 shuffle/2 c2/k3 c2/k3 c1/k1")
 
     def test_exact_parent_and_noise_support_for_every_output_phase(self) -> None:
         for name, model, arguments in _active_models():

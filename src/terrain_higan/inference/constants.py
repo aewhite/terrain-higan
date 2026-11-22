@@ -1,11 +1,7 @@
-"""Inference views of the shared training and preprocessing calibration."""
+"""Geometry and defaults for portable inference."""
 
-from terrain_higan.constants import (
-    UPSCALER_SHRINK,
-    TERRAIN_STATS,
-    Z0_SHRINK,
-)
+import math
 
-
-def residual_scale(zoom: int) -> float:
-    return TERRAIN_STATS[zoom].residual_divisor
+Z0_SHRINK = 16
+UPSCALER_SHRINK = 16
+DEFAULT_UPSCALER_LOG_PIXEL_STEP = math.log(math.sinh(1.0) / 2.0)

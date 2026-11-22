@@ -95,8 +95,7 @@ def test_trainer_early_stops_and_exports_completed_run(tmp_path, source):
         from terrain_higan.projects.patch_generator_etopo.models import PatchGenerator
         from terrain_higan.projects.patch_generator_etopo.export import save_generator_checkpoint
 
-        reference = PatchGenerator(z_level=0, patch_size=3,
-                                   patch_deviation_divisor=TERRAIN_STATS[0].patch_deviation_divisor)
+        reference = make_patch_generator(z_level=0, patch_size=3)
         save_generator_checkpoint(reference, config.patch_generator_path, z_level=0)
 
     class ConstantLosses:
@@ -163,3 +162,10 @@ def test_invalid_elevation_percentage_is_rejected(percent):
         Z0GeneratorConfig(elevation_min_improvement_percent=percent)
     with pytest.raises(ValueError, match="elevation_min_improvement_percent"):
         Z0GeneratorLossTrendStage(elevation_min_improvement_percent=percent)
+
+
+def make_patch_generator(**kwargs):
+    from terrain_higan.projects.patch_generator_etopo.config import PatchGeneratorConfig
+    config = PatchGeneratorConfig(z_level=kwargs["z_level"])
+    return PatchGenerator(**kwargs, encoder_layer_specs=config.encoder_layer_specs,
+                          generator_layer_specs=config.generator_layer_specs)

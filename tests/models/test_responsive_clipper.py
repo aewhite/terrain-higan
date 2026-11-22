@@ -1,5 +1,3 @@
-import math
-
 import pytest
 import torch
 
@@ -21,27 +19,17 @@ def test_hard_bounds_and_responsive_gradient_directions():
 
 def test_generator_bounds_come_from_stats_and_are_not_optimized():
     from terrain_higan.projects.z0_generator.models import Z0Generator
-    from terrain_higan.projects.patch_generator_etopo.models import PatchGenerator
-    from terrain_higan.projects.zn_map_upscaler.models import ZnUpscalerModel
 
-    models = [Z0Generator(), PatchGenerator(z_level=1, patch_size=4, patch_deviation_divisor=0.2),
-              ZnUpscalerModel(z_level=1, layer_specs="c8/k3 c8/k3/d2 shuffle/2 c4/k3 c2/k3 c1/k1")]
-    for model in models:
-        stats = model.stats
-        bounds = model.global_clipper.ordered_bounds()
-        torch.testing.assert_close(torch.stack(bounds), torch.tensor([stats.dataset_minimum_value, stats.dataset_maximum_value]))
-        assert not any("clipper" in name for name, _ in model.named_parameters())
-        if hasattr(model, "residual_clipper"):
-            patch = isinstance(model, PatchGenerator)
-            minimum = stats.dataset_minimum_patch_deviation if patch else stats.dataset_minimum_raw_residual
-            maximum = stats.dataset_maximum_patch_deviation if patch else stats.dataset_maximum_raw_residual
-            divisor = model.patch_deviation_divisor.item() if patch else stats.residual_divisor
-            torch.testing.assert_close(torch.stack(model.residual_clipper.ordered_bounds()),
-                                       torch.tensor([math.asinh(minimum / divisor), math.asinh(maximum / divisor)]))
-        state = model.state_dict()
-        model.load_state_dict(state)
-        with pytest.raises(RuntimeError, match="Missing key"):
-            model.load_state_dict({name: value for name, value in state.items() if "clipper" not in name})
+    model = Z0Generator()
+    stats = model.stats
+    bounds = model.global_clipper.ordered_bounds()
+    expected = torch.tensor([stats.dataset_minimum_value, stats.dataset_maximum_value])
+    torch.testing.assert_close(torch.stack(bounds), expected)
+    assert not any("clipper" in name for name, _ in model.named_parameters())
+    state = model.state_dict()
+    model.load_state_dict(state)
+    with pytest.raises(RuntimeError, match="Missing key"):
+        model.load_state_dict({name: value for name, value in state.items() if "clipper" not in name})
 
 
 @pytest.mark.export

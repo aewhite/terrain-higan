@@ -261,8 +261,8 @@ WASM parents to WebGPU can change the generated world for an existing seed;
 results are reproducible within the chosen backend, not identical across providers.
 
 Z11 through z20 use their corresponding z11s through z20s checkpoints.
-Current super-level training references come from the frozen scale-invariant
-patch upscaler applied to selected 5x5 predecessor-map crops.
+Current super-level training references come from the frozen z10 stochastic
+patch refiner applied to selected 5×5 predecessor-map crops.
 Each export embeds its
 own measured residual scale and stats-derived fixed bounds, initialized from the level's
 `data/stats/zN/stats.json`. ONNX receives `input_map` and `noise` in the model's

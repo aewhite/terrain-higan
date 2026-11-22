@@ -1,21 +1,20 @@
 # Map upscaler training
 
 Train one target zoom using materialized predecessor maps, real or generated references,
-and that zoom's dataset stats (`python -m terrain_higan.etopo.generate_dataset_stats 1`):
+and the shared z0 elevation calibration. ETOPO reference selection also needs the
+target zoom's patch-mean PDF.
 
 ```sh
 python -m terrain_higan.projects.zn_map_upscaler.train --z-level 1 --device cuda:0
 ```
 
-Upscaler checkpoints use safetensors with required architecture and frequency
-metadata, shared by training previews and standalone inference.
+Upscaler checkpoints use safetensors with an ordered list of PyTorch layers in
+their JSON metadata. Training previews and standalone inference rebuild the
+network from these layer names and constructor arguments.
 
 Map models always reconstruct on a 2× nearest-neighbor baseline in training,
 native inference, and exports. There is no configurable baseline mode or
 baseline-mode checkpoint metadata.
-Stats generation and residual analysis use nearest-neighbor baselines too;
-regenerate any calibration produced with the bilinear map baseline before training.
-The scale-invariant reference model uses its saved baseline; new SIU models use nearest too.
 
 Set the complete architecture on `ZnUpscalerConfig.model_layer_specs` in `config.py`:
 
@@ -28,28 +27,24 @@ and `shuffle/2` doubles spatial resolution. The last convolution is linear; hidd
 layers use LeakyReLU. Keep the existing 16-pixel shrink and 2x scale required by
 map alignment. There is no separate channel-size tuple to synchronize. Override
 the string with `--model-layer-specs` if needed. The full spec and loss weights are
-saved in `training_config.json`; safetensors checkpoints also store the spec
-in metadata so loading uses the saved architecture.
+saved in `training_config.json`. Checkpoint export describes the instantiated
+layers so the training string stays in the training configuration.
 
 The sequential network receives nine coarse channels: parent elevation, its four
 sin/cos features, and four noise channels. The middle shuffle is followed directly
 by the fine convolutions. Final dimensions are `(2H-16) x (2W-16)`, with a 9x9
 maximum parent receptive field.
 
-The sin/cos feature frequencies are derived per target z level and exposed by
-`config.sin_cos_frequencies` in `(low, high)` order. With the critic's patch-deviation
-divisor `d`, its normalized range [-1, +1] spans elevations [-sinh(1)*d, +sinh(1)*d]
-relative to the patch mean. One high-frequency cycle covers that interval:
+The high sin/cos frequency is `0.25 * exp(-f)` cycles per normalized elevation
+unit, where `f` learns the mean log magnitude of nonzero horizontal and vertical
+pixel differences in the generator's parent maps. The squared-error loss on
+`f` gives a quarter-cycle per typical pixel step. Flat batches leave `f`
+unchanged. The low frequency is one eighth of the high frequency.
 
-```text
-high_frequency = 1 / (2 * sinh(1) * d)
-low_frequency = high_frequency / 8
-phase = 2 * pi * frequency * normalized_elevation
-```
-
-Training, eager inference, exports, and TensorBoard feature previews use the same
-frequencies. Checkpoints retain the pair in required metadata.
-Changing the feature frequencies requires training new weights for those features.
+`f` shares the generator scalar optimizer group and cache with the sinh input
+scale. Only the log-step loss updates `f`. Checkpoints store its learned
+value with the generator weights. Inference, exports, and TensorBoard previews
+derive both frequencies from it.
 
 The trainer rebuilds the input-map PDF from the predecessor pool, samples metric
 crops with their convolution context, and performs the existing capped inverse-PDF
@@ -68,115 +63,79 @@ analysis patch-mean PDF and the same capped inverse-density policy. Both populat
 always have the same count. `--input-maps-per-batch` controls both candidate pools;
 `--patches-per-batch` controls selected patches per population.
 
-For z11-z20, both settings use the frozen scale-invariant patch upscaler at
-`<models>/scale_invariant_upscaler/latest/generator.pt`. Override it with
-`--scale-invariant-upscaler-path`. After balancing the predecessor metric crops,
-select one 5x5 parent crop within each selected 6x6 region. Upscale it with fresh
-1-channel 15x15 noise to create its 10x10 real reference. Both training and
-calibration pass the destination z-level to the teacher so it selects that
-level's fitted residual divisor, without feeding zoom into learned layers. The map generator's
-10x10 crop uses the same parent-aligned location. References retain their original
-orientation. Both paths pass the original 5x5 parent elevations directly to
-`SIU(parent, noise, z)`. The reference loader registers `siu_patch_scale` for the
-destination zoom once before inference. SIU subtracts the parent mean and selects
-the level's fixed patch scale internally. Only the original mean conditions the
-network as a scalar; reconstruction returns to the input units.
-Training and statistics generation share this SIU loader. Training records the
-registered destination scale in the reference architecture before the loop starts.
-Its checkpoint's residual zoom scale is applied exactly once. Flat parents may
-receive zero-mean detail while preserving all parent means.
-The checkpoint's elevation
-normalization must match the map inputs.
-These levels require neither reference shards, a real patch-mean PDF, nor per-level
-patch generators. They still use their level's existing model and hyperplane
-calibration. Model/map directories keep their `z11s` through `z20s` names.
+For z11–z20, both reference-source settings use the frozen stochastic patch
+refiner trained at z10. The default checkpoint is
+`<models>/stochastic_patch_refiner/latest/generator.pt`. Use `--refiner-path`
+to choose a different checkpoint in the chain or the single-level trainer.
 
-Generate z11+ calibration from the same frozen model and mean-balanced 5x5
-predecessor crops before training each level. Candidate maps and crop origins
-are sampled uniformly. Each batch selects without replacement using inverse
-occupancy weights across 100 parent-mean bins. Training retains its existing
-mean-balanced selection of predecessor metric regions:
+After selecting the predecessor maps, the trainer samples one 5×5 crop inside
+each selected 6×6 metric region. The refiner produces a 10×10 reference using
+the crop and its mean, with fresh independent noise. Flat crops expand to
+10×10 by nearest-neighbor duplication. Each reference receives an independent
+random rotation or reflection. The trainable generator samples its own 10×10
+output at the corresponding parent-aligned location.
+
+These runs use the predecessor map pool and the refiner checkpoint. Training
+also rebuilds the input-map patch-mean PDF for selection. To generate optional
+analysis stats and a reference patch-mean PDF from the same refiner, run
 
 ```sh
 python -m terrain_higan.etopo.generate_dataset_stats 11 --device cuda:0
 ```
 
-Before SIU inference, calibration makes a first pass over these balanced parents
-and fits a divisor so `std(asinh((parent - mean(parent)) / divisor)) = 1`
-across the population; `siu_patch_scale = 1 / divisor`. A second
-pass reuses the same seeded parent crops to generate references with that one
-fixed scalar. The first pass writes `zN/siu_input_scale.json` before SIU runs.
-This calibration depends only on predecessor parents, never on destination
-residual statistics. Map training and reference sampling load their input scale
-from this separate file. `stats.json` records the same scale alongside the
-output-derived critic and residual divisors after the second pass.
-Map training loads this exact scale; it does not recalibrate per batch or
-extrapolate input normalization from physical zoom levels. Each generated level
-therefore needs its own predecessor-map calibration.
-Running dataset stats generation bootstraps both files when destination stats
-do not exist; only z0 elevation calibration, predecessor maps, and the SIU checkpoint
-are needed. Regenerate stats to create the separate input calibration for existing levels.
-
-Use `--maps-dir` and `--scale-invariant-upscaler-path` to override the map pool
-and checkpoint. The predecessor pool must exist: z11 reads `maps/z10`, z12
-reads `maps/z11s`, and so on. Calibration generates 2,000,000 references with a
-fixed seed. Extrema, elevation moments, fitted divisors, and the patch-mean PDF
-use those exact outputs; residuals are measured against their original 5x5
-parents using the nearest-neighbor baseline. `stats.json` records the
-source map directory, checkpoint, and reference z-level. Regenerate
-z11+ calibration generated with external patch normalization before training
-with these directly conditioned references.
-
-The chain entry point uses `scale_invariant_upscaler/latest/generator.pt` for both
-calibration and training. `latest` advances after successful export. If a final
-export fails, the saved weights and training state remain available for recovery;
-finish the export and publish it to `latest` before continuing the chain.
+The stats command draws seeded, mean-balanced 5×5 crops from the predecessor
+maps and generates reference and parent pairs in matching orientations for
+residual analysis. Use `--maps-dir` and `--refiner-path` to override its inputs.
+z11 reads `maps/z10`, z12 reads `maps/z11s`, and later levels follow the same
+pattern.
 
 Use `--base-dir` to override the ETOPO root. Calibration and PDFs live under
-`<data>/stats/zN/`; override the PDF with `--patch-mean-pdf-path`. Hyperplane
-directions and moments are generated from each real batch. For z1-z10, real patch selection is independent of selected input means and
+`<data>/stats/zN/`; override the PDF with `--patch-mean-pdf-path`. For z1-z10, real patch selection is independent of selected input means and
 upscaler outputs. Each z1-z10 reference patch independently receives one of the eight quarter-turn
 rotation/reflection orientations before critic and hyperplane evaluation. This
 preserves its pixel elevations and mean without interpolation.
 
-Training samples final generated elevation patches using the existing output
-coordinates. Both populations use canonical
-`asinh((patch - mean(patch)) / divisor)` inputs for the shared `PatchCritic` and
-hyperplane projections redrawn each batch and calibrated on its real references
-(projection std floor `1e-4`). Each population's actual mean is a separate critic
-feature. Fake means remain differentiable during the upscaler update; real targets
-are detached. The critic uses the shared patch-size layer specifications, ordinary
-unnormalized weights, LeakyReLU hidden activations, and an unrestricted score head.
+Training samples generated elevation patches at the selected output coordinates.
+The trainer subtracts each patch's mean and applies `asinh(exp(hs) * centered_patch)`.
+The critic and random hyperplanes see these same normalized patches. The critic
+uses the original mean as context in its first `ContextAwareConv2d`. The layer
+convolves the detail and then fuses the mean with the spatial features using a
+1×1 convolution. The critic uses the patch-size layer specifications, LeakyReLU
+hidden activations, and an unrestricted score head. Hyperplane directions are
+redrawn each batch.
 
-Real and generated patches share one critic forward pass. Both losses use those
-scores; `torch.autograd.grad` selects generator and critic parameter gradients
-separately before either optimizer updates its weights. Critic parameters stay
-trainable throughout, and fake pixels and means retain generator gradients.
-The objectives are:
+Real and generated patches share one critic forward pass. The generator and
+critic gradients are computed separately before either optimizer steps. The
+critic uses its adversarial ELU and score regularizers. The real normalized
+pixel population supplies the only gradient for the input log scale through the
+loss `mean² + (std − 1)²`, using population standard deviation. The generator
+uses `sinh(exp(hs) * raw)` to map its prediction to a linear residual. Its objective
+includes the adversarial ELU, sorted hyperplane MSE, and aligned parent mean
+loss. The raw generator
+output before `ScaledSinh` also uses `mean² + (std − 1)²` over the entire
+batch and all map pixels. TensorBoard records this term as `loss/raw_moments`
+before applying `raw_moments_loss_weight`.
 
-```text
-critic = mean(ELU(fake_scores)) + mean(ELU(-real_scores))
-       + 1.0 * score_column_centering + 0.01 * score_L1
+Each training run tracks the lowest and highest reference elevations and
+residuals observed so far in shared z0 units. Reference residuals subtract the
+nearest-neighbor expansion of each patch’s 2×2 block averages. The generator
+clips the residual before adding the nearest-neighbor parent, then clips the
+combined elevation. Saturated values pass gradients that move predictions
+toward the observed interval.
 
-generator = mean(ELU(-generator_fake_scores))
-          + 0.1 * sorted_hyperplane_MSE
-          + residual_bounds_weight * residual_bounds_loss
-          + map_mean_weight * whole_map_residual_mean_loss
-          + 0.1 * parent_mean_MSE
-```
+The parent-mean loss compares each aligned 2×2 child block with its input parent
+across the full metric window. For a 10×10 critic patch, the loss covers the
+entire 12×12 output window and its 6×6 parent window. It divides the mean
+squared elevation error by the batch's mean absolute reference residual and
+uses a default weight of 0.2. Numerically flat reference batches use the
+unscaled mean squared error. TensorBoard's parent-drift diagnostics report meters.
 
-Residual bounds and whole-map mean losses use their configured weights directly.
-Configure the distribution terms with
-`--generator-hyperplane-loss-weight`, `--critic-center-loss-weight`, and
-`--critic-l1-loss-weight`. Existing upscaler early stopping remains unchanged.
-
-The parent-mean loss compares complete parent-aligned 2x2 blocks inside each selected
-output patch with their input parent pixels. Odd patch offsets leave partial blocks
-at patch edges; those blocks are excluded, so this loss has no gradients outside
-the selected patch. It divides each parent error by the level's calibrated residual
-divisor before squaring, so the loss remains relative to that level's residual
-amplitude, with `generator_parent_mean_loss_weight=0.1` in the config.
-TensorBoard logs the unweighted term as `loss/generator_parent_mean`.
+The generator scalars and critic input log scale use `scalar_learning_rate`.
+Runs cache the generator scalars in
+`<models>/zn_map_upscaler/<level>/response_scalars.json` at image-logging steps
+and after training. The newest compatible checkpoint can fill in missing scalars.
+TensorBoard logs the learned values, raw generator moments, and normalized
+real-patch moments.
 
 TensorBoard logs individual loss terms (including `loss/critic_adversarial` for
 the ELU term), critic scores, equal-sized pixel
@@ -187,21 +146,10 @@ Normalized previews use the same calibrated tensors as training. Critic-extreme
 previews and output-parent drift diagnostics remain available. The former
 reference-generator target/error diagnostics have been removed.
 
-Generators use responsive clipping with fixed bounds measured during dataset
-stats generation. Pixel bounds use the level’s observed normalized elevation
-extrema. Patch-generator residual bounds use the asinh-transformed patch-deviation
-extrema; upscaler residual bounds use the asinh-transformed training-residual
-extrema. All bounds use shared z0 units and are saved as model buffers.
-
-The forward pass hard-clamps to these bounds. Outside the range, backward passes
-only gradients that move predictions inward; interior gradients pass unchanged.
-There is no learned-bound MSE or `loss/clip_range`. Stats use format version 3;
-regenerate calibration, rebuild predecessor maps, retrain, and re-export after
-this change. Old learned-soft-clip checkpoints are incompatible.
-`load_zn_map_upscaler(path)` reads the level and calibration from required checkpoint
-metadata, so loading does not depend on the filename or directory layout.
-Distribution matching does not enforce a paired reconstruction of parent terrain. The parent-mean penalty softly encourages each
-2x2 child block to retain its parent elevation; it does not impose exact equality.
+Upscaler checkpoints store the response weights, architecture, final clip bounds,
+and learned log pixel step. Python inference uses the z0
+checkpoint's elevation calibration. The export writes the shared calibration to
+`dataset_stats.json` for web model bundling.
 
 Normal runs save `training_config.json` with the selected source and resolved artifact paths,
 `dataset_stats.json`, and `training_state.json` with completed

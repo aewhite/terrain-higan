@@ -196,7 +196,8 @@ URL and write screenshots under `runs/diagnostics/` beneath the checkout. Pass
 
 ## Dataset training calibration
 
-Build each level's calibration before constructing or training its models:
+Build z0 and physical-level calibration for training and for analyses that use
+fitted dataset statistics:
 
 ```sh
 python -m terrain_higan.etopo.generate_dataset_stats 0
@@ -214,32 +215,10 @@ in batches; the two sampled calibration populations stay on the selected device
 (about 3.2 GB total for two million 10×10 patches), with divisor temporaries
 processed in chunks.
 The data root follows `DATA_DIR` in the local override file. Physical levels
-read their configured patch geometry; z11–z20 read z10 and apply mean-preserving
-DCT scaling internally. Generate z11 stats before any higher synthetic level:
-
-```sh
-python -m terrain_higan.etopo.generate_dataset_stats 11
-for z in $(seq 12 20); do
-    python -m terrain_higan.etopo.generate_dataset_stats "$z"
-done
-```
-
-The z11 call randomly samples 2,000,000 patches without replacement from each of
-z9 and z10, with a fixed seed. Both datasets must contain at least that many
-10×10 patches. All eight rotations/reflections contribute equally to each
-non-DC mean of `ln(max(abs(DCT), 1e-12))` in shared z0-normalized units. Only the
-z10-minus-z9 shift matrix is saved, as `dct_log_magnitude_shift` in the existing
-z11 `stats.json`; its DC cell is zero. Higher levels load this matrix without
-recomputing it. Each z10 coefficient is multiplied by `exp((z - 10) * shift)`;
-the inverse DCT preserves the original mean. Negative shifts attenuate signals,
-and vanishing detail at high levels is expected. Nonnegative AC shifts are
-reported in the console without changing the measured values.
-
-Regenerating z11 stats recomputes the shared matrix. Rebuild z12–z20 stats and
-retrain z11–z20 patch generators, then retrain upscalers sequentially from z11
-and regenerate their map pools/PDFs. Physical z0–z10 stats/models remain usable.
-The research `analyze_patches` scan of z10 also requires the saved z11 matrix
-for its derived z11–z20 targets.
+read their configured patch shards. To analyze z11–z20, first materialize the
+predecessor maps and train the stochastic patch refiner at z10. The stats command
+samples 5×5 parent crops and uses the frozen refiner to generate references.
+Use `--maps-dir` or `--refiner-path` to override those inputs.
 
 Stats format version 3 adds full-scan patch-deviation bounds for responsive
 clipping. Regenerate all stats and retrain/re-export models when migrating from
@@ -250,14 +229,8 @@ use every patch, including the final partial batch. Divisors and the smoothed
 patch-mean PDF use a deterministic uniform sample of up to 2,000,000 patches.
 Divisors calibrate the population standard deviation of asinh-transformed values
 to one. Z0 residuals are deviations from each patch mean; other levels measure
-residuals against the nearest-upsampled pooled target. For
-z11–z20, the frozen scale-invariant model produces targets using the destination
-zoom's residual divisor; the baseline upscales the selected 5×5 predecessor crop
-with nearest-neighbor interpolation. New scale-invariant reference models also
-use nearest reconstruction; saved checkpoints retain their recorded baseline.
-Regenerate any calibration produced
-with the bilinear map baseline before training nearest-baseline map models.
-Map checkpoints preserve their recorded baseline; missing metadata means nearest.
+residuals against the nearest-upsampled pooled target. For z11–z20, the frozen z10 stochastic patch refiner produces 10×10 targets.
+Residual analysis compares each target with its nearest-upsampled 5×5 parent.
 
 All levels use z0's elevation mean/std for normalization. Per-level files retain
 their observed meter-space mean/std as dataset summaries; their bounds, divisors,

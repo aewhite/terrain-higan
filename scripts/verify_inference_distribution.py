@@ -16,6 +16,8 @@ from terrain_higan.inference.weights import default_weights_dir
 torch.set_num_threads(1)
 assert importlib.util.find_spec('terrain_higan.projects') is None
 assert importlib.util.find_spec('terrain_higan.etopo') is None
+assert importlib.util.find_spec('terrain_higan.models') is None
+assert importlib.util.find_spec('terrain_higan.dataset_stats') is None
 assert 'site-packages' in str(default_weights_dir())
 world = TerrainWorld.from_default_weights(seed=1234, config=InferenceConfig(device='cpu'))
 for zoom in (0, 1, 10, 11, 15, 16, 17, 18, 19, 20):

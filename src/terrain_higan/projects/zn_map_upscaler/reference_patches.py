@@ -1,15 +1,13 @@
-"""Sample frozen-upscaler references from random predecessor-map crops."""
+"""Sample frozen z10 refiner references from random predecessor-map crops."""
 
 from dataclasses import asdict
-import json
 
 import numpy as np
 import torch
 
 from terrain_higan.dataset_stats import load_elevation_normalization
-from terrain_higan.etopo.normalization import fit_asinh_divisor
-from terrain_higan.projects.scale_invariant_upscaler.export import load_generator
-from terrain_higan.projects.zn_map_upscaler.config import ZnUpscalerConfig
+from terrain_higan.projects.stochastic_patch_refiner.export import load_generator
+from terrain_higan.projects.stochastic_patch_refiner.models import frozen_refinement
 
 
 def parent_patch_batches(config, *, sample_count, device, seed):
@@ -49,58 +47,12 @@ def parent_patch_batches(config, *, sample_count, device, seed):
         remaining -= count
 
 
-@torch.inference_mode()
-def calibrate_reference_patch_scale(config, *, sample_count, device, seed):
-    """Save SIU input calibration from parents, independently of target stats."""
-    centered = torch.empty(sample_count, 1, 5, 5, dtype=torch.float64, device=device)
-    offset = 0
-    for parents in parent_patch_batches(config, sample_count=sample_count, device=device, seed=seed):
-        values = parents.double()
-        centered[offset:offset + len(parents)] = values - values.mean((-2, -1), keepdim=True)
-        offset += len(parents)
-    scale = 1 / fit_asinh_divisor(centered)
-    path = config.siu_input_scale_path
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(dict(
-        reference_z_level=config.z_level,
-        input_map_source_dir=str(config.input_map_source_dir.resolve()),
-        calibration_patch_count=sample_count, sample_seed=seed,
-        siu_patch_scale=scale, siu_asinh_divisor=1 / scale,
-        siu_normalization="asinh",
-    ), indent=2) + "\n")
-    return scale
-
-
-def load_reference_patch_scale(config):
-    path = config.siu_input_scale_path
-    try:
-        document = json.loads(path.read_text())
-        if document.get("siu_normalization") != "asinh":
-            raise ValueError(f"Regenerate SIU input calibration for z{config.z_level} with asinh normalization")
-        return document["siu_patch_scale"]
-    except (FileNotFoundError, KeyError):
-        raise ValueError(f"Missing SIU input calibration in {path}; run dataset stats generation for z{config.z_level}") from None
-
-
-def load_reference_upscaler(config, *, device, patch_scale=None):
-    """Load the current SIU and register destination-zoom calibration once."""
-    checkpoint = config.scale_invariant_upscaler_path.resolve(strict=True)
-    generator = load_generator(checkpoint, device=device,
-                               expected_normalization=asdict(load_elevation_normalization()))
-    if patch_scale is None:
-        patch_scale = load_reference_patch_scale(config)
-    generator.set_patch_scale(config.z_level, patch_scale)
-    return generator.requires_grad_(False)
-
-
-def upscale_reference_patches(generator, parents, noise, z_level):
-    """SIU uses one calibrated level scale internally, preserving original means."""
-    levels = torch.full((len(parents),), z_level, dtype=torch.long, device=parents.device)
-    return generator(parents, noise, levels)
+def load_reference_refiner(path, *, device):
+    return load_generator(path, device=device, expected_normalization=asdict(load_elevation_normalization()))
 
 
 @torch.inference_mode()
-def reference_patch_batches(config, *, sample_count, device, seed, patch_scale=None):
+def reference_patch_batches(config, *, sample_count, device, seed):
     if config.z_level <= 10 or sample_count <= 0:
         raise ValueError("Reference sampling requires z11+ and a positive sample_count")
     with torch.random.fork_rng(devices=[device] if device.type == "cuda" else []):
@@ -108,7 +60,6 @@ def reference_patch_batches(config, *, sample_count, device, seed, patch_scale=N
         if device.type == "cuda":
             with torch.cuda.device(device):
                 torch.cuda.manual_seed(seed)
-        generator = load_reference_upscaler(config, device=device, patch_scale=patch_scale)
+        refiner = load_reference_refiner(config.refiner_path.resolve(strict=True), device=device)
         for parents in parent_patch_batches(config, sample_count=sample_count, device=device, seed=seed):
-            noise = torch.randn(len(parents), *generator.noise_shape, device=device)
-            yield upscale_reference_patches(generator, parents, noise, config.z_level), parents
+            yield frozen_refinement(refiner, parents), parents

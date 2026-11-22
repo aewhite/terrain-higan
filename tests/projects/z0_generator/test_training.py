@@ -354,7 +354,7 @@ def test_updates_isolate_critic_weights():
 def test_checkpoint_loader_checks_reference_level_and_preserves_normalization(tmp_path):
     from terrain_higan.projects.patch_generator_etopo.models import PatchGenerator
     from terrain_higan.projects.patch_generator_etopo.export import load_patch_generator, save_generator_checkpoint
-    model = PatchGenerator(z_level=0, patch_size=3, patch_deviation_divisor=0.2)
+    model = make_patch_generator(z_level=0, patch_size=3)
     path = tmp_path / "generator.pt"
     save_generator_checkpoint(model, path, z_level=0)
     loaded = load_patch_generator(path, expected_z_level=0)
@@ -460,7 +460,7 @@ def test_training_activations_are_leaky_and_negative_features_keep_gradients():
     from terrain_higan.projects.z0_generator.models import Z0Generator
     from terrain_higan.projects.patch_generator_etopo.models import PatchGenerator
     from terrain_higan.inference.models import Z0Generator as InferenceGenerator
-    for model in (Z0Generator(), InferenceGenerator(), PatchGenerator(z_level=0, patch_size=3, patch_deviation_divisor=0.2),
+    for model in (Z0Generator(), InferenceGenerator(), make_patch_generator(z_level=0, patch_size=3),
                   PatchCritic("c8/k3 c4/k1 c1/k1")):
         assert not any(isinstance(module, torch.nn.ReLU) for module in model.modules())
         activations = [module for module in model.modules() if isinstance(module, torch.nn.LeakyReLU)]
@@ -556,3 +556,10 @@ def test_elevation_histograms_log_equal_patch_populations_not_full_fields():
         assert real.num == generated.num == 36
         assert real.sum == 36 and generated.sum == 72
         assert generated.min == generated.max == 2
+
+
+def make_patch_generator(**kwargs):
+    from terrain_higan.projects.patch_generator_etopo.config import PatchGeneratorConfig
+    config = PatchGeneratorConfig(z_level=kwargs["z_level"])
+    return PatchGenerator(**kwargs, encoder_layer_specs=config.encoder_layer_specs,
+                          generator_layer_specs=config.generator_layer_specs)

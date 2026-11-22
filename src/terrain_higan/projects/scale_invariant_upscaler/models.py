@@ -7,7 +7,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from terrain_higan.models.context_aware_conv2d import ContextAwareConv2d
-from terrain_higan.models import deep_conv2d
+from terrain_higan.models import deep_conv2d, parse_conv2d_layer_spec
 from terrain_higan.models.patch_critic import CRITIC_LAYER_SPECS_BY_PATCH_SIZE
 from terrain_higan.models.upscaling import upscale_input_map_2x
 from terrain_higan.etopo.normalization import asinh_patch_deviations
@@ -168,26 +168,17 @@ class PatchCritic(nn.Module):
 
     def __init__(self) -> None:
         super().__init__()
-        self.first = ContextAwareConv2d(3, 128, context_channels=1, kernel_size=3)
-        tail = " ".join(CRITIC_LAYER_SPECS_BY_PATCH_SIZE[10].split()[1:])
-        self.network = nn.Sequential(nn.LeakyReLU(), *deep_conv2d(128, tail, activation=nn.LeakyReLU)[:-1])
+        first_spec, *remaining_specs = CRITIC_LAYER_SPECS_BY_PATCH_SIZE[10].split()
+        channels, kernel, stride, dilation = parse_conv2d_layer_spec(first_spec)
+        self.first = ContextAwareConv2d(
+            3, channels, context_channels=1, kernel_size=kernel, stride=stride, dilation=dilation,
+        )
+        self.network = nn.Sequential(
+            nn.LeakyReLU(),
+            *deep_conv2d(channels, " ".join(remaining_specs), activation=nn.LeakyReLU)[:-1],
+        )
         nn.init.normal_(self.first.linear.weight, std=0.02)
 
     def forward(self, residuals: torch.Tensor, base: torch.Tensor,
                 mean: torch.Tensor) -> torch.Tensor:
         return self.network(self.first(torch.cat((residuals, base), dim=1), mean.flatten(1))).flatten(1)
-
-
-class PatchHyperplanes(nn.Module):
-    """Project asinh-transformed model-space residuals onto unit directions."""
-
-    def __init__(self, count: int = 16) -> None:
-        super().__init__()
-        self.register_buffer("directions", torch.zeros(count, 100))
-
-    @torch.no_grad()
-    def refresh(self) -> None:
-        self.directions.copy_(F.normalize(torch.randn_like(self.directions), dim=1))
-
-    def forward(self, residuals: torch.Tensor) -> torch.Tensor:
-        return residuals.flatten(1) @ self.directions.T

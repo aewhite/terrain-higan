@@ -7,7 +7,6 @@ from pathlib import Path
 from terrain_higan.paths import DEFAULT_DATA_DIR
 
 DEFAULT_STATS_DIR = DEFAULT_DATA_DIR / "stats"
-BUNDLED_STATS_DIR = Path(__file__).parent / "inference" / "stats"
 
 
 @dataclass(frozen=True)
@@ -32,8 +31,7 @@ class TerrainStats:
 def load_dataset_stats(z_level: int) -> TerrainStats:
     if not 0 <= z_level <= 20:
         raise ValueError("z_level must be in 0..20")
-    root = BUNDLED_STATS_DIR if BUNDLED_STATS_DIR.is_dir() else DEFAULT_STATS_DIR
-    path = root / f"z{z_level}" / "stats.json"
+    path = DEFAULT_STATS_DIR / f"z{z_level}" / "stats.json"
     try:
         document = json.loads(path.read_text())
     except FileNotFoundError:

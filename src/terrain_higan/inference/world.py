@@ -73,11 +73,9 @@ class TerrainWorld:
     ) -> "TerrainWorld":
         invalid_zooms = set(upscaler_paths) - set(range(1, 21))
         if invalid_zooms:
-            raise ValueError(f"upscaler paths only support checkpoint zooms 1..20, got {sorted(invalid_zooms)}")
+            raise ValueError(f"upscaler paths only support zoom levels 1..20, got {sorted(invalid_zooms)}")
         z0_model = load_z0(Path(z0_path))
-        upscalers = {zoom: load_upscaler(Path(path), checkpoint_zoom=zoom) for zoom, path in upscaler_paths.items()}
-        if any(model.normalization != z0_model.normalization for model in upscalers.values()):
-            raise ValueError("All checkpoints must use the same z0 elevation normalization")
+        upscalers = {zoom: load_upscaler(Path(path)) for zoom, path in upscaler_paths.items()}
         return cls(
             seed=seed,
             z0_model=z0_model,
@@ -190,7 +188,6 @@ class TerrainWorld:
         generated = self._upscalers[zoom](
             parent_batch.to(self.config.device),
             noise_batch.to(self.config.device),
-            destination_zoom=zoom,
         ).to(dtype=torch.float32)
         return generated.split(1)
 

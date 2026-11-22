@@ -10,14 +10,14 @@ class _Z0(torch.nn.Module):
 
 
 class _Upscaler(torch.nn.Module):
-    def forward(self, input_map: torch.Tensor, noise: torch.Tensor, *, destination_zoom: int) -> torch.Tensor:
+    def forward(self, input_map: torch.Tensor, noise: torch.Tensor) -> torch.Tensor:
         output = torch.nn.functional.interpolate(input_map, scale_factor=2, mode="nearest")[..., 8:-8, 8:-8]
-        return output + noise.mean() * 0.0 + destination_zoom * 0.0 + next(self.parameters(), torch.zeros(())).sum() * 0.0
+        return output + noise.mean() * 0.0 + next(self.parameters(), torch.zeros(())).sum() * 0.0
 
 
 class _NoiseUpscaler(torch.nn.Module):
-    def forward(self, input_map: torch.Tensor, noise: torch.Tensor, *, destination_zoom: int) -> torch.Tensor:
-        del input_map, destination_zoom
+    def forward(self, input_map: torch.Tensor, noise: torch.Tensor) -> torch.Tensor:
+        del input_map
         return torch.nn.functional.pixel_shuffle(noise, upscale_factor=2)[..., 8:-8, 8:-8]
 
 

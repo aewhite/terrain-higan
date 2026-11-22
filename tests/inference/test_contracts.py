@@ -76,7 +76,7 @@ class NoiseZ0(torch.nn.Module):
 
 
 class NoiseUpscaler(torch.nn.Module):
-    def forward(self, parent, noise, *, destination_zoom):
+    def forward(self, parent, noise):
         return torch.nn.functional.pixel_shuffle(noise, 2)[..., 8:-8, 8:-8]
 
 

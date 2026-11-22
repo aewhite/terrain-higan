@@ -104,7 +104,7 @@ def normalize_patch_deviations(
 
 def apply_sin_cos_filters_at_frequencies(
     values: torch.Tensor,
-    frequencies: tuple[float, ...],
+    frequencies: tuple[float | torch.Tensor, ...],
 ) -> torch.Tensor:
     """Return sin/cos features for each frequency in the supplied order."""
     features = []

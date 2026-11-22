@@ -5,7 +5,8 @@ import torch
 from torch.nn import functional as F
 
 from terrain_higan.projects.scale_invariant_upscaler.config import ScaleInvariantUpscalerConfig
-from terrain_higan.projects.scale_invariant_upscaler.models import ScaleInvariantUpscaler, PatchCritic, PatchHyperplanes, normalize_residual_inputs
+from terrain_higan.projects.scale_invariant_upscaler.models import ScaleInvariantUpscaler, PatchCritic, normalize_residual_inputs
+from terrain_higan.training.patch_hyperplanes import RandomHyperplanes
 from terrain_higan.projects.scale_invariant_upscaler.stages import StepData, SelectPatchesStage, TrainStage
 from terrain_higan.training.training_loop import TrainingContext
 
@@ -66,7 +67,7 @@ def test_adversarial_training_step(device):
     if device.startswith("cuda") and not torch.cuda.is_available():
         pytest.skip("CUDA unavailable")
     torch.manual_seed(3)
-    generator, critic, probes = ScaleInvariantUpscaler().to(device), PatchCritic().to(device), PatchHyperplanes().to(device)
+    generator, critic, probes = ScaleInvariantUpscaler().to(device), PatchCritic().to(device), RandomHyperplanes(patch_size=10).to(device)
     gopt, copt = torch.optim.Adam(generator.parameters()), torch.optim.Adam(critic.parameters())
     real = torch.randn(12, 1, 10, 10, device=device)
     real[:3] = 0  # The model/losses still support flat inputs independently of selection.
@@ -146,7 +147,7 @@ def test_adversarial_training_step(device):
 def test_residual_losses_train_without_reconstruction_gradients(monkeypatch, loss_path):
     from terrain_higan.projects.scale_invariant_upscaler import stages
 
-    generator, critic, probes = ScaleInvariantUpscaler(), PatchCritic(), PatchHyperplanes()
+    generator, critic, probes = ScaleInvariantUpscaler(), PatchCritic(), RandomHyperplanes(patch_size=10)
     forward = generator.forward_for_training
 
     def detached_terrain(inputs, noise, z_levels):
@@ -177,7 +178,7 @@ def test_residual_losses_train_without_reconstruction_gradients(monkeypatch, los
 def test_training_penalizes_pre_correction_block_means_with_live_gradients(monkeypatch):
     from terrain_higan.projects.scale_invariant_upscaler import stages
 
-    generator, critic, probes = ScaleInvariantUpscaler(), PatchCritic(), PatchHyperplanes()
+    generator, critic, probes = ScaleInvariantUpscaler(), PatchCritic(), RandomHyperplanes(patch_size=10)
     with torch.no_grad():
         generator.decoder_tail[-1].weight.zero_()
         generator.decoder_tail[-1].bias.fill_(3.)

@@ -21,7 +21,7 @@ from terrain_higan.etopo.dataloader import DEFAULT_ETOPO_BASE_DIR, _discover_sha
 from terrain_higan.models.zn_training_constants import PATCH_SIZES
 from terrain_higan.paths import DEFAULT_DATA_DIR
 from terrain_higan.projects.zn_map_upscaler.config import ZnUpscalerConfig
-from terrain_higan.projects.zn_map_upscaler.reference_patches import reference_patch_batches, calibrate_reference_patch_scale
+from terrain_higan.projects.zn_map_upscaler.reference_patches import reference_patch_batches
 
 BATCH_SIZE = 8192
 CALIBRATION_PATCHES = 2_000_000
@@ -116,7 +116,7 @@ def _physical_batches(paths, size):
 @torch.inference_mode()
 def generate_dataset_stats(
     z: int, *, device=None, maps_dir: Path = DEFAULT_DATA_DIR / "maps",
-    scale_invariant_upscaler_path: Path | None = None,
+    refiner_path: Path | None = None,
 ) -> None:
     """Replace zN calibration/PDF; z11+ upscales random predecessor-map crops."""
     if not 0 <= z <= 20:
@@ -133,16 +133,13 @@ def generate_dataset_stats(
     if z > 10:
         reference_config = ZnUpscalerConfig(
             z_level=z, maps_dir=Path(maps_dir), analysis_dir=DEFAULT_STATS_DIR,
-            scale_invariant_upscaler_path=scale_invariant_upscaler_path,
+            refiner_path=refiner_path,
         )
         source_z = z - 1
         sample_count = CALIBRATION_PATCHES
         sample_ids = np.arange(sample_count)
-        reference_patch_scale = calibrate_reference_patch_scale(
-            reference_config, sample_count=sample_count, device=device, seed=SAMPLE_SEED,
-        )
         batches = reference_patch_batches(reference_config, sample_count=sample_count,
-                                          device=device, seed=SAMPLE_SEED, patch_scale=reference_patch_scale)
+                                          device=device, seed=SAMPLE_SEED)
     else:
         source_z = z
         paths = _discover_shards(DEFAULT_ETOPO_BASE_DIR, z, size)
@@ -228,16 +225,13 @@ def generate_dataset_stats(
     }
     if reference_config is not None:
         document.update(
-            reference_source="scale_invariant",
-            scale_invariant_upscaler_path=str(reference_config.scale_invariant_upscaler_path.resolve()),
+            reference_source="stochastic_patch_refiner",
+            refiner_path=str(reference_config.refiner_path.resolve()),
             input_map_source_dir=str(reference_config.input_map_source_dir.resolve()),
             reference_sampling="mean_balanced_5x5",
-            reference_normalization="SIU(parent, noise, z_levels); internal asinh normalization and linear nearest reconstruction",
+            reference_training_z_level=10,
             patches_per_batch=reference_config.patches_per_batch,
             reference_z_level=z,
-            siu_patch_scale=reference_patch_scale,
-            siu_normalization="asinh",
-            siu_asinh_divisor=1 / reference_patch_scale,
             residual_baseline="nearest(selected 5x5 parent)",
         )
     (output / "stats.json").write_text(json.dumps(document, indent=2) + "\n")
@@ -250,7 +244,7 @@ if __name__ == "__main__":
     parser.add_argument("z", type=int)
     parser.add_argument("--device", default=None, help="Defaults to CUDA when available, otherwise CPU")
     parser.add_argument("--maps-dir", type=Path, default=DEFAULT_DATA_DIR / "maps")
-    parser.add_argument("--scale-invariant-upscaler-path", type=Path)
+    parser.add_argument("--refiner-path", type=Path)
     args = parser.parse_args()
     generate_dataset_stats(args.z, device=args.device, maps_dir=args.maps_dir,
-                           scale_invariant_upscaler_path=args.scale_invariant_upscaler_path)
+                           refiner_path=args.refiner_path)

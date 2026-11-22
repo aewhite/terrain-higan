@@ -70,18 +70,15 @@ still preserves every parent cell's mean, including flat inputs.
 
 `ScaleInvariantUpscaler(z_level=10)` records the construction zoom.
 All forward methods require a `[B]` `z_levels` tensor and derive input and residual
-scales from it. Training uses checkpointed physical scales; map reference loaders
-register generated-map calibration once with `set_patch_scale(z_level, scale)`
-before inference. An uncalibrated zoom is rejected in native inference.
-For generated levels, this parent-only calibration lives in `zN/siu_input_scale.json`;
-it is computed before SIU inference and does not require destination `stats.json`.
+scales from it. Training uses checkpointed physical scales. Call `set_patch_scale(z_level, scale)`
+to register a scale for an additional zoom before inference.
 `forward_with_residuals` returns centered raw model residuals before output scaling.
 Input and output elevation units remain the shared z0 units. Reconstruction
 uses linear residuals, with no sinh expansion or clipping.
 
 Checkpoint format **11** stores fixed patch scales, residual-scale coefficients,
 and the mean-only context policy. Earlier models require retraining;
-publish the newly trained model to `latest`, then regenerate z11+ map stats.
+publish the newly trained model to `latest` for standalone SIU use.
 The generator's parent-mean auxiliary loss remains in raw model units before
 hard correction. Real targets, critic inputs, and hyperplanes use the same fixed
 normalization and inverse reconstruction scales, without individual-std division.

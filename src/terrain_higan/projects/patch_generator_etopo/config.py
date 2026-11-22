@@ -12,10 +12,14 @@ from pathlib import Path
 from terrain_higan.constants import DEFAULT_HYPERPLANE_LOSS_WEIGHT
 from terrain_higan.etopo.dataloader import DEFAULT_ETOPO_BASE_DIR
 from terrain_higan.models import parse_conv2d_layer_spec
-from terrain_higan.models.patch_critic import CRITIC_LAYER_SPECS_BY_PATCH_SIZE
 from terrain_higan.models.zn_training_constants import PATCH_SIZES
 from terrain_higan.paths import DEFAULT_DATA_DIR, DEFAULT_MODELS_DIR, DEFAULT_RUNS_DIR
 
+
+MAX_ETOPO_Z_LEVEL = 10
+MAX_Z_LEVEL = len(PATCH_SIZES) - 1
+Z10_TARGET_ELEVATION_RANGE_M = (-10_773.0, 8_465.0)
+EARTH_ELEVATION_RANGE_M = (-10_935.0, 8_848.0)
 
 ENCODER_LAYER_SPECS_BY_PATCH_SIZE = {
     3: "c64/k3 c16/k3 c4/k3",
@@ -25,7 +29,26 @@ ENCODER_LAYER_SPECS_BY_PATCH_SIZE = {
     10: "c128/k3 c64/k3/s2 c32/k3 c32/k3",
 }
 DEFAULT_GENERATOR_LAYER_SPECS = "c64/k3 c16/k3 c4/k1 c1/k1"
+CRITIC_LAYER_SPECS_BY_PATCH_SIZE = {
+    3: "c128/k3 c96/k1 c32/k1 c8/k1 c4/k1 c1/k1",
+    4: "c128/k3 c96/k2 c32/k1 c8/k1 c4/k1 c1/k1",
+    6: "c128/k3 c96/k2/s2 c32/k2 c8/k1 c4/k1 c1/k1",
+    8: "c128/k3 c96/k2/s2 c32/k3 c8/k1 c4/k1 c1/k1",
+    10: "c32/k3 c64/k2/s2 c128/k3 c256/k2 c64/k1 c16/k1 c4/k1 c1/k1",
+}
 
+
+
+def synthetic_target_elevation_range_m(z_level: int) -> tuple[float, float]:
+    """Expand the z10 target range linearly to Earth's bounds at the final zoom."""
+    if not MAX_ETOPO_Z_LEVEL <= z_level <= MAX_Z_LEVEL:
+        raise ValueError(f"z_level must be in {MAX_ETOPO_Z_LEVEL}..{MAX_Z_LEVEL}")
+    if z_level == MAX_ETOPO_Z_LEVEL:
+        return Z10_TARGET_ELEVATION_RANGE_M
+    progress = (z_level - MAX_ETOPO_Z_LEVEL) / (MAX_Z_LEVEL - MAX_ETOPO_Z_LEVEL)
+    z10_min, z10_max = Z10_TARGET_ELEVATION_RANGE_M
+    earth_min, earth_max = EARTH_ELEVATION_RANGE_M
+    return z10_min + progress * (earth_min - z10_min), z10_max + progress * (earth_max - z10_max)
 
 
 def validate_generator_layout(patch_size: int, encoder_specs: str, generator_specs: str) -> int:
@@ -65,6 +88,7 @@ class PatchGeneratorConfig:
     minimum_steps: int = 50_000
     loss_lookback_steps: int = 10_000
     learning_rate: float = 1e-4
+    scalar_learning_rate: float = 1e-3
     hyperplane_loss_weight: float = DEFAULT_HYPERPLANE_LOSS_WEIGHT
     drift_loss_weight: float = 1.0
     critic_center_loss_weight: float = 0.001
@@ -79,12 +103,14 @@ class PatchGeneratorConfig:
     base_dir: Path = DEFAULT_ETOPO_BASE_DIR
     analysis_dir: Path = DEFAULT_DATA_DIR / "stats"
     model_dir: Path = DEFAULT_MODELS_DIR / "patch_generator_etopo"
+    predecessor_path: Path | None = None
+    refiner_path: Path = DEFAULT_MODELS_DIR / "stochastic_patch_refiner/latest/generator.pt"
     run_root: Path = DEFAULT_RUNS_DIR / "patch_generator_etopo"
     run_name: str = field(default_factory=lambda: datetime.now().strftime("%Y%m%d_%H%M%S_%f"))
 
     def __post_init__(self) -> None:
-        if not 0 <= self.z_level <= 20:
-            raise ValueError("z_level must be in 0..20")
+        if not 0 <= self.z_level <= MAX_Z_LEVEL:
+            raise ValueError(f"z_level must be in 0..{MAX_Z_LEVEL}")
         if self.encoder_layer_specs is None:
             object.__setattr__(self, "encoder_layer_specs", ENCODER_LAYER_SPECS_BY_PATCH_SIZE[self.patch_size])
         validate_generator_layout(self.patch_size, self.encoder_layer_specs, self.generator_layer_specs)
@@ -112,8 +138,10 @@ class PatchGeneratorConfig:
                  self.log_every_steps, self.image_every_steps, self.preview_elevation_count, self.checkpoint_every_steps)
         if min(sizes) <= 0:
             raise ValueError("Layer sizes, counts, and logging/checkpoint intervals must be positive")
-        if self.patches_per_batch > self.candidates_per_batch:
+        if self.z_level <= MAX_ETOPO_Z_LEVEL and self.patches_per_batch > self.candidates_per_batch:
             raise ValueError("patches_per_batch must not exceed candidates_per_batch")
+        if self.scalar_learning_rate <= 0:
+            raise ValueError("scalar_learning_rate must be positive")
         if self.learning_rate <= 0:
             raise ValueError("learning_rate must be positive")
         if self.hyperplane_loss_weight < 0:
@@ -133,11 +161,19 @@ class PatchGeneratorConfig:
 
     @property
     def dataset_z_level(self) -> int:
-        return min(self.z_level, 10)
+        return self.z_level
+
+    @property
+    def predecessor_checkpoint(self) -> Path:
+        return self.predecessor_path or self.model_dir / f"z{self.z_level - 1}/latest/generator.pt"
 
     @property
     def run_dir(self) -> Path:
         return self.run_root / f"z{self.z_level}" / self.run_name
+
+    @property
+    def scalar_cache_path(self) -> Path:
+        return self.model_dir / f"z{self.z_level}" / "scalar_parameters.json"
 
     @property
     def model_run_dir(self) -> Path:

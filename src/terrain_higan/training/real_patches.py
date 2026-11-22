@@ -1,4 +1,4 @@
-"""Select elevation-balanced real terrain targets from loaded ETOPO candidates."""
+"""Crop, augment, and select terrain training targets."""
 
 
 import torch
@@ -6,6 +6,21 @@ import torch
 from terrain_higan.etopo.dct_scaling import real_targets, synthetic_transform
 from terrain_higan.etopo.sampling import select_pdf_weighted_patches
 from terrain_higan.training.training_loop import TrainingContext
+
+
+def extract_crops(maps, rows, columns, size):
+    offsets = torch.arange(size, device=maps.device)
+    indices = torch.arange(len(maps), device=maps.device)
+    return maps[indices[:, None, None], 0,
+                rows[:, None, None] + offsets[None, :, None],
+                columns[:, None, None] + offsets[None, None, :]][:, None]
+
+
+def random_crops(maps, size, *, generator=None):
+    """Draw one uniformly positioned square crop per single-channel map."""
+    rows = torch.randint(maps.shape[-2] - size + 1, (len(maps),), device=maps.device, generator=generator)
+    columns = torch.randint(maps.shape[-1] - size + 1, (len(maps),), device=maps.device, generator=generator)
+    return extract_crops(maps, rows, columns, size), rows, columns
 
 
 def random_rotate_and_flip(patches: torch.Tensor) -> torch.Tensor:
