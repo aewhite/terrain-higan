@@ -75,28 +75,19 @@ def test_cli_and_invalid_stopping_configuration():
 
 @pytest.mark.cuda
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA host required")
-@pytest.mark.parametrize("source", ["real", "frozen"])
-def test_trainer_early_stops_and_exports_completed_run(tmp_path, source):
+def test_trainer_early_stops_and_exports_completed_run(tmp_path):
     from terrain_higan.projects.z0_generator import train
 
     config = Z0GeneratorConfig(
-        reference_source=source,
         device="cuda:0", generated_size=48, num_steps=10, minimum_steps=4, loss_lookback_steps=2,
         model_dir=tmp_path / "models", run_dir=tmp_path / "runs/z0_test",
         base_dir=tmp_path / "dataset", patch_mean_pdf_path=tmp_path / "pdf.pt",
     )
     config.patch_mean_pdf_path.parent.mkdir(parents=True, exist_ok=True)
     torch.save(torch.tensor([[-1., 0., 1.], [1., 1., 1.]]), config.patch_mean_pdf_path)
-    if source == "real":
-        shard = config.base_dir / "z0/3x3/shard-000000"
-        shard.parent.mkdir(parents=True)
-        shard.write_bytes(bytes(3 * 3 * 4))
-    else:
-        from terrain_higan.projects.patch_generator_etopo.models import PatchGenerator
-        from terrain_higan.projects.patch_generator_etopo.export import save_generator_checkpoint
-
-        reference = make_patch_generator(z_level=0, patch_size=3)
-        save_generator_checkpoint(reference, config.patch_generator_path, z_level=0)
+    shard = config.base_dir / "z0/3x3/shard-000000"
+    shard.parent.mkdir(parents=True)
+    shard.write_bytes(bytes(3 * 3 * 4))
 
     class ConstantLosses:
         def run(self, context):
@@ -117,9 +108,8 @@ def test_trainer_early_stops_and_exports_completed_run(tmp_path, source):
         train.train_z0_generator(input_map_config=Mock(), config=config)
     state = json.loads((config.model_run_dir / "training_state.json").read_text())
     assert state == {"steps": 4, "stopped_early": True}
-    if source == "frozen":
-        loader.assert_not_called()
-        assert not config.base_dir.exists()
+    loader.assert_called_once()
+    assert loader.call_args.kwargs["base_dir"] == config.base_dir.resolve()
     export.assert_called_once()
     materialize.assert_called_once()
 
@@ -162,10 +152,3 @@ def test_invalid_elevation_percentage_is_rejected(percent):
         Z0GeneratorConfig(elevation_min_improvement_percent=percent)
     with pytest.raises(ValueError, match="elevation_min_improvement_percent"):
         Z0GeneratorLossTrendStage(elevation_min_improvement_percent=percent)
-
-
-def make_patch_generator(**kwargs):
-    from terrain_higan.projects.patch_generator_etopo.config import PatchGeneratorConfig
-    config = PatchGeneratorConfig(z_level=kwargs["z_level"])
-    return PatchGenerator(**kwargs, encoder_layer_specs=config.encoder_layer_specs,
-                          generator_layer_specs=config.generator_layer_specs)

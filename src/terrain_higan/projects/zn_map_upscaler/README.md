@@ -52,17 +52,8 @@ exports.
 The trainer rebuilds the input-map PDF from the predecessor pool, samples metric
 crops with their convolution context, and performs the existing capped inverse-PDF
 selection. Defaults remain 16,384 candidate maps and 512 selected maps per step.
-For z1-z10, `--reference-source frozen` loads
-`<models>/patch_generator_etopo/zN/latest/generator.pt`; override it with
-`--patch-generator-path`. Each selected predecessor metric crop supplies its
-detached mean as the target elevation for one independently generated reference
-patch. Convolution context outside the metric crop is excluded. Targets are
-computed before upscaling, so they contain no upscaler bias. The reference model
-is frozen, and its level, patch size, and deviation calibration are validated.
-With saved calibration, frozen mode needs only the predecessor maps and frozen patch generator.
-
-For z1-z10, the default `--reference-source real` independently loads 16,384 real patch candidates and selects 512 using the
-analysis patch-mean PDF and the same capped inverse-density policy. Both populations
+For z1–z10, training independently loads 16,384 ETOPO patch candidates and
+selects 512 using the patch-mean PDF and the same capped inverse-density policy. Both populations
 always have the same count. `--input-maps-per-batch` controls both candidate pools;
 `--patches-per-batch` controls selected patches per population.
 
@@ -108,8 +99,8 @@ unweighted loss under `loss/critic_interpolation`.
 
 The refiner checkpoint defaults to
 `<models>/stochastic_patch_refiner/zN/latest/generator.pt` for z1–z10 and
-the z10 checkpoint for z11–z20. Use `--refiner-path` to override it. The
-interpolation loss works with every reference source.
+the z10 checkpoint for z11–z20. Use `--refiner-path` to override it. At z11–z20,
+the refiner also supplies reference patches and calibration.
 
 Early stopping compares each completed loss window with the best
 previous window for each of the generator's hyperplane and parent-mean losses.
@@ -175,9 +166,9 @@ retraining upscalers saved with learned response scales. Python inference uses
 the z0 checkpoint's elevation normalization. The export writes that
 normalization to `dataset_stats.json` for web model bundling.
 
-Normal runs record the selected source, resolved artifact paths, and patch
+Normal runs record the reference source, resolved artifact paths, and patch
 calibration in `training_config.json`. They save `dataset_stats.json` and record
-completed steps in `training_state.json`. Real mode also saves `patch_mean_pdf.pt`.
+completed steps in `training_state.json`. Runs at z1–z10 also save `patch_mean_pdf.pt`.
 Profiling includes reference generation
 or real loading/selection, normalization, and hyperplane
 ranges; `--profile-only` skips durable model artifacts and map materialization.

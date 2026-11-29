@@ -169,7 +169,7 @@ class ZnUpscalerProfilingTest(unittest.TestCase):
             root = Path(directory)
             config = profiling_config(
                 root / "run", profile_only=True, analysis_dir=root,
-                input_maps_per_batch=32, patches_per_batch=3, base_dir=root / "dataset", reference_source="real",
+                input_maps_per_batch=32, patches_per_batch=3, base_dir=root / "dataset",
                 critic_interpolation_loss_weight=0.0,
             )
             config.patch_mean_pdf_path.parent.mkdir(parents=True, exist_ok=True)

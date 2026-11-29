@@ -45,10 +45,10 @@ for z in range(1, 21):
 ```
 
 From z11–z20, the upscaler trains with a critic, hyperplanes, and a 2×2
-parent-mean loss. The frozen z10 refiner supplies unblurred real patches from
-predecessor maps for training and per-zoom calibration. At z1–z10, references
-default to real ETOPO patches. Set `--reference-source frozen` for references
-from frozen patch generators.
+parent-mean loss. The frozen z10 refiner supplies unblurred reference patches
+from predecessor maps for training and per-zoom calibration. At z1–z10, the
+trainer selects references from ETOPO shards and uses a matching refiner
+checkpoint for the default critic interpolation loss.
 TensorBoard startup keeps the 25 newest timestamped runs across its log root.
 
 ### ETOPO Data Loading
@@ -131,7 +131,7 @@ Training is organized as explicit stage pipelines.
 
 - `terrain_higan.models.context_aware_conv2d.ContextAwareConv2d` applies a spatial
   convolution, concatenates broadcast context, then applies a 1×1 convolution and
-  ReLU. The converter, patch generators, upscaler, and patch critic share this
+  activation. The converter, stochastic refiner, and patch critics use this
   implementation. Its pointwise convolution replaces the previous gamma/beta
   projection; checkpoints using that older projection have incompatible weights.
 - `src/terrain_higan/models/builders.py` provides simple `deep_linear()` and `deep_conv2d()` builders.
@@ -165,50 +165,6 @@ per-cell TensorBoard diagnostics, self-contained checkpoints/inference, and
 single-target resumption are documented in the
 [project README](../src/terrain_higan/projects/z10_patch_converter/README.md).
 
-### `terrain_higan.projects.patch_generator_etopo`
-
-Independent elevation-conditioned patch generators for z0-z20. Flat normal noise
-and a target mean feed an MLP, a dense spatial reshape, and two valid convolutions.
-The generator corrects the target mean before stats-derived responsive clipping. It returns both
-elevation-space patches and canonical asinh inputs during
-training, plus the removed mean for a drift penalty. A conditional critic,
-sorted hyperplane-score distribution loss, and divisor-scaled drift loss
-train against approximately elevation-balanced real patches. z11-z20 use DCT-scaled
-z10 targets in the older spectral experiment. That experiment requires its own
-saved DCT shift.
-After at least 50,000 steps, adjacent 10,000-step loss windows keep
-training while generator adversarial or hyperplane loss falls, or critic loss
-rises, up to a 250,000-step cap. Both patch training and upscaling use the shared
-`terrain_higan.training.loss_trend.LossTrendStage` for these decisions.
-Each level requires its generated dataset stats and patch-mean PDF. Hyperplane
-projections are drawn and calibrated from each real batch. See the [project README](../src/terrain_higan/projects/patch_generator_etopo/README.md)
-for training, checkpoint inference, and PT2/ONNX export details.
-
-### `terrain_higan.projects.scale_invariant_upscaler`
-
-A standalone shared 5x5-to-10x10 upscaler trained on z8, z9, and z10 by default.
-`--z-levels` selects physical 10x10 levels from z7-z10, mixed in equal,
-mean-balanced proportions. Inputs are average-pooled real targets.
-The generator packs one 15x15 noise channel into nine 5x5 channels and encodes
-them together with mean-centered, per-zoom asinh-normalized terrain into one 32-channel context.
-The joint encoder also receives the original mean as its only scalar context. A
-context-aware decoder sees upsampled terrain, noise, and coordinates; zero-mean 2×2-block
-residuals reconstruct a patch-only output with the input mean
-preserved and unconstrained residual std. There are no scalar adjustment heads.
-The critic compares raw model residuals with matched real residuals, randomly
-swapping pair slots per row and using opposite, slot-aware ELU losses for critic
-and generator. A shared nearest-upscaled input supplies the
-third spatial channel, with only the input mean as scalar context. Real
-residuals invert reconstruction using fixed patch scales and each sample's zoom divisor.
-Zoom labels select only the reconstruction/target scale and never enter learned layers.
-Asinh residual hyperplane losses and an auxiliary loss on uncorrected decoder 2×2
-means supplement adversarial training. Both real and generated residuals are
-block-centered, and reconstruction preserves each parent cell's mean.
-Fixed per-level asinh divisors replace per-patch std division; reconstruction stays linear. This project
-has its own training entry point, TensorBoard logs, checkpoints, and PT2/ONNX
-exports; it is not integrated into the existing chain. See the
-[project README](../src/terrain_higan/projects/scale_invariant_upscaler/README.md).
-
 ### `terrain_higan.projects.z0_generator`
 
 This is the coarse generator required before training the upscaler chain.
@@ -219,7 +175,7 @@ This is the coarse generator required before training the upscaler chain.
     1/3/2, concatenated with center-cropped noise before a 64/16/4/1 finalization
     network. It retains an exact 17x17 receptive field and 16-pixel shrink.
   - `PatchCritic` (shared): an elevation-conditioned convolutional critic with unnormalized weights for `3x3` crops.
-- `train.py` builds the field generator and shared critic on CUDA. References default to real ETOPO patches using capped inverse-PDF weights. `--reference-source frozen` opts into the frozen z0 patch generator conditioned on PDF-sampled means. Both sources receive random rotations and reflections.
+- `train.py` builds the field generator and shared critic on CUDA. It selects ETOPO reference patches using capped inverse-PDF weights and applies random rotations and reflections.
 - Z0 trains for at least 20,000 steps, up to a 100,000-step cap. Adjacent
   10,000-step loss windows continue training if critic total loss rises, generator
   adversarial loss falls, or elevation loss falls by at least 1% relative to the
@@ -235,8 +191,9 @@ runs/z0_YYYYMMDD_HHMMSS
 
 ### `terrain_higan.projects.zn_map_upscaler`
 
-Trains successive map upscalers using materialized predecessor maps and either frozen patch-generator or PDF-selected ETOPO references, exports model checkpoints, and rebuilds the current level's map pool for
-the next level. `config.py` defines `ZnUpscalerConfig`; `train.py` is the direct
+Trains successive map upscalers using materialized predecessor maps, exports
+model checkpoints, and rebuilds the current level's map pool for the next level.
+`config.py` defines `ZnUpscalerConfig` and `train.py` is the direct
 training entry point. See the workflow below for loading and profiling details.
 The full architecture is defined by `ZnUpscalerConfig.model_layer_specs`: channels,
 kernels, dilation, and the final linear convolution share one string.
@@ -272,10 +229,8 @@ a parent-mean penalty on all aligned 2×2 child blocks in the full metric window
 The parent-mean penalty divides the mean squared elevation error by the mean
 absolute reference residual. Both models use LeakyReLU hidden layers.
 
-References default to real ETOPO patches selected with the analysis mean PDF.
-For z1-z10, the frozen option conditions the target-level patch generator on
-the detached means of selected predecessor metric crops. Physical references
-receive random rotations and reflections. At z11+, the frozen z10 refiner
+At z1–z10, the trainer selects ETOPO reference patches with the patch-mean PDF
+and applies random rotations and reflections. At z11+, the frozen z10 refiner
 provides unblurred references, and TensorBoard logs the batch DCT magnitudes
 for real and generated patches.
 See the [upscaler README](../src/terrain_higan/projects/zn_map_upscaler/README.md).
@@ -456,9 +411,9 @@ python -m terrain_higan.projects.zn_map_upscaler.generate_input_maps --z-level 0
 
 Each training-loop step assembles `input_maps_per_batch` predecessor maps
 (default 16,384), then uses input-map PDF selection to choose `patches_per_batch`
-examples (default 512). The default real mode uses a separate ETOPO candidate pool and inverse-PDF
-selection to produce 512 reference patches, matching the fake count. Optional
-frozen mode supplies one generated reference per selected crop.
+examples (default 512). At z1–z10, a separate ETOPO candidate pool and inverse-PDF
+selection supplies the same number of reference patches. At z11–z20, the
+stochastic refiner supplies one reference per selected crop.
 Configure counts with `--input-maps-per-batch` and `--patches-per-batch`. The separate
 `input_map_generation_batch_size` controls inference batches when materializing
 maps after training (default 512 per forward call). A group of 2,048 maps is

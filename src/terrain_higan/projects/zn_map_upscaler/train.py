@@ -21,7 +21,6 @@ from terrain_higan.training.patch_calibration import (
     DEFAULT_SAMPLE_SIZE, NOISE_SEED, generate_patch_calibration, load_patch_calibration,
 )
 from terrain_higan.training.patch_loader_stage import PatchLoaderStage
-from terrain_higan.training.generated_patches import GenerateReferencePatchesStage, load_reference_generator
 from terrain_higan.training.real_patches import SelectRealPatchesStage
 from terrain_higan.training.patch_hyperplanes import RandomHyperplanes
 from terrain_higan.projects.zn_map_upscaler.profiling import (
@@ -84,19 +83,12 @@ def _train_and_save(config: ZnUpscalerConfig) -> None:
             config.z_level, stats_dir=config.analysis_dir, device=device, batch_size=config.patches_per_batch,
             normalized_batches=(patches for patches, _ in references),
         )
-    elif config.reference_source == "frozen":
-        checkpoint_path = config.patch_generator_path.resolve(strict=True)
-        reference_generator = load_reference_generator(
-            checkpoint_path, z_level=config.z_level, patch_size=config.patch_size,
-            probes=probes, device=device,
-        )
-        reference_config["patch_generator_path"] = checkpoint_path
     else:
         base_dir = config.base_dir.resolve(strict=True)
         pdf_path = config.patch_mean_pdf_path.resolve(strict=True)
         _discover_shards(base_dir, config.dataset_z_level, config.patch_size)
         patch_mean_pdf = load_patch_mean_pdf(pdf_path, device=device)
-        reference_config.update(base_dir=base_dir, patch_mean_pdf_path=pdf_path)
+        reference_config.update(reference_source="real", base_dir=base_dir, patch_mean_pdf_path=pdf_path)
     if config.super_scaler:
         calibration = load_patch_calibration(config.z_level, stats_dir=config.analysis_dir)
     else:
@@ -165,10 +157,6 @@ def _train_and_save(config: ZnUpscalerConfig) -> None:
         stages = [input_map_stage]
         if config.super_scaler:
             stages.append(RefineReferencePatchesStage(refiner))
-        elif config.reference_source == "frozen":
-            stages.append(GenerateReferencePatchesStage(
-                reference_generator, patches_per_batch=config.patches_per_batch,
-            ))
         else:
             stages.extend([
                 PatchLoaderStage(
@@ -346,9 +334,6 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--profile-stacks", action="store_true", help="Record operator source call stacks")
     parser.add_argument("--profile-only", action="store_true", help="Stop after capture without saving trained models or rebuilding maps")
     parser.add_argument("--base-dir", type=Path, default=defaults.base_dir)
-    parser.add_argument("--reference-source", choices=("frozen", "real"), default=defaults.reference_source,
-                        help="Reference source for z1–z10")
-    parser.add_argument("--patch-generator-path", type=Path)
     parser.add_argument("--refiner-path", type=Path, help="Frozen SPR checkpoint for z11+ references and critic interpolation")
     parser.add_argument("--patch-mean-pdf-path", type=Path)
     parser.add_argument("--analysis-dir", type=Path, default=defaults.analysis_dir,
@@ -374,8 +359,6 @@ def main(argv: list[str] | None = None) -> None:
             input_map_generation_batch_size=args.input_map_generation_batch_size,
             z_level=args.z_level,
             base_dir=args.base_dir,
-            reference_source=args.reference_source,
-            patch_generator_path=args.patch_generator_path,
             refiner_path=args.refiner_path,
             patch_mean_pdf_path=args.patch_mean_pdf_path,
             analysis_dir=args.analysis_dir,

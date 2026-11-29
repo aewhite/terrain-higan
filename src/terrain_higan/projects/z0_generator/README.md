@@ -10,37 +10,28 @@ python -m terrain_higan.projects.z0_generator.train --device cuda:0
 Training requires CUDA. Inference and export also support CPU. Paths use the
 project roots configured through `terrain_higan.paths` and local overrides.
 
-With `--reference-source frozen`, generate reference patches with
-`<models>/patch_generator_etopo/z0/latest/generator.pt`. Override this checkpoint
-with `--patch-generator-path`. Each reference gets independent spatial noise and
-a target elevation sampled from the saved z0 patch-mean PDF. The reference model
-is frozen. Its level, patch size, and deviation calibration must match training.
-Frozen mode does not read ETOPO shards.
-
-Both sources use `stats/z0/stats.json` and `stats/z0/patch_mean_pdf.pt` under
+Training uses `stats/z0/stats.json` and `stats/z0/patch_mean_pdf.pt` under
 the data root. Override the PDF with `--patch-mean-pdf-path`. Hyperplane directions
 and their projection moments are generated from each real training batch.
 
-By default, `--reference-source real` loads each step’s 16,384 real candidates from the
-ETOPO root (`--base-dir`) and selects `patches_per_batch` using the
+Each step loads 16,384 candidates by default from the ETOPO root
+(`--base-dir`) and selects `patches_per_batch` using the
 existing capped inverse-PDF weights to approximately balance patch mean elevations.
 Configure the pool with `--real-candidates-per-batch`, and the weighting with
 `--inverse-pdf-weight-central-fraction` and `--inverse-pdf-weight-cap-stddevs`.
 The selected patches retain their actual pixel elevations; they are not shifted
 or regenerated. Every real distribution, including the elevation loss, uses this
 selected batch. The shared selection stage also serves upscaler training.
-For either source, every reference patch independently receives a uniformly sampled
+Every reference patch independently receives a uniformly sampled
 quarter-turn rotation and reflection. These eight orientations preserve its
 pixel elevations and mean without interpolation.
 
 The field generator uses LeakyReLU throughout its hidden layers and retains its
 convolution geometry and input-noise clamp.
 
-Generators use responsive clipping with fixed bounds measured during dataset
-stats generation. Pixel bounds use the level’s observed normalized elevation
-extrema. Patch-generator residual bounds use the asinh-transformed patch-deviation
-extrema; upscaler residual bounds use the asinh-transformed training-residual
-extrema. All bounds use shared z0 units and are saved as model buffers.
+The generator uses responsive clipping with fixed pixel bounds measured during
+dataset stats generation. The bounds use shared z0 units and are saved as
+model buffers.
 
 The forward pass hard-clamps to these bounds. Outside the range, backward passes
 only gradients that move predictions inward; interior gradients pass unchanged.
@@ -61,7 +52,8 @@ Output dimensions remain `H-16` by `W-16`, preserving tiled-inference alignment.
 Export metadata uses format version 3 and records the context/finalization
 architecture and shared z0 normalization. Train and export the full chain together;
 checkpoints must contain the current architecture and fixed bounds.
-The shared critic also uses LeakyReLU hidden activations.
+The shared critic uses ReLU in its context layer and LeakyReLU in its remaining
+hidden layers.
 Generated 3x3 crops and reference patches use the same
 mean-centered asinh representation for the shared elevation-conditioned critic
 and hyperplanes redrawn each batch and calibrated on its real references
@@ -125,10 +117,9 @@ at the normal logging interval. Probe values come from the same pre-update batch
 used by the hyperplane loss. It also keeps full-field
 previews, and reference/generated patch grids. Both patch grids select random
 patches using a separate preview RNG, without changing the training RNG stream.
-The `real_patches` image tag shows reference patches from the selected source.
+The `real_patches` image tag shows the selected ETOPO reference patches.
 
 Successful training exports safetensors, PT2, and ONNX artifacts, updates the
-z0 model's `latest` link, and rebuilds the z0 input-map pool for upscaling. The
-reference source and analysis artifacts are needed only for training.
+z0 model's `latest` link, and rebuilds the z0 input-map pool for upscaling.
 New eager inference and exports apply the same global elevation limits; existing PT2/ONNX
 files retain the behavior captured when they were exported.

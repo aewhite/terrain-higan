@@ -322,15 +322,13 @@ def test_elevation_histograms_use_identical_population_counts():
 def test_artifact_dataset_and_critic_selection_follow_target_level(tmp_path, z_level):
     config = ZnUpscalerConfig(z_level=z_level, model_dir=tmp_path / "models/zn_map_upscaler", analysis_dir=tmp_path)
     assert config.patch_mean_pdf_path == tmp_path / f"z{z_level}" / "patch_mean_pdf.pt"
-    assert config.patch_generator_path == tmp_path / f"models/patch_generator_etopo/z{z_level}/latest/generator.pt"
     assert config.refiner_path == tmp_path / f"models/stochastic_patch_refiner/z{min(z_level, 10)}/latest/generator.pt"
     assert config.dataset_z_level == min(z_level, 10)
     assert config.critic_layer_specs == CRITIC_LAYER_SPECS_BY_PATCH_SIZE[config.patch_size]
 
 
 @pytest.mark.parametrize("z_level", [1, 10])
-@pytest.mark.parametrize("source", ["real", "frozen"])
-def test_training_reference_sources_use_calibration(tmp_path, z_level, source, write_calibration):
+def test_training_etopo_references_use_calibration(tmp_path, z_level, write_calibration):
     from tensorboard.backend.event_processing.event_accumulator import EventAccumulator
 
     from terrain_higan.projects.zn_map_upscaler import train
@@ -340,7 +338,6 @@ def test_training_reference_sources_use_calibration(tmp_path, z_level, source, w
         patches_per_batch=2, log_every_steps=1,
         input_maps_per_batch=4, input_map_total_samples=4, model_dir=tmp_path / "models/zn_map_upscaler",
         maps_dir=tmp_path / "maps", analysis_dir=tmp_path, base_dir=tmp_path / "dataset",
-        reference_source=source,
         model_layer_specs="c8/k5 c4/k3/d2 c2/k5 c1/k3",
         generator_hyperplane_loss_weight=0.2,
         generator_parent_mean_loss_weight=0.5,
@@ -359,16 +356,10 @@ def test_training_reference_sources_use_calibration(tmp_path, z_level, source, w
         old_calibration = json.loads(calibration_path.read_text())
         del old_calibration["residual_geometric_mean"]
         calibration_path.write_text(json.dumps(old_calibration))
-    if source == "real":
-        config.patch_mean_pdf_path.parent.mkdir(parents=True, exist_ok=True)
-        torch.save(torch.tensor([[-1., 1.], [1., 1.]]), config.patch_mean_pdf_path)
-        shard.parent.mkdir(parents=True)
-        np.linspace(-3000., -1000., 4 * size * size, dtype=np.float32).tofile(shard)
-    else:
-        from terrain_higan.projects.patch_generator_etopo.export import save_generator_checkpoint as save_patch_generator
-
-        reference = make_patch_generator(z_level=z_level, patch_size=size)
-        save_patch_generator(reference, config.patch_generator_path, z_level=z_level)
+    config.patch_mean_pdf_path.parent.mkdir(parents=True, exist_ok=True)
+    torch.save(torch.tensor([[-1., 1.], [1., 1.]]), config.patch_mean_pdf_path)
+    shard.parent.mkdir(parents=True)
+    np.linspace(-3000., -1000., 4 * size * size, dtype=np.float32).tofile(shard)
 
     log_steps_before_update = []
 
@@ -416,16 +407,13 @@ def test_training_reference_sources_use_calibration(tmp_path, z_level, source, w
     else:
         generate_calibration.assert_not_called()
     assert all(step == log_steps_before_update[0] for step in log_steps_before_update)
-    if source == "real":
-        assert load.call_args.kwargs["z_level"] == z_level
-        assert load.call_args.kwargs["patches_per_batch"] == config.input_maps_per_batch
-    else:
-        load.assert_not_called()
-        assert not config.base_dir.exists() and not config.patch_mean_pdf_path.exists()
+    load.assert_called_once()
+    assert load.call_args.kwargs["z_level"] == z_level
+    assert load.call_args.kwargs["patches_per_batch"] == config.input_maps_per_batch
     recorded = json.loads((config.model_run_dir / "training_config.json").read_text())
     assert recorded["base_dir"] == str(config.base_dir.resolve())
     assert recorded["patch_mean_pdf_path"] == str(config.patch_mean_pdf_path.resolve())
-    assert recorded["reference_source"] == source
+    assert recorded["reference_source"] == "real"
     assert recorded["model_layer_specs"] == config.model_layer_specs
     assert recorded["patch_calibration"] == asdict(calibration)
     kwargs = train_stage.call_args.kwargs
@@ -592,7 +580,6 @@ def test_cli_keeps_explicit_counts_and_resolves_pdf_to_selected_level():
         train.main([
             "--z-level", "10", "--num-steps", "10", "--minimum-steps", "0",
             "--input-maps-per-batch", "8", "--patches-per-batch", "2",
-            "--reference-source", "real", "--patch-generator-path", "models/custom.pt",
             "--analysis-dir", "data/custom-stats",
             "--generator-hyperplane-loss-weight", "2.5", "--critic-center-loss-weight", "0.7",
             "--critic-l1-loss-weight", "0.02", "--critic-interpolation-loss-weight", "0.5",
@@ -601,7 +588,6 @@ def test_cli_keeps_explicit_counts_and_resolves_pdf_to_selected_level():
     config = launch.call_args.args[0]
     assert config.patch_mean_pdf_path.name == "patch_mean_pdf.pt"
     assert str(config.patch_mean_pdf_path.parent) == "data/custom-stats/z10"
-    assert config.reference_source == "real" and str(config.patch_generator_path) == "models/custom.pt"
     assert (config.input_maps_per_batch, config.patches_per_batch) == (8, 2)
     assert (config.generator_hyperplane_loss_weight, config.critic_center_loss_weight, config.critic_l1_loss_weight) == (2.5, 0.7, 0.02)
     assert config.critic_interpolation_loss_weight == 0.5 and str(config.refiner_path) == "models/refiner.pt"
@@ -621,7 +607,7 @@ def test_missing_reals_fail_before_input_analysis(tmp_path):
     from terrain_higan.projects.zn_map_upscaler import train
 
     config = ZnUpscalerConfig(device="cpu", model_dir=tmp_path / "models/zn_map_upscaler", analysis_dir=tmp_path,
-                             base_dir=tmp_path / "dataset", reference_source="real", critic_interpolation_loss_weight=0.0)
+                             base_dir=tmp_path / "dataset", critic_interpolation_loss_weight=0.0)
     config.patch_mean_pdf_path.parent.mkdir(parents=True, exist_ok=True)
     torch.save(torch.tensor([[-1., 1.], [1., 1.]]), config.patch_mean_pdf_path)
     config.base_dir.mkdir()
@@ -631,9 +617,9 @@ def test_missing_reals_fail_before_input_analysis(tmp_path):
     analyze.assert_not_called()
 
 
-@pytest.mark.parametrize(("z_level", "source"), [(11, "real"), (20, "frozen")])
+@pytest.mark.parametrize("z_level", [11, 20])
 def test_high_zoom_uses_unblurred_refiner_references_and_logs_both_spectra(
-    tmp_path, monkeypatch, z_level, source, write_calibration,
+    tmp_path, monkeypatch, z_level, write_calibration,
 ):
     from tensorboard.backend.event_processing.event_accumulator import EventAccumulator
 
@@ -648,7 +634,7 @@ def test_high_zoom_uses_unblurred_refiner_references_and_logs_both_spectra(
     batches = []
 
     config = ZnUpscalerConfig(
-        z_level=z_level, reference_source=source, device="cpu", num_steps=1, minimum_steps=0,
+        z_level=z_level, device="cpu", num_steps=1, minimum_steps=0,
         model_dir=tmp_path / "models/zn_map_upscaler", maps_dir=tmp_path / "maps",
         analysis_dir=tmp_path / "stats", base_dir=tmp_path / "missing_shards",
         input_maps_per_batch=4, input_map_total_samples=4, patches_per_batch=2,
@@ -662,7 +648,7 @@ def test_high_zoom_uses_unblurred_refiner_references_and_logs_both_spectra(
     write_calibration(config)
     save_generator(PatchRefiner(), config.refiner_path, normalization=asdict(load_elevation_normalization()))
 
-    for name in ("PatchLoaderStage", "GenerateReferencePatchesStage", "_discover_shards"):
+    for name in ("PatchLoaderStage", "_discover_shards"):
         monkeypatch.setattr(train, name, Mock(side_effect=AssertionError(name)))
     monkeypatch.setattr(train, "DEFAULT_SAMPLE_SIZE", 12)
     monkeypatch.setattr(stages, "CHECKPOINT_START_STEP", 1)
@@ -728,11 +714,3 @@ def test_high_zoom_cli_launches_training(z_level, num_steps):
     )
     assert config.z_level == z_level
     assert (config.num_steps, config.minimum_steps) == (expected.num_steps, expected.minimum_steps)
-
-
-def make_patch_generator(**kwargs):
-    from terrain_higan.projects.patch_generator_etopo.models import PatchGenerator
-    from terrain_higan.projects.patch_generator_etopo.config import PatchGeneratorConfig
-    config = PatchGeneratorConfig(z_level=kwargs["z_level"])
-    return PatchGenerator(**kwargs, encoder_layer_specs=config.encoder_layer_specs,
-                          generator_layer_specs=config.generator_layer_specs)

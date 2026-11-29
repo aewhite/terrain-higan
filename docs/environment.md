@@ -66,9 +66,10 @@ it in source syncs. Restart Python processes after editing settings.
 ```sh
 python -m terrain_higan.etopo.process_etopo --workers 2 --prefetch-factor 2
 python -m terrain_higan.etopo.analyze_patches --device cpu --batch-size 256
-python -m terrain_higan.projects.patch_generator_etopo.train --z-level 0 --device cuda:0
+python -m terrain_higan.etopo.generate_dataset_stats 0
+python -m terrain_higan.etopo.generate_dataset_stats 1
 python -m terrain_higan.projects.z0_generator.train --device cuda:0
-python -m terrain_higan.projects.zn_map_upscaler.train --z-level 1 --device cuda:0
+python -m terrain_higan.projects.zn_map_upscaler.train --z-level 1 --device cuda:0 --critic-interpolation-loss-weight 0
 ```
 
 Preprocessing accepts `--vrt`, `--base-dir`, `--runs-dir`, `--device`, `--workers`,
@@ -83,9 +84,8 @@ Dataset maintenance scripts accept `--base-dir` and share the same dataset root.
 
 The training shard reader requires exactly one DataLoader worker and uses CUDA
 prefetching.
-Z0 defaults to capped inverse-PDF selection from real ETOPO shards.
-It requires the generated z0 stats and mean PDF under `<data>/stats/z0/`. Use
-`--reference-source frozen` to opt into frozen patch-generator references.
+Z0 uses capped inverse-PDF selection from ETOPO shards. It requires the
+generated z0 stats and mean PDF under `<data>/stats/z0/`.
 See the [z0 training README](../src/terrain_higan/projects/z0_generator/README.md)
 for source-artifact overrides. Z0 exposes `--generated-size`,
 `--generated-images-per-batch`, and `--patches-per-batch` to control field memory
@@ -98,14 +98,12 @@ divisibility constraints. `--input-maps-per-batch` controls predecessor-map cand
 512 input maps by default and produces one generated patch per map; it must
 not exceed the candidate count. Defaults are two loading workers and separate
 post-training map-generation batches of 512; smaller GPUs may require smaller values.
-At z11–z20, training fits calibration and trains the critic and generator using
-unblurred patches from the frozen z10 refiner. At z1–z10, references default to
-PDF-selected real ETOPO patches. Use `--reference-source frozen`
-for references from the target zoom’s patch generator, conditioned on detached
-means of selected predecessor metric crops.
-Both z1–z10 sources require the matching zN dataset stats. Frozen checkpoints default to
-`<models>/patch_generator_etopo/zN/latest/generator.pt`; use `--patch-generator-path`
-to override. Real mode does not require a frozen checkpoint.
+At z1–z10, training selects references from ETOPO shards using the matching
+zN patch-mean PDF. The default critic interpolation loss uses a matching
+stochastic refiner checkpoint. Set `--critic-interpolation-loss-weight 0` in a
+single-level run to train without that loss, as in the example above.
+At z11–z20, training uses unblurred references from the frozen z10 refiner for
+calibration and training.
 See the [upscaler README](../src/terrain_higan/projects/zn_map_upscaler/README.md)
 for artifact overrides and objectives. Analysis and map generation also expose
 batch-size and device options.

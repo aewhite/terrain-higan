@@ -4,11 +4,6 @@ import torch
 from torch.nn import functional as F
 
 
-def raw_output_moments_loss(raw: torch.Tensor) -> torch.Tensor:
-    """Encourage population mean zero and standard deviation one across the batch."""
-    return raw.mean().square() + (raw.std(correction=0) - 1).square()
-
-
 def generator_adversarial_loss(fake_scores: torch.Tensor) -> torch.Tensor:
     return F.elu(-fake_scores).mean()
 

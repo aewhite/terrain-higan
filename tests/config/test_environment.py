@@ -225,22 +225,16 @@ def test_upscaler_cli_uses_config_defaults_and_explicit_level_overrides(monkeypa
     assert config.minimum_steps == 12345
 
 
-@pytest.mark.parametrize("source", [None, "frozen", "real"])
-def test_training_cli_forwards_tensorboard_options_and_reference_source(monkeypatch, source):
+def test_training_cli_forwards_tensorboard_options_and_trains_all_levels(monkeypatch):
     from terrain_higan import main
 
     monkeypatch.setattr(main, "setup_pytorch", Mock())
     monkeypatch.setattr(main, "train_zn_map_upscaler", Mock())
     launch = Mock()
     monkeypatch.setattr(main.tensorboard_helpers, "start_tensorboard_detached", launch)
-    arguments = ["--tensorboard-host", "127.0.0.1", "--tensorboard-port", "6013"]
-    if source is not None:
-        arguments += ["--reference-source", source]
-    main.main(arguments)
-    source = source or "real"
+    main.main(["--tensorboard-host", "127.0.0.1", "--tensorboard-port", "6013"])
     launch.assert_called_once_with(host="127.0.0.1", port=6013)
     assert [call.args[0].z_level for call in main.train_zn_map_upscaler.call_args_list] == list(range(1, 21))
-    assert all(call.args[0].reference_source == source for call in main.train_zn_map_upscaler.call_args_list)
 
 
 def test_tensorboard_prunes_to_25_runs_across_project_directories(tmp_path):
