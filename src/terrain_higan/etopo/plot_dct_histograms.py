@@ -24,7 +24,8 @@ Each non-DC original log mean is fitted through z9 and z10. Subtracting the
 pooled log mean defines its normalized component without reapplying the floor;
 adding the pooled trend back gives
 log_mean(z) = log_at_10 + (z - 10) * log_slope. Fits, z11–z20 predictions,
-and log/magnitude prediction grids are saved alongside the diagnostic charts.
+and log/magnitude prediction grids are saved with the diagnostics. The default
+raw prediction CSV goes under the data directory's analysis subdirectory.
 Exponentiating predicts geometric-mean magnitude, not mean absolute magnitude.
 Before spectral scaling, fit one asinh multiplier s per zoom so that the pooled
 population std of asinh(x*s) is one. Save s, ln(s), the reciprocal divisor, and
@@ -38,6 +39,7 @@ import csv
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import matplotlib
 matplotlib.use("Agg")
@@ -48,7 +50,7 @@ import torch
 from torch.nn import functional as F
 
 from terrain_higan.etopo.dataloader import DEFAULT_ETOPO_BASE_DIR
-from terrain_higan.etopo.dct_scaling import dct_coefficients
+from terrain_higan.etopo.dct_scaling import MAGNITUDE_FLOOR, RAW_DCT_PREDICTIONS_PATH, dct_coefficients
 from terrain_higan.etopo.normalization import fit_asinh_divisor, normalize_elevation
 from terrain_higan.etopo.sampling import sample_patches, balanced_indices
 from terrain_higan.models.upscaling import upscale_input_map_2x
@@ -56,7 +58,6 @@ from terrain_higan.paths import DEFAULT_RUNS_DIR
 
 ZOOMS = (7, 8, 9, 10)
 COLORS = ("tab:blue", "tab:orange", "tab:green", "tab:red")
-MAGNITUDE_FLOOR = 1e-12
 
 
 def normalized_residuals(patches: np.ndarray) -> np.ndarray:
@@ -364,7 +365,8 @@ def plot_dct_before_normalization(means: dict[int, np.ndarray], fit: DCTExtrapol
 
 
 def save_dct_extrapolation(cell_means: dict[int, np.ndarray], original_means: dict[int, float],
-                           output_dir: Path, prefix: str, label: str, *, generation: str = "") -> None:
+                           output_dir: Path, prefix: str, label: str, *, generation: str = "",
+                           predictions_path: Path | None = None) -> None:
     """Save per-cell functions, z11–z20 predictions, and both prediction views."""
     fit = fit_dct_extrapolation(cell_means, original_means)
     with (output_dir / f"{prefix}_dct_plot_points.csv").open("w", newline="") as stream:
@@ -386,14 +388,19 @@ def save_dct_extrapolation(cell_means: dict[int, np.ndarray], original_means: di
             writer.writerow((row, col, fit.normalized_at_10[index], fit.normalized_slope[index],
                              fit.correction_at_10, fit.correction_slope,
                              fit.log_at_10[index], fit.log_slope[index]))
-    with (output_dir / f"{prefix}_dct_predictions.csv").open("w", newline="") as stream:
-        writer = csv.writer(stream)
-        writer.writerow(("zoom", "row", "col", "predicted_log_mean", "geometric_mean_magnitude"))
-        for zoom in range(11, 21):
-            predictions = fit.predict_log_mean(zoom)
-            for index, value in enumerate(predictions):
-                row, col = divmod(index + 1, 10)
-                writer.writerow((zoom, row, col, value, np.exp(value)))
+    predictions_path = predictions_path or output_dir / f"{prefix}_dct_predictions.csv"
+    predictions_path.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=predictions_path.parent) as temp_dir:
+        temporary_path = Path(temp_dir) / predictions_path.name
+        with temporary_path.open("w", newline="") as stream:
+            writer = csv.writer(stream)
+            writer.writerow(("zoom", "row", "col", "predicted_log_mean", "geometric_mean_magnitude"))
+            for zoom in range(11, 21):
+                predictions = fit.predict_log_mean(zoom)
+                for index, value in enumerate(predictions):
+                    row, col = divmod(index + 1, 10)
+                    writer.writerow((zoom, row, col, value, np.exp(value)))
+        temporary_path.replace(predictions_path)
 
     observed = np.stack([cell_means[z].ravel()[1:] for z in ZOOMS])
     zooms = np.linspace(9, 20, 100)
@@ -431,7 +438,8 @@ def save_dct_extrapolation(cell_means: dict[int, np.ndarray], original_means: di
         plt.close(fig)
 
 
-def save_plots(fields: dict[int, np.ndarray], output_dir: Path, bins: int, *, source="residual") -> None:
+def save_plots(fields: dict[int, np.ndarray], output_dir: Path, bins: int, *, source="residual",
+               predictions_path: Path | None = None) -> None:
     label = "Mean-centered z0-normalized patches" if source == "raw" else "Nearest-upscaling residuals"
     prefix = "raw" if source == "raw" else "residual"
     units = "shared z0-normalized units" if source == "raw" else "patch-normalized units"
@@ -450,7 +458,7 @@ def save_plots(fields: dict[int, np.ndarray], output_dir: Path, bins: int, *, so
                                    output_dir / f"{prefix}_dct_means_before_normalization.png",
                                    label=label, generation=generation)
     save_dct_extrapolation(original_cell_means, original_dct_means, output_dir, prefix, label,
-                           generation=generation)
+                           generation=generation, predictions_path=predictions_path)
     stds = {z: float(x.std(ddof=0)) for z, x in fields.items()}
     zero_counts = {z: int(np.count_nonzero(x == 0)) for z, x in fields.items()}
     pixel_logs = {z: pixel_log_magnitudes(x) for z, x in fields.items()}
@@ -533,7 +541,8 @@ def main(default_source="raw") -> None:
         fields = {z: prepare_patches(load_patches(args.base_dir, z, args.max_patches,
                                      args.selected_patches, args.elevation_bins, rng), args.source) for z in ZOOMS}
     output_dir = args.output_dir or DEFAULT_RUNS_DIR / f"{args.source}_dct_histograms"
-    save_plots(fields, output_dir, args.bins, source=args.source)
+    predictions_path = RAW_DCT_PREDICTIONS_PATH if args.source == "raw" and args.output_dir is None else None
+    save_plots(fields, output_dir, args.bins, source=args.source, predictions_path=predictions_path)
 
 
 if __name__ == "__main__":

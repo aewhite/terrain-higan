@@ -337,6 +337,13 @@ const vm = require("node:vm");
   assert(
     [...renderer.patchTiles.values()].every((patch) => !oldTextures.has(patch.mesh.material.map)),
   );
+  const palettePatch = [...renderer.patchTiles.values()][0];
+  const expectedColors = api.colorizeRelief(palettePatch.source.values, null, "elevation");
+  assert.deepEqual(
+    palettePatch.mesh.material.map.image.data,
+    new Uint8Array(expectedColors.buffer),
+    "globe textures use the shared fixed elevation palette",
+  );
   for (const [key, tile] of controller.tiles) {
     renderer.dispose(tile);
     if (tile.depth) controller.tiles.delete(key);

@@ -167,6 +167,33 @@ const vm = require("node:vm");
     values: new Float32Array(68 * 68).fill(1 + face / 10),
     vertexValues: new Float32Array(67 * 67).fill(1 + face / 10),
   });
+  renderer.map = "realistic";
+  renderer.exaggeration = 10;
+  const slopedSource = sourceFor(4);
+  for (let index = 0; index < slopedSource.vertexValues.length; index++)
+    slopedSource.vertexValues[index] = 125 * (index % 67);
+  const slopedPatches = globe
+    .stitchPatches(
+      [patchFor(4, 1, 0, 0, 4, slopedSource), patchFor(4, 1, 1, 0, 4, slopedSource)],
+      undefined,
+      renderer.meshVertex.bind(renderer),
+    )
+    .patches.map((patch) => renderer.createTile(patch));
+  const shared = globe.edgeValue(slopedPatches[0].edgeBindings[1], 32);
+  const expectedEdgeNormal = new THREE.Vector3().fromArray(shared, 3).normalize();
+  assert(expectedEdgeNormal.distanceTo(new THREE.Vector3().fromArray(shared).normalize()) > 0.001);
+  for (const [index, vertex] of [14, 10].entries()) {
+    const normals = slopedPatches[index].mesh.geometry.getAttribute("normal");
+    assert(
+      new THREE.Vector3().fromBufferAttribute(normals, vertex).distanceTo(expectedEdgeNormal) <
+        1e-6,
+      "10× Terrain patches shade shared edges using the stitched slope",
+    );
+    renderer.dispose(slopedPatches[index]);
+  }
+  renderer.dispose(slopedSource);
+  renderer.map = "elevation";
+  renderer.exaggeration = 1;
   const edgePosition = (tile, edge, along) => {
     const segments = tile.mesh.userData.segments,
       width = segments + 1;
@@ -333,17 +360,28 @@ const vm = require("node:vm");
     .clone()
     .addScaledVector(radial, -axis.dot(radial))
     .multiplyScalar(amplitude / point.length());
-  const expectedNormal = radial.clone().sub(slope).normalize();
-  const slopeNormal = renderer.surfaceNormal(
+  const normalSamples = [
     point,
     elevated(0.700001, 0.2),
     elevated(0.699999, 0.2),
     elevated(0.7, 0.200001),
     elevated(0.7, 0.199999),
-  );
+  ];
+  renderer.map = "realistic";
   assert(
-    slopeNormal.distanceTo(expectedNormal) < 1e-7,
+    renderer.surfaceNormal(...normalSamples).distanceTo(radial.clone().sub(slope).normalize()) <
+      1e-7,
     "metric-correct normals retain terrain gradients",
+  );
+  renderer.map = "elevation";
+  renderer.exaggeration = 1;
+  const reliefNormal = radial
+    .clone()
+    .addScaledVector(slope, -api.RELIEF_VERTICAL_EXAGGERATION)
+    .normalize();
+  assert(
+    renderer.surfaceNormal(...normalSamples).distanceTo(reliefNormal) < 1e-7,
+    "Elevation strengthens slope lighting on true-scale geometry",
   );
   console.log(
     "Shared vertices across all S2 edges, reversed charts, mixed mesh/model LOD and T-junctions passed",

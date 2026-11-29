@@ -2,11 +2,9 @@
 import numpy as np
 import pytest
 import torch
-import torch.nn.functional as F
 
-import terrain_higan.etopo.analyze_patches as analysis
 from terrain_higan.dataset_stats import load_dct_log_magnitude_shift
-from terrain_higan.etopo.dct_scaling import DCTPatchTransform, dct_basis, dct_coefficients, real_targets
+from terrain_higan.etopo.dct_scaling import DCTPatchTransform, dct_basis, dct_coefficients
 
 
 def test_round_trip_and_known_frequency_gains():
@@ -46,22 +44,6 @@ def test_numpy_torch_and_orientation_agree(dtype):
         torch.testing.assert_close(transform(oriented), expected, atol=3e-7, rtol=1e-5)
         torch.testing.assert_close(transform(oriented.flip(-1)), expected.flip(-1), atol=3e-7, rtol=1e-5)
     torch.testing.assert_close(target.mean((-2, -1)), patches.mean((-2, -1)), atol=3e-7, rtol=1e-5)
-
-
-def test_synthetic_residuals_and_sampled_divisor_use_previous_source():
-    patches = torch.randn(3, 1, 10, 10)
-    source = patches
-    for z in range(11, 21):
-        target = real_targets(patches, z)
-        residuals = target - F.interpolate(F.avg_pool2d(source, 2), scale_factor=2, mode="nearest")
-        torch.testing.assert_close(analysis._upscale_deltas(target, source_patches=source), F.pixel_unshuffle(residuals, 2))
-        stats = analysis.analyze_patch_batches([target], z_level=z, patch_size=10, source_batches=[source]).dataset
-        assert stats.training_residuals.moments.minimum == residuals.min().item()
-        assert stats.training_residuals.moments.maximum == residuals.max().item()
-        sample = analysis._analyze_sample(target, z, source_patches=source).calibration
-        assert sample.residual_divisor_estimate == analysis._find_divisor(residuals.flatten())
-        assert sample.maximum_absolute_residual == residuals.abs().max().item()
-        source = target
 
 
 @pytest.mark.cuda

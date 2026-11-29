@@ -1,7 +1,8 @@
 "use strict";
 globalThis.TerrainHiGAN ||= {};
 (() => {
-  const { clamp, elevationMeters, metersPerPixel } = TerrainHiGAN;
+  const { clamp, crop, elevationMeters, metersPerPixel } = TerrainHiGAN;
+  const RELIEF_VERTICAL_EXAGGERATION = 6;
   const relief = {
     landGamma: 0.7,
     terrainStart: 0.25,
@@ -11,13 +12,11 @@ globalThis.TerrainHiGAN ||= {};
     directionalLight: 0.65,
     azimuthDegrees: 315,
     altitudeDegrees: 45,
-    realisticShadowStrength: 0.18,
-    realisticShadowMinIntensity: 0.88,
     oceanReferenceDepth: 10000,
     coastColor: [0.68, 0.88, 1],
     deepOceanColor: [0, 0.1, 0.45],
   };
-  // Samples from Matplotlib's terrain colormap. Relief only uses positions .25 through 1.
+  // Control points of Matplotlib's terrain colormap.
   const terrainStops = [
     [0, 0.2, 0.2, 0.6],
     [0.15, 0, 0.6, 1],
@@ -58,14 +57,52 @@ globalThis.TerrainHiGAN ||= {};
     return 10;
   }
 
-  function singleScaleHillshade(elevation, width, height, sampleSpacingMeters) {
+  // Terrain Diffusion's relief map blends hillshade at two spatial scales.
+  const broadKernel = gaussianKernel(6);
+  const detailKernel = gaussianKernel(1.2);
+
+  function gaussianKernel(sigma) {
+    const radius = Math.round(4 * sigma);
+    const kernel = Array.from({ length: 2 * radius + 1 }, (_, index) =>
+      Math.exp(-0.5 * ((index - radius) / sigma) ** 2),
+    );
+    const sum = kernel.reduce((total, weight) => total + weight, 0);
+    return kernel.map((weight) => weight / sum);
+  }
+
+  function blurElevation(elevation, width, height, kernel) {
+    const radius = (kernel.length - 1) / 2;
+    const horizontal = new Float32Array(elevation.length);
+    const blurred = new Float32Array(elevation.length);
+    for (let y = 0; y < height; y++)
+      for (let x = 0; x < width; x++) {
+        let value = 0;
+        for (let offset = -radius; offset <= radius; offset++)
+          value += kernel[offset + radius] * elevation[y * width + clamp(x + offset, 0, width - 1)];
+        horizontal[y * width + x] = value;
+      }
+    for (let y = 0; y < height; y++)
+      for (let x = 0; x < width; x++) {
+        let value = 0;
+        for (let offset = -radius; offset <= radius; offset++)
+          value +=
+            kernel[offset + radius] * horizontal[clamp(y + offset, 0, height - 1) * width + x];
+        blurred[y * width + x] = value;
+      }
+    return blurred;
+  }
+
+  function singleScaleHillshade(elevation, width, height, sampleSpacingMeters, map) {
     const shade = new Float32Array(elevation.length);
     const azimuth = (relief.azimuthDegrees * Math.PI) / 180,
       altitude = (relief.altitudeDegrees * Math.PI) / 180;
-    const lightX = Math.sin(azimuth) * Math.cos(altitude);
-    // Canvas rows increase southward, so northward illumination has a negative Y component.
-    const lightY = -Math.cos(azimuth) * Math.cos(altitude),
+    // Terrain Diffusion's published figure flips the source rows before display.
+    const lightX =
+      (map === "elevation" ? Math.cos(azimuth) : Math.sin(azimuth)) * Math.cos(altitude);
+    const lightY =
+        (map === "elevation" ? Math.sin(azimuth) : -Math.cos(azimuth)) * Math.cos(altitude),
       lightZ = Math.sin(altitude);
+    const gradientScale = RELIEF_VERTICAL_EXAGGERATION / (2 * sampleSpacingMeters);
     for (let y = 0; y < height; y++)
       for (let x = 0; x < width; x++) {
         const index = y * width + x;
@@ -73,22 +110,36 @@ globalThis.TerrainHiGAN ||= {};
           right = elevation[y * width + Math.min(width - 1, x + 1)];
         const above = elevation[Math.max(0, y - 1) * width + x],
           below = elevation[Math.min(height - 1, y + 1) * width + x];
-        const gradientX = (right - left) / (2 * sampleSpacingMeters),
-          gradientY = (below - above) / (2 * sampleSpacingMeters);
+        const gradientX = (right - left) * gradientScale,
+          gradientY = (below - above) * gradientScale;
         const illumination =
           (-gradientX * lightX - gradientY * lightY + lightZ) / Math.hypot(gradientX, gradientY, 1);
-        shade[index] = clamp((illumination + 1) * 0.5, 0, 1);
+        shade[index] = Math.max(0, illumination);
       }
     return shade;
   }
 
-  function computeHillshade(landElevation, width, height, sampleSpacingMeters) {
-    const shade = singleScaleHillshade(landElevation, width, height, sampleSpacingMeters);
-    for (let index = 0; index < shade.length; index++) shade[index] **= relief.hillshadeGamma;
-    return shade;
+  function computeHillshade(elevation, width, height, sampleSpacingMeters, map) {
+    const broad = singleScaleHillshade(
+      blurElevation(elevation, width, height, broadKernel),
+      width,
+      height,
+      sampleSpacingMeters,
+      map,
+    );
+    const detail = singleScaleHillshade(
+      blurElevation(elevation, width, height, detailKernel),
+      width,
+      height,
+      sampleSpacingMeters,
+      map,
+    );
+    for (let index = 0; index < broad.length; index++)
+      broad[index] = (0.75 * broad[index] + 0.25 * detail[index]) ** relief.hillshadeGamma;
+    return broad;
   }
 
-  function terrainColor(position, pixels, index) {
+  function terrainColor(position, pixels, index, intensity = 1) {
     let right = terrainStops.length - 1;
     for (let stop = 1; stop < terrainStops.length; stop++)
       if (position <= terrainStops[stop][0]) {
@@ -98,9 +149,10 @@ globalThis.TerrainHiGAN ||= {};
     const low = terrainStops[right - 1],
       high = terrainStops[right];
     const fraction = clamp((position - low[0]) / (high[0] - low[0]), 0, 1);
-    pixels[index] = interpolate(low[1], high[1], fraction) * 255;
-    pixels[index + 1] = interpolate(low[2], high[2], fraction) * 255;
-    pixels[index + 2] = interpolate(low[3], high[3], fraction) * 255;
+    const scale = intensity * 255;
+    pixels[index] = interpolate(low[1], high[1], fraction) * scale;
+    pixels[index + 1] = interpolate(low[2], high[2], fraction) * scale;
+    pixels[index + 2] = interpolate(low[3], high[3], fraction) * scale;
   }
 
   function oceanColor(elevation, pixels, index) {
@@ -110,39 +162,42 @@ globalThis.TerrainHiGAN ||= {};
     pixels[index + 2] = interpolate(relief.coastColor[2], relief.deepOceanColor[2], fraction) * 255;
   }
 
-  function renderElevationRelief(values, width, height, padding, sampleSpacingMeters) {
-    const landElevation = new Float32Array(values.length);
+  function reliefLighting({ values, width, height, zoom }, map, padding) {
+    const elevations = new Float32Array(values.length);
     for (let index = 0; index < values.length; index++) {
       const elevation = elevationMeters(values[index]);
-      landElevation[index] = Number.isFinite(elevation) ? Math.max(0, elevation) : 0;
+      elevations[index] = Number.isFinite(elevation) ? elevation : 0;
     }
-    const hillshade = computeHillshade(landElevation, width, height, sampleSpacingMeters);
-    const outputWidth = width - padding * 2,
-      outputHeight = height - padding * 2;
-    const pixels = new Uint8ClampedArray(outputWidth * outputHeight * 4);
-    for (let y = padding; y < height - padding; y++)
-      for (let x = padding; x < width - padding; x++) {
-        const sourceIndex = y * width + x,
-          pixelIndex = ((y - padding) * outputWidth + x - padding) * 4;
-        const elevation = elevationMeters(values[sourceIndex]);
-        if (!Number.isFinite(elevation)) {
-          pixels[pixelIndex + 3] = 255;
-          continue;
+    const hillshade = computeHillshade(elevations, width, height, metersPerPixel(zoom), map);
+    return crop(hillshade, width, padding, padding, width - 2 * padding, height - 2 * padding);
+  }
+
+  function colorizeRelief(elevations, hillshade, map) {
+    const pixels = new Uint8ClampedArray(elevations.length * 4);
+    for (let index = 0; index < elevations.length; index++) {
+      const pixel = index * 4;
+      const elevation = elevationMeters(elevations[index]);
+      pixels[pixel + 3] = 255;
+      if (!Number.isFinite(elevation)) continue;
+      const intensity = hillshade
+        ? relief.ambientLight + relief.directionalLight * hillshade[index]
+        : 1;
+      if (map === "realistic") {
+        writeRealisticColor(elevation, pixels, pixel);
+        if (elevation >= 0) {
+          pixels[pixel] *= intensity;
+          pixels[pixel + 1] *= intensity;
+          pixels[pixel + 2] *= intensity;
         }
-        if (elevation < 0) oceanColor(elevation, pixels, pixelIndex);
-        else {
-          const position =
-            relief.terrainStart +
-            clamp((Math.max(0, elevation) / relief.landMaxElevation) ** relief.landGamma, 0, 1) *
-              (1 - relief.terrainStart);
-          terrainColor(position, pixels, pixelIndex);
-          const intensity = relief.ambientLight + relief.directionalLight * hillshade[sourceIndex];
-          pixels[pixelIndex] *= intensity;
-          pixels[pixelIndex + 1] *= intensity;
-          pixels[pixelIndex + 2] *= intensity;
-        }
-        pixels[pixelIndex + 3] = 255;
+      } else if (elevation < 0) {
+        oceanColor(elevation, pixels, pixel);
+      } else {
+        const fraction = clamp(elevation / relief.landMaxElevation, 0, 1) ** relief.landGamma;
+        const position = relief.terrainStart + (1 - relief.terrainStart) * fraction;
+        // Matplotlib's terrain colormap uses a 256-entry lookup table.
+        terrainColor(Math.min(255, Math.floor(256 * position)) / 255, pixels, pixel, intensity);
       }
+    }
     return pixels;
   }
 
@@ -162,39 +217,6 @@ globalThis.TerrainHiGAN ||= {};
     pixels[index] = interpolate(low[1], high[1], fraction) | 0;
     pixels[index + 1] = interpolate(low[2], high[2], fraction) | 0;
     pixels[index + 2] = interpolate(low[3], high[3], fraction) | 0;
-  }
-
-  function renderRealisticRelief(values, width, height, padding, sampleSpacingMeters) {
-    const landElevation = new Float32Array(values.length);
-    for (let index = 0; index < values.length; index++) {
-      const elevation = elevationMeters(values[index]);
-      landElevation[index] = Number.isFinite(elevation) ? Math.max(0, elevation) : 0;
-    }
-    const shadow = singleScaleHillshade(landElevation, width, height, sampleSpacingMeters);
-    const flatHillshade = (Math.sin((relief.altitudeDegrees * Math.PI) / 180) + 1) * 0.5;
-    const outputWidth = width - padding * 2,
-      outputHeight = height - padding * 2;
-    const pixels = new Uint8ClampedArray(outputWidth * outputHeight * 4);
-    for (let y = padding; y < height - padding; y++)
-      for (let x = padding; x < width - padding; x++) {
-        const sourceIndex = y * width + x,
-          pixelIndex = ((y - padding) * outputWidth + x - padding) * 4;
-        const elevation = elevationMeters(values[sourceIndex]);
-        if (Number.isFinite(elevation)) {
-          writeRealisticColor(elevation, pixels, pixelIndex);
-          if (elevation >= 0) {
-            const intensity = Math.max(
-              relief.realisticShadowMinIntensity,
-              1 + relief.realisticShadowStrength * Math.min(shadow[sourceIndex] - flatHillshade, 0),
-            );
-            pixels[pixelIndex] *= intensity;
-            pixels[pixelIndex + 1] *= intensity;
-            pixels[pixelIndex + 2] *= intensity;
-          }
-        }
-        pixels[pixelIndex + 3] = 255;
-      }
-    return pixels;
   }
 
   function contourBaseColor(elevation) {
@@ -238,23 +260,30 @@ globalThis.TerrainHiGAN ||= {};
   function renderRegion(region, map, padding) {
     const { values, width, height, zoom } = region;
     if (map === "contour") return renderContours(values, width, height, padding, zoom);
-    const sampleSpacingMeters = metersPerPixel(zoom);
-    if (map === "elevation")
-      return renderElevationRelief(values, width, height, padding, sampleSpacingMeters);
-    if (map === "realistic")
-      return renderRealisticRelief(values, width, height, padding, sampleSpacingMeters);
-    throw new RangeError("Unknown colormap: " + map);
+    if (map !== "elevation" && map !== "realistic")
+      throw new RangeError("Unknown colormap: " + map);
+    const hillshade = reliefLighting(region, map, padding);
+    const elevations = crop(
+      values,
+      width,
+      padding,
+      padding,
+      width - 2 * padding,
+      height - 2 * padding,
+    );
+    return colorizeRelief(elevations, hillshade, map);
   }
-  function renderingPadding() {
-    return 1;
+  function renderingPadding(map) {
+    // Gaussian radius plus one sample for the centered gradient across a tile edge.
+    return map === "contour" ? 1 : (broadKernel.length + 1) / 2;
   }
 
   Object.assign(TerrainHiGAN, {
+    RELIEF_VERTICAL_EXAGGERATION,
     renderRegion,
     renderingPadding,
     writeRealisticColor,
-    renderRealisticRelief,
-    renderElevationRelief,
+    colorizeRelief,
     computeHillshade,
     contourInterval,
     contourBaseColor,

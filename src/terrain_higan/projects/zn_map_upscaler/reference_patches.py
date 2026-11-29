@@ -18,19 +18,20 @@ def parent_patch_batches(config, *, sample_count, device, seed):
     offsets = np.concatenate(([0], np.cumsum([len(batch) for batch in maps])))
     random = np.random.default_rng(seed)
     remaining = sample_count
-    crop_offsets = np.arange(5)
+    size = config.patch_size // 2
+    crop_offsets = np.arange(size)
     while remaining:
         count = min(remaining, config.patches_per_batch)
         candidate_count = max(count, config.input_maps_per_batch)
         map_indices = random.integers(offsets[-1], size=candidate_count)
         batch_indices = np.searchsorted(offsets[1:], map_indices, side="right")
-        patches = np.empty((candidate_count, 1, 5, 5), dtype=np.float32)
+        patches = np.empty((candidate_count, 1, size, size), dtype=np.float32)
         for batch_index in np.unique(batch_indices):
             selected = batch_indices == batch_index
             source = maps[batch_index]
             local_indices = map_indices[selected] - offsets[batch_index]
-            rows = random.integers(source.shape[-2] - 4, size=len(local_indices))
-            columns = random.integers(source.shape[-1] - 4, size=len(local_indices))
+            rows = random.integers(source.shape[-2] - size + 1, size=len(local_indices))
+            columns = random.integers(source.shape[-1] - size + 1, size=len(local_indices))
             patches[selected, 0] = source[
                 local_indices[:, None, None], 0,
                 rows[:, None, None] + crop_offsets[None, :, None],
@@ -52,7 +53,7 @@ def load_reference_refiner(path, *, device):
 
 
 @torch.inference_mode()
-def reference_patch_batches(config, *, sample_count, device, seed):
+def reference_patch_batches(config, *, sample_count, device, seed, refiner=None):
     if config.z_level <= 10 or sample_count <= 0:
         raise ValueError("Reference sampling requires z11+ and a positive sample_count")
     with torch.random.fork_rng(devices=[device] if device.type == "cuda" else []):
@@ -60,6 +61,7 @@ def reference_patch_batches(config, *, sample_count, device, seed):
         if device.type == "cuda":
             with torch.cuda.device(device):
                 torch.cuda.manual_seed(seed)
-        refiner = load_reference_refiner(config.refiner_path.resolve(strict=True), device=device)
+        if refiner is None:
+            refiner = load_reference_refiner(config.refiner_path.resolve(strict=True), device=device)
         for parents in parent_patch_batches(config, sample_count=sample_count, device=device, seed=seed):
             yield frozen_refinement(refiner, parents), parents

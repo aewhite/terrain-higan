@@ -182,7 +182,7 @@ def test_resource_cli_controls_reach_upscaler_config(monkeypatch):
         "--device", "cuda:1", "--input-maps-per-batch", "1024",
         "--patches-per-batch", "128",
         "--input-map-loading-workers", "1", "--input-map-generation-batch-size", "64",
-        "--model-layer-specs", "c8/k3 c8/k3/d2 shuffle/2 c4/k3 c2/k3 c1/k1",
+        "--model-layer-specs", "c8/k5 c4/k3/d2 c2/k5 c1/k3",
     ])
     config = launch.call_args.args[0]
     assert config.device == "cuda:1"
@@ -190,7 +190,7 @@ def test_resource_cli_controls_reach_upscaler_config(monkeypatch):
     assert config.patches_per_batch == 128
     assert config.input_map_loading_workers == 1
     assert config.input_map_generation_batch_size == 64
-    assert config.model_layer_specs == "c8/k3 c8/k3/d2 shuffle/2 c4/k3 c2/k3 c1/k1"
+    assert config.model_layer_specs == "c8/k5 c4/k3/d2 c2/k5 c1/k3"
 
 
 @pytest.mark.parametrize("selected_count", [0, -1, 9])
@@ -231,7 +231,6 @@ def test_training_cli_forwards_tensorboard_options_and_reference_source(monkeypa
 
     monkeypatch.setattr(main, "setup_pytorch", Mock())
     monkeypatch.setattr(main, "train_zn_map_upscaler", Mock())
-    monkeypatch.setattr(main, "train_z0_generator", Mock())
     launch = Mock()
     monkeypatch.setattr(main.tensorboard_helpers, "start_tensorboard_detached", launch)
     arguments = ["--tensorboard-host", "127.0.0.1", "--tensorboard-port", "6013"]
@@ -241,24 +240,31 @@ def test_training_cli_forwards_tensorboard_options_and_reference_source(monkeypa
     source = source or "real"
     launch.assert_called_once_with(host="127.0.0.1", port=6013)
     assert [call.args[0].z_level for call in main.train_zn_map_upscaler.call_args_list] == list(range(1, 21))
-    assert main.train_z0_generator.call_args.kwargs["config"].reference_source == source
     assert all(call.args[0].reference_source == source for call in main.train_zn_map_upscaler.call_args_list)
-    assert all(call.args[0].refiner_path.parent.name == "latest"
-               for call in main.train_zn_map_upscaler.call_args_list if call.args[0].z_level > 10)
 
 
-def test_training_chain_forwards_refiner_checkpoint(monkeypatch, tmp_path):
-    from terrain_higan import main
+def test_tensorboard_prunes_to_25_runs_across_project_directories(tmp_path):
+    from terrain_higan.tensorboard_utils.tensorboard_helpers import prune_old_run_directories
 
-    monkeypatch.setattr(main, "setup_pytorch", Mock())
-    monkeypatch.setattr(main.tensorboard_helpers, "start_tensorboard_detached", Mock())
-    train = Mock()
-    monkeypatch.setattr(main, "train_zn_map_upscaler", train)
-    monkeypatch.setattr(main, "train_z0_generator", Mock())
-    checkpoint = tmp_path / "refiner.pt"
-    main.main(["--refiner-path", str(checkpoint)])
-    assert all(call.args[0].refiner_path == checkpoint
-               for call in train.call_args_list if call.args[0].z_level > 10)
+    runs = []
+    for index in range(30):
+        timestamp = f"20261124_1200{index:02}"
+        path = (tmp_path / f"zn_map_upscaler_z1_{timestamp}" if index % 2 == 0 else
+                tmp_path / "stochastic_patch_refiner/z1" / f"{timestamp}_123456")
+        path.mkdir(parents=True)
+        (path / "events.out.tfevents.test").touch()
+        runs.append(path)
+    manual_run = tmp_path / "comparison"
+    manual_run.mkdir()
+    (manual_run / "events.out.tfevents.test").touch()
+    other_artifacts = tmp_path / "patch_analysis_20261124_080000"
+    other_artifacts.mkdir()
+
+    prune_old_run_directories(str(tmp_path))
+
+    assert [path for path in runs if path.exists()] == runs[-25:]
+    assert manual_run.exists()
+    assert other_artifacts.exists()
 
 
 @pytest.mark.parametrize("arguments,overrides,expected_source,expected_destination", [

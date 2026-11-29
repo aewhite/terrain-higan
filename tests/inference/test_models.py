@@ -40,7 +40,7 @@ def test_z0_generator_uses_current_checkpoint_layout() -> None:
 
 
 def test_inference_upscaler_returns_elevation_only() -> None:
-    training_model = ZnUpscalerModel("c8/k3 c8/k3/d2 shuffle/2 c8/k3 c8/k3 c1/k1")
+    training_model = ZnUpscalerModel("c8/k5 c8/k3/d2 c8/k5 c1/k3")
     model = Upscaler(layers=upscaler_layers(training_model))
     output = model(torch.randn(2, 1, 16, 17), torch.randn(2, 4, 16, 17))
 
@@ -49,8 +49,8 @@ def test_inference_upscaler_returns_elevation_only() -> None:
 
 
 @pytest.mark.parametrize("layer_specs", [
-    "c8/k3 c8/k3/d2 shuffle/2 c4/k3 c2/k3 c1/k1",
-    "c8/k3 c8/k3/d2 shuffle/2 c4/k3 c3/k3 c2/k1 c1/k1",
+    "c8/k5 c4/k3/d2 c2/k5 c1/k3",
+    "c8/k5 c4/k3/d2 c3/k5 c1/k3",
 ])
 def test_inference_loader_preserves_current_checkpoint(tmp_path, layer_specs) -> None:
     training_model = ZnUpscalerModel(layer_specs=layer_specs).eval()
@@ -71,15 +71,17 @@ def test_inference_loader_preserves_current_checkpoint(tmp_path, layer_specs) ->
 
 
 def test_inference_loader_uses_complete_layer_metadata(tmp_path) -> None:
-    # Move the extra 1x1 feature layer before the last two 3x3 convolutions.
-    # Loading must obey the stored spec, including the convolution kernel order.
-    layer_specs = "c8/k3 c8/k3/d2 shuffle/2 c4/k1 c3/k3 c2/k3 c1/k1"
+    # Swap the first two kernels to verify the loader follows the checkpoint's layer order.
+    layer_specs = "c8/k3/d2 c4/k5 c3/k5 c1/k3"
     training = ZnUpscalerModel(layer_specs=layer_specs).eval()
     with torch.no_grad():
         training.log_pixel_step.fill_(-2.0)
-        training.residual_clipper.observe(torch.tensor([-0.1, 0.1]))
-        training.global_clipper.observe(torch.tensor([-0.05, 0.05]))
-        training.output_response.hs.fill_(0.3)
+        training.residual_clipper.min_x.fill_(-0.1)
+        training.residual_clipper.max_x.fill_(0.1)
+        training.global_clipper.min_x.fill_(-0.05)
+        training.global_clipper.max_x.fill_(0.05)
+        training.output_response.vs.fill_(0.7)
+        training.output_response.vh.fill_(2.5)
     path = tmp_path / "upscaler.safetensors"
     save_file(training.state_dict(), path, metadata={
         "layers": json.dumps(upscaler_layers(training)),
@@ -94,7 +96,7 @@ def test_inference_loader_uses_complete_layer_metadata(tmp_path) -> None:
 
 
 def test_inference_upscaler_matches_training_model() -> None:
-    training_model = ZnUpscalerModel(layer_specs="c8/k3 c8/k3/d2 shuffle/2 c8/k3 c8/k3 c1/k1").eval()
+    training_model = ZnUpscalerModel(layer_specs="c8/k5 c8/k3/d2 c8/k5 c1/k3").eval()
     inference_model = Upscaler(layers=upscaler_layers(training_model)).eval()
     inference_model.load_state_dict(training_model.state_dict())
     input_map = torch.randn(1, 1, 16, 17)
@@ -114,7 +116,7 @@ def test_weight_chain_uses_z0_calibration(tmp_path, monkeypatch, upscaler_normal
     from terrain_higan.projects.z0_generator.models import Z0Generator as TrainingZ0
 
     z0 = TrainingZ0()
-    upscaler = ZnUpscalerModel(layer_specs="c8/k3 c8/k3/d2 shuffle/2 c4/k3 c2/k3 c1/k1")
+    upscaler = ZnUpscalerModel(layer_specs="c8/k5 c4/k3/d2 c2/k5 c1/k3")
     base_path, upscaler_path = tmp_path / "base.safetensors", tmp_path / "upscaler.safetensors"
     save_file(z0.state_dict(), base_path, metadata={
         "stats": json.dumps(asdict(z0.stats)), "normalization": json.dumps(asdict(z0.normalization)),

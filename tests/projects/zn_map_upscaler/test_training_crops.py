@@ -11,7 +11,7 @@ from terrain_higan.constants import TERRAIN_STATS
 from terrain_higan.projects.z0_generator.export import EXPORT_MINIMUM_INPUT_SIZE, Z0GeneratorExportModule
 from terrain_higan.projects.z0_generator.models import Z0Generator
 from terrain_higan.projects.zn_map_upscaler.geometry import center_crop
-from terrain_higan.projects.zn_map_upscaler.models import ReferenceClipper, ZnPatchCritic, ZnUpscalerModel
+from terrain_higan.projects.zn_map_upscaler.models import ZnPatchCritic, ZnUpscalerModel
 from terrain_higan.projects.zn_map_upscaler.stages import (
     MaterializedInputMapStage,
     ZnUpscalerStepData,
@@ -21,18 +21,6 @@ from terrain_higan.projects.zn_map_upscaler.stages import (
 )
 from terrain_higan.training import TrainingContext
 from terrain_higan.training.patch_hyperplanes import RandomHyperplanes, sorted_hyperplane_loss
-
-
-def test_reference_clipper_keeps_lifetime_extremes_and_inward_gradients():
-    clipper = ReferenceClipper()
-    clipper.observe(torch.tensor([-4.0, 2.0]))
-    clipper.observe(torch.tensor([-2.0, 5.0]))
-    clipper.observe(torch.tensor([-1.0, 1.0]))
-    values = torch.tensor([-5.0, -5.0, 0.0, 6.0, 6.0], requires_grad=True)
-    clipped = clipper(values)
-    torch.testing.assert_close(clipped, torch.tensor([-4.0, -4.0, 0.0, 5.0, 5.0]))
-    clipped.backward(torch.tensor([-1.0, 1.0, 1.0, -1.0, 1.0]))
-    torch.testing.assert_close(values.grad, torch.tensor([-1.0, 0.0, 1.0, 0.0, 1.0]))
 
 
 class ZnUpscalerTrainingCropsTest(unittest.TestCase):
@@ -78,7 +66,9 @@ class ZnUpscalerTrainingCropsTest(unittest.TestCase):
         self.assertTrue(all(height <= 64 and width <= 64 for height, width in z0_tile_shapes))
         for z_level in (1, 20):
             with self.subTest(z_level=z_level):
-                model = ZnUpscalerModel(layer_specs="c8/k3 c8/k3/d2 shuffle/2 c4/k3 c2/k3 c1/k1").double().eval()
+                model = ZnUpscalerModel(
+                    layer_specs="c8/k5 c4/k3/d2 c2/k5 c1/k3", preserve_parent_mean=z_level > 10,
+                ).double().eval()
                 input_map = torch.randn(2, 1, 43, 75, dtype=torch.double) * 0.01
                 noise = torch.randn(2, 4, 43, 75, dtype=torch.double)
                 tile_shapes = []
@@ -128,7 +118,7 @@ class ZnUpscalerTrainingCropsTest(unittest.TestCase):
                     torch.testing.assert_close(metric, crop[:, halo:halo+metric_size, halo:halo+metric_size])
                 np.testing.assert_array_equal(np.load(source / "maps_000000.npy"), maps)
 
-                model = ZnUpscalerModel(layer_specs="c8/k3 c8/k3/d2 shuffle/2 c4/k3 c2/k3 c1/k1").double()
+                model = ZnUpscalerModel(layer_specs="c8/k5 c4/k3/d2 c2/k5 c1/k3").double()
                 full_maps = torch.from_numpy(maps[selected.numpy()]).double()
                 full_noise = torch.randn(2, 4, 32, 35, dtype=torch.double)
                 cropped_noise = torch.stack([
@@ -159,9 +149,7 @@ class ZnUpscalerTrainingCropsTest(unittest.TestCase):
                 values = torch.full((1, 1, 10, 12), 100.0)
                 values[..., 2:8, 3:9] = torch.linspace(-0.4, 0.7, 36).reshape(6, 6)
                 self.values = torch.nn.Parameter(values)
-                self.global_clipper = ReferenceClipper()
-                self.residual_clipper = ReferenceClipper()
-                self.log_pixel_step = torch.nn.Parameter(torch.tensor(0.0))
+                self.register_buffer("log_pixel_step", torch.tensor(0.0))
 
             def forward(self, input_map, noise):
                 residuals = self.values.expand(input_map.shape[0], -1, -1, -1)
@@ -187,8 +175,9 @@ class ZnUpscalerTrainingCropsTest(unittest.TestCase):
             critic_optimizer=torch.optim.SGD(critic.parameters(), lr=0.0),
             probes=probes,
             patch_size=4, patches_per_batch=2,
-            hyperplane_loss_weight=0.7, raw_moments_loss_weight=0.0,
+            hyperplane_loss_weight=0.7,
             critic_center_loss_weight=1., critic_l1_loss_weight=0.01, parent_mean_loss_weight=0.1,
+            residual_geometric_mean=0.5,
         )
         with patch("torch.randint", return_value=torch.ones(2, dtype=torch.long)):
             stage.run(TrainingContext(step_number=1, step_data=data))
@@ -206,7 +195,7 @@ class ZnUpscalerTrainingCropsTest(unittest.TestCase):
             + 0.1 * data.generator_parent_mean_loss,
         )
         block_means = F.avg_pool2d(expected_residuals * 0.3, 2, 2)
-        torch.testing.assert_close(data.generator_parent_mean_loss, block_means.square().mean() / 0.5)
+        torch.testing.assert_close(data.generator_parent_mean_loss, (block_means / 0.5).square().mean())
         self.assertEqual(len(gradients), 1)
         gradient = gradients[0].clone()
         self.assertGreater(gradient[..., 3:7, 4:8].abs().sum().item(), 0)
@@ -215,14 +204,14 @@ class ZnUpscalerTrainingCropsTest(unittest.TestCase):
         # The mock output multiplies by 0.3 and the loss averages nine 2×2 blocks.
         expected_gradient[..., 2:8, 3:9] = (
             block_means[:1].repeat_interleave(2, -2).repeat_interleave(2, -1)
-            * (0.1 * 0.3 * 2 / (36 * 0.5))
+            * (0.1 * 0.3 * 2 / (36 * 0.5**2))
         )
         expected_gradient[..., 3:7, 4:8] = 0
         torch.testing.assert_close(gradient, expected_gradient, rtol=2e-6, atol=1e-5)
 
-    def test_nearest_crop_diagnostics_align_with_the_metric_parent(self):
+    def test_crop_diagnostics_align_with_the_metric_parent(self):
         torch.manual_seed(7)
-        model = ZnUpscalerModel(layer_specs="c8/k3 c8/k3/d2 shuffle/2 c4/k3 c2/k3 c1/k1")
+        model = ZnUpscalerModel(layer_specs="c8/k5 c4/k3/d2 c2/k5 c1/k3")
         data = ZnUpscalerStepData()
         data.input_map = torch.randn(2, 1, 16, 16) * 0.01
         data.input_metric_patches = center_crop(data.input_map, 6)
@@ -231,10 +220,10 @@ class ZnUpscalerTrainingCropsTest(unittest.TestCase):
         data.output_map = center_crop(output, 12).detach()
         for name in (
             "generator_loss", "generator_adversarial_loss", "generator_hyperplane_loss",
-            "log_pixel_step", "log_pixel_step_loss", "raw_moments_loss",
-            "raw_output", "real_normalized", "real_normalization_loss", "critic_loss",
-            "generator_parent_mean_loss",
-            "critic_adversarial_loss", "critic_center_loss", "critic_l1_loss",
+            "log_pixel_step",
+            "raw_output", "real_normalized", "critic_loss",
+            "generator_parent_mean_mse", "generator_parent_mean_loss", "generator_parent_mean_contribution",
+            "critic_adversarial_loss", "critic_center_loss", "critic_l1_loss", "critic_interpolation_loss",
         ):
             setattr(data, name, torch.tensor(0.0))
         writer = Mock()

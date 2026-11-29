@@ -77,7 +77,7 @@ def generate_maps(
         mode,
         device,
     )
-    existing_samples = _prepare_output_dir(output_dir, mode, map_size)
+    existing_samples = _prepare_output_dir(output_dir, mode, map_size) if mode == "append" else 0
     if existing_samples >= total_samples:
         return existing_samples
 
@@ -91,6 +91,8 @@ def generate_maps(
         model = load_zn_map_upscaler(model_path).to(device).eval()
         source = MapBatchSource(source_dir, map_size=map_size, start_sample=existing_samples)
 
+    if mode == "rebuild":
+        _prepare_output_dir(output_dir, mode, map_size)
     output_dir.mkdir(parents=True, exist_ok=True)
     remaining_samples = total_samples - existing_samples
     batch_number = _next_batch_number(output_dir)

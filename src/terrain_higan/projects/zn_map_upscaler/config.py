@@ -1,6 +1,7 @@
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+import math
 
 from terrain_higan.constants import DEFAULT_HYPERPLANE_LOSS_WEIGHT
 from terrain_higan.etopo.dataloader import DEFAULT_ETOPO_BASE_DIR
@@ -58,16 +59,15 @@ class ZnUpscalerConfig:
     profile_stacks: bool = False
     profile_only: bool = False
     # Model, optimizer, and loss settings are configured together for each run.
-    model_layer_specs: str = "c256/k3 c256/k3/d2 shuffle/2 c64/k3 c16/k3 c4/k1 c1/k1"
+    model_layer_specs: str = "c128/k5 c128/k3/d2 c64/k5 c32/k3 c16/k1 c4/k1 c1/k1"
     learning_rate: float = 1e-4
     adam_betas: tuple[float, float] = (0.0, 0.9)
     generator_hyperplane_loss_weight: float = DEFAULT_HYPERPLANE_LOSS_WEIGHT
-    scalar_learning_rate: float = 1e-3
-    raw_moments_loss_weight: float = 1.0
-    real_normalization_loss_weight: float = 1.0
-    generator_parent_mean_loss_weight: float = 1.0
+    generator_parent_mean_loss_weight: float = 0.10
+    preserve_parent_mean: bool = False
     critic_center_loss_weight: float = 1.0
     critic_l1_loss_weight: float = 0.01
+    critic_interpolation_loss_weight: float = 1.0
     base_dir: Path = DEFAULT_ETOPO_BASE_DIR
     reference_source: str = "real"
     patch_generator_path: Path | None = None
@@ -95,6 +95,8 @@ class ZnUpscalerConfig:
     z0_minimum_noise_size: int = Z0_MINIMUM_NOISE_SIZE
 
     def __post_init__(self) -> None:
+        if not 1 <= self.z_level <= len(Z_LEVEL_CONFIGS):
+            raise ValueError(f"z_level must be in 1..{len(Z_LEVEL_CONFIGS)}, got {self.z_level}")
         if self.reference_source not in ("frozen", "real"):
             raise ValueError("reference_source must be 'frozen' or 'real'")
         if self.patch_generator_path is None:
@@ -102,13 +104,12 @@ class ZnUpscalerConfig:
                                / f"z{self.z_level}" / "latest/generator.pt")
         if self.refiner_path is None:
             object.__setattr__(self, "refiner_path", self.model_dir.parent
-                               / "stochastic_patch_refiner/latest/generator.pt")
+                               / "stochastic_patch_refiner" / f"z{self.dataset_z_level}" / "latest/generator.pt")
         if min(self.generator_hyperplane_loss_weight, self.generator_parent_mean_loss_weight,
-               self.critic_center_loss_weight, self.critic_l1_loss_weight, self.real_normalization_loss_weight,
-               self.raw_moments_loss_weight) < 0:
+               self.critic_center_loss_weight, self.critic_l1_loss_weight) < 0:
             raise ValueError("Loss weights must be nonnegative")
-        if self.scalar_learning_rate <= 0:
-            raise ValueError("scalar_learning_rate must be positive")
+        if not math.isfinite(self.critic_interpolation_loss_weight) or self.critic_interpolation_loss_weight < 0:
+            raise ValueError("critic_interpolation_loss_weight must be nonnegative and finite")
         if self.patch_mean_pdf_path is None:
             object.__setattr__(self, "patch_mean_pdf_path", self.analysis_dir / f"z{self.z_level}" / "patch_mean_pdf.pt")
         if self.input_map_loading_workers <= 0:
@@ -128,8 +129,6 @@ class ZnUpscalerConfig:
                 raise ValueError("profile wait/warmup steps must be non-negative and active steps positive")
             if self.num_steps < self.profile_total_steps:
                 raise ValueError("num_steps must cover the complete profiling window")
-        if not 1 <= self.z_level <= len(Z_LEVEL_CONFIGS):
-            raise ValueError(f"z_level must be in 1..{len(Z_LEVEL_CONFIGS)}, got {self.z_level}")
         if self.patch_size % 2:
             raise ValueError("target patch size must be even")
         if (
@@ -198,10 +197,6 @@ class ZnUpscalerConfig:
     @property
     def model_run_dir(self) -> Path:
         return self.model_dir / self.level_name / self.run_dir.name
-
-    @property
-    def scalar_cache_path(self) -> Path:
-        return self.model_dir / self.level_name / "response_scalars.json"
 
     @property
     def model_path(self) -> Path:

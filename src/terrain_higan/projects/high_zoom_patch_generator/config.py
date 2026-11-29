@@ -13,7 +13,7 @@ class HighZoomConfig:
     device: str = "cuda:0"
     predecessor_dir: Path | None = None
     source_map_size: int = 32
-    refiner_path: Path = DEFAULT_MODELS_DIR / "stochastic_patch_refiner/latest/generator.pt"
+    refiner_path: Path = DEFAULT_MODELS_DIR / "stochastic_patch_refiner/z10/latest/generator.pt"
     patches_per_batch: int = 256
     candidates_per_batch: int = 4096
     calibration_samples: int = 16384

@@ -29,9 +29,10 @@ def comparison_values(parent, real, first, second, *, parent_std=None):
     )
 
 
-def comparison_images(parent, real, first, second, *, normalization, parent_std=None):
+def comparison_images(parent, real, first, second, *, normalization, parent_std=None, critic_scores=None):
     """Render local elevations and signed detail with scales labeled in meters."""
     values = comparison_values(parent, real, first, second, parent_std=parent_std)
+    scores = critic_scores.detach().cpu().tolist() if critic_scores is not None else None
     images = {}
     for name, key, titles, cmap in (
         ("local_comparison", "local", ("Parent (nearest)", "Real", "Generated A", "Generated B"), "gray"),
@@ -50,6 +51,9 @@ def comparison_images(parent, real, first, second, *, normalization, parent_std=
                 axis.set_yticks([])
                 if row == 0:
                     axis.set_title(title, fontsize=10)
+                score_column = column - (key == "local")
+                if scores is not None and score_column >= 0:
+                    axis.set_xlabel(f"Critic {scores[row][score_column]:+.3g}", fontsize=9)
             mean_m = values["mean"][row].item() * normalization["std_m"] + normalization["mean_m"]
             span_m = values[f"{key}_span"][row].item() * normalization["std_m"]
             axes[row, 0].set_ylabel(f"Mean {mean_m:.1f} m\nRange ±{span_m:.3g} m",

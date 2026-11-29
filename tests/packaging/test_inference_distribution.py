@@ -51,7 +51,7 @@ class DistributionTests(unittest.TestCase):
             save_file(z0.state_dict(), weights / release.WEIGHT_PATHS[0], metadata={
                 "normalization": json.dumps(asdict(z0.normalization)),
             })
-            z1 = ZnUpscalerModel("c4/k3 c4/k3/d2 shuffle/2 c2/k3 c2/k3 c1/k1")
+            z1 = ZnUpscalerModel("c4/k5 c2/k3/d2 c2/k5 c1/k3")
             save_file(z1.state_dict(), weights / release.WEIGHT_PATHS[1], metadata={"layers": json.dumps(upscaler_layers(z1))})
             stage = root / "stage"
             stage.mkdir()

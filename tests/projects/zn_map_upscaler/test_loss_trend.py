@@ -1,12 +1,16 @@
+import json
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import torch
+from safetensors import safe_open
 
+from terrain_higan.projects.zn_map_upscaler import train
 from terrain_higan.projects.zn_map_upscaler.config import ZnUpscalerConfig
 from terrain_higan.projects.zn_map_upscaler.profiling import run_training_loop
+from terrain_higan.projects.zn_map_upscaler.save import load_zn_map_upscaler
 from terrain_higan.projects.zn_map_upscaler.stages import (
     ZnUpscalerLossTrendStage,
     ZnUpscalerStepData,
@@ -19,16 +23,87 @@ class LossStage:
         self._losses = losses
 
     def run(self, context):
-        critic_loss, generator_loss = self._losses[context.step_number - 1]
-        context.step_data.critic_loss = torch.tensor(critic_loss, requires_grad=True)
-        context.step_data.generator_adversarial_loss = torch.tensor(
-            generator_loss, requires_grad=True,
-        )
+        hyperplane, parent_mean = self._losses[context.step_number - 1]
+        context.step_data.generator_hyperplane_loss = torch.tensor(hyperplane, requires_grad=True)
+        context.step_data.generator_parent_mean_loss = torch.tensor(parent_mean, requires_grad=True)
+
+
+def test_training_exports_last_qualifying_generator_checkpoint(tmp_path, monkeypatch, write_calibration):
+    config = ZnUpscalerConfig(
+        device="cpu", num_steps=50_009, minimum_steps=50_009, loss_lookback_steps=10_000,
+        critic_interpolation_loss_weight=0.0,
+        model_dir=tmp_path / "models", base_dir=tmp_path, analysis_dir=tmp_path, patch_mean_pdf_path=tmp_path / "pdf.pt",
+        model_layer_specs="c8/k5 c4/k3/d2 c2/k5 c1/k3",
+    )
+    object.__setattr__(config, "run_dir", tmp_path / "run")
+    config.run_dir.mkdir()
+    config.patch_mean_pdf_path.touch()
+    for name in (
+        "_discover_shards", "_probe_model_save", "analyze_training_input_maps",
+        "SummaryWriter", "MaterializedInputMapStage", "PatchLoaderStage", "SelectRealPatchesStage",
+        "ZnUpscalerTensorBoardStage", "ZnUpscalerLargeMapPreviewStage", "materialize_trained_maps",
+    ):
+        monkeypatch.setattr(train, name, Mock())
+    write_calibration(config)
+    monkeypatch.setattr(train, "load_patch_mean_pdf", lambda *args, **kwargs: torch.ones(2, 2))
+    # The first two steps are too early. Later scores include one exactly at
+    # the 5% threshold, smaller gains, and a non-finite score.
+    scores = (10., 20., 100., 97., 95., float("nan"), 94., 90., 89., 98., 89., 89.)
+
+    def train_stage(model, checkpoint, **kwargs):
+        class Stage:
+            def run(self, context):
+                step = context.step_number
+                context.step_data.generator_hyperplane_loss = torch.tensor(1.)
+                parent_mse = torch.tensor(scores[step - 49_998])
+                context.step_data.generator_parent_mean_loss = parent_mse
+                with torch.no_grad():
+                    model._network[-1].bias.fill_(step - 50_000)
+                checkpoint.consider(step, parent_mse)
+
+        return Stage()
+
+    def run_from_near_checkpoint(loop, config, **kwargs):
+        loop.context.step_number = 49_997
+        run_training_loop(loop, config, **kwargs)
+
+    saved_steps = []
+    save_checkpoint = train.save_zn_map_upscaler_checkpoint
+
+    def record_checkpoint(model, path, step, score):
+        save_checkpoint(model, path, step, score)
+        saved_steps.append((step, score))
+
+    monkeypatch.setattr(train, "ZnUpscalerTrainStage", train_stage)
+    monkeypatch.setattr(train, "run_training_loop", run_from_near_checkpoint)
+    monkeypatch.setattr(train, "save_zn_map_upscaler_checkpoint", record_checkpoint)
+    export = Mock(return_value=(config.model_path, config.pt2_path, config.onnx_path))
+    monkeypatch.setattr(train, "save_zn_map_upscaler", export)
+
+    train.train_zn_map_upscaler(config)
+
+    assert saved_steps == [(50_000, 100.), (50_002, 95.), (50_005, 90.)]
+    export.assert_called_once()
+    exported_model = export.call_args.args[0]
+    snapshot_path = config.model_run_dir / "best_generator.safetensors"
+    snapshot = load_zn_map_upscaler(snapshot_path)
+    assert snapshot._network[-1].bias.item() == 5.
+    with safe_open(snapshot_path, framework="pt") as checkpoint_file:
+        metadata = checkpoint_file.metadata()
+    assert int(metadata["step"]) == 50_005
+    assert float(metadata["parent_mean_mse"]) == 90.
+    for name, saved_tensor in snapshot.state_dict().items():
+        torch.testing.assert_close(exported_model.state_dict()[name], saved_tensor, rtol=0, atol=0)
+    state = json.loads((config.model_run_dir / "training_state.json").read_text())
+    assert state == {"steps": 50_009, "stopped_early": False, "export_step": 50_005, "export_parent_mean_mse": 90.}
+    train.materialize_trained_maps.assert_called_once()
 
 
 class ZnUpscalerLossTrendTest(unittest.TestCase):
     def run_losses(self, losses, lookback_steps=4, minimum_steps=0):
-        trend = ZnUpscalerLossTrendStage(lookback_steps, minimum_steps=minimum_steps)
+        trend = ZnUpscalerLossTrendStage(
+            lookback_steps, minimum_steps=minimum_steps,
+        )
         loop = TrainingLoop([LossStage(losses), trend], ZnUpscalerStepData, len(losses))
         config = ZnUpscalerConfig(
             num_steps=len(losses), loss_lookback_steps=lookback_steps,
@@ -39,7 +114,7 @@ class ZnUpscalerLossTrendTest(unittest.TestCase):
         return loop, trend
 
     def test_either_improvement_keeps_training(self):
-        for second_window in ((2.0, 2.0), (0.0, 0.0), (2.0, 0.0)):
+        for second_window in ((0.0, 2.0), (0.0, 0.0), (2.0, 0.0)):
             with self.subTest(second_window=second_window):
                 losses = [(1.0, 1.0)] * 4 + [second_window] * 4 + [(1.0, 1.0)]
                 loop, trend = self.run_losses(losses)
@@ -47,7 +122,7 @@ class ZnUpscalerLossTrendTest(unittest.TestCase):
                 self.assertTrue(trend.should_continue(loop.context))
 
     def test_neither_improvement_stops_at_window_boundary(self):
-        for second_window in ((1.0, 1.0), (0.0, 2.0), (1.0, 2.0), (0.0, 1.0)):
+        for second_window in ((1.0, 1.0), (2.0, 2.0), (1.0, 2.0), (2.0, 1.0)):
             with self.subTest(second_window=second_window):
                 loop, trend = self.run_losses(
                     [(1.0, 1.0)] * 4 + [second_window] * 4 + [(2.0, 0.0)] * 4,
@@ -57,17 +132,16 @@ class ZnUpscalerLossTrendTest(unittest.TestCase):
 
     def test_noisy_window_means_override_last_step_direction(self):
         loop, trend = self.run_losses(
-            [(0.0, 0.0)] * 4
-            + [(10.0, 10.0)] * 3 + [(-20.0, 20.0)]
+            [(1.0, 1.0)] * 4
+            + [(2.0, 2.0)] * 3 + [(0.0, 0.0)]
             + [(0.0, 0.0)],
         )
-        self.assertEqual(loop.context.step_number, 9)
-        self.assertTrue(trend.should_continue(loop.context))
-        self.assertEqual(trend._previous_means, (2.5, 12.5))
+        self.assertEqual(loop.context.step_number, 8)
+        self.assertFalse(trend.should_continue(loop.context))
 
-    def test_each_window_compares_to_immediately_previous_window(self):
-        losses = [(1.0, 1.0)] * 4 + [(2.0, 0.0)] * 4 + [(1.5, 0.5)] * 4
-        loop, trend = self.run_losses(losses + [(3.0, -1.0)] * 4)
+    def test_each_loss_compares_to_its_own_best_completed_window(self):
+        losses = [(1.0, 3.0)] * 4 + [(3.0, 1.0)] * 4 + [(2.0, 2.0)] * 4
+        loop, trend = self.run_losses(losses + [(0.0, 0.0)] * 4)
         self.assertEqual(loop.context.step_number, 12)
         self.assertFalse(trend.should_continue(loop.context))
         self.assertTrue(all(not total.requires_grad for total in trend._sums.values()))

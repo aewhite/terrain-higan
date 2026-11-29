@@ -25,6 +25,17 @@ The archive needs `z0_generator/latest/generator.onnx` and its `metadata.json`,
 plus `zn_map_upscaler/z1/latest/upscaler.onnx` through `z10`,
 `zn_map_upscaler/z11s/latest/upscaler.onnx` through `z20s/latest/upscaler.onnx`, and each level's `dataset_stats.json`.
 
+## 2D map relief
+
+The map starts in **Elevation**, with green lowlands, brown highlands, pale
+peaks, and blue depth tints. **Terrain** uses muted land and ocean colors.
+Both palettes blend broad landforms with finer slopes and use 6× vertical
+exaggeration for lighting at the current sample spacing. Elevation follows the
+[Terrain Diffusion relief renderer](https://github.com/xandergos/terrain-diffusion/blob/master/terrain_diffusion/inference/relief_map.py)
+and the published figure's row orientation. The Elevation palette uses a fixed
+range from sea level to 9,000 m on land and a fixed depth scale at sea.
+Elevation readouts use the original heights.
+
 ## Globe viewer
 
 Open `/src/terrain_higan/demos/web/globe.html` on the same server for the 3D
@@ -76,12 +87,11 @@ with the planar model’s 524 km. S2 cells vary in area and local sample spacing
 The projection follows [Google S2’s coordinate transforms](https://github.com/google/s2geometry/blob/master/src/s2/s2coords.h),
 with the axes rotated to the renderer’s Y-up convention.
 
-Globe lighting uses a local sun 45° above the tangent plane, from the upper left
-relative to the view. Latitude and camera altitude do not change that local
-elevation. Terrain heights and normals are not smoothed for lighting.
-The flat viewer also computes hillshade directly from unblurred elevation samples.
-Its height gradients use each zoom level's sample spacing in meters, so the same
-physical slope receives the same lighting across zoom levels (512 m spacing at z10).
+Globe lighting uses a local sun 45° above the tangent plane. In orbit,
+**Elevation** uses upper-right light and shades the terrain slopes at 6× their
+true scale. It shares the 2D map's fixed elevation palette. The relief control
+sets the geometry scale separately. Other palettes use
+upper-left light, and walking shades the terrain at its displayed scale.
 
 Model levels are independent of mesh subdivision. Canonical center samples have
 cross-face halos, globe-specific Philox noise, and a fixed four-sample overlap
@@ -269,9 +279,9 @@ own measured residual scale and stats-derived fixed bounds, initialized from the
 declared units; the worker converts its z0-normalized output into meters
 before caching, rendering, or walking.
 Super-level residual statistics compare each generated reference with its
-nearest-upscaled 5x5 parent. All z1 through z20 generators use nearest-neighbor parent upsampling and add
-the learned residual directly. Responsive clipping applies fixed dataset-derived
-residual and pixel bounds; no slope-based interpolation is added.
+nearest-upscaled 5x5 parent. New z1 through z20 exports use bilinear parent
+upsampling and add the learned residual directly. Responsive clipping applies
+fixed dataset-derived residual and pixel bounds.
 
 Zoom changes reuse cached model tiles, with one filtered draw for fractional scales.
 Small pans crop the existing native-pixel mosaic instead of rebuilding it, and

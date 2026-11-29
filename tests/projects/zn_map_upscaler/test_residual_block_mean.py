@@ -5,7 +5,6 @@ import torch
 import torch.nn.functional as F
 
 from terrain_higan.constants import TERRAIN_STATS
-from terrain_higan.models.upscaling import upscale_input_map_2x
 from terrain_higan.projects.zn_map_upscaler.models import ZnUpscalerModel
 from terrain_higan.projects.zn_map_upscaler.stages import (
     ZnUpscalerStepData,
@@ -33,7 +32,7 @@ class ParentMeanTest(unittest.TestCase):
         self.assertIsNone(parents.grad)
 
     def test_rectangular_output_alignment_and_meter_diagnostics(self) -> None:
-        model = ZnUpscalerModel(layer_specs="c8/k3 c8/k3/d2 shuffle/2 c4/k3 c2/k3 c1/k1")
+        model = ZnUpscalerModel(layer_specs="c8/k5 c4/k3/d2 c2/k5 c1/k3")
         with torch.no_grad():
             for name, parameter in model.named_parameters():
                 if "clipper" not in name:
@@ -44,11 +43,12 @@ class ParentMeanTest(unittest.TestCase):
         _, residuals, output_map = model(input_map, torch.zeros(1, 4, 12, 15)).split(1, dim=1)
         parent_map = input_map[..., 4:-4, 4:-4]
         learned_residual = model.output_response(torch.tensor(1.0))
-        expected_parent = upscale_input_map_2x(input_map)[..., 8:-8, 8:-8]
-        reference_parent = expected_parent
-        expected_residuals = learned_residual + (expected_parent - reference_parent)
+        expected_parent = F.interpolate(
+            input_map, scale_factor=2, mode="bilinear", align_corners=False,
+        )[..., 8:-8, 8:-8]
+        expected_residuals = learned_residual.expand_as(residuals)
         torch.testing.assert_close(residuals, expected_residuals, rtol=0, atol=0)
-        expected_output = reference_parent + expected_residuals
+        expected_output = expected_parent + expected_residuals
         expected_drift = F.avg_pool2d(expected_output, 2, 2) - parent_map
         torch.testing.assert_close(F.avg_pool2d(output_map, 2, 2) - parent_map, expected_drift, atol=1e-8, rtol=1e-4)
         torch.testing.assert_close(
@@ -63,10 +63,10 @@ class ParentMeanTest(unittest.TestCase):
         data.output_map = output_map.detach()
         for name in (
                 "generator_loss", "generator_adversarial_loss", "generator_hyperplane_loss",
-                "log_pixel_step", "log_pixel_step_loss",
-                "raw_output", "real_normalized", "real_normalization_loss", "critic_loss",
-                "generator_parent_mean_loss", "raw_moments_loss",
-                "critic_adversarial_loss", "critic_center_loss", "critic_l1_loss",
+                "log_pixel_step",
+                "raw_output", "real_normalized", "critic_loss",
+                "generator_parent_mean_mse", "generator_parent_mean_loss", "generator_parent_mean_contribution",
+                "critic_adversarial_loss", "critic_center_loss", "critic_l1_loss", "critic_interpolation_loss",
         ):
             setattr(data, name, torch.tensor(0.0))
         writer = Mock()
@@ -79,5 +79,3 @@ class ParentMeanTest(unittest.TestCase):
         drift_meters = (F.avg_pool2d(data.output_map, 2, 2) - parent_map) * TERRAIN_STATS[0].elevation_std_m
         self.assertEqual(values["consistency/output_parent_drift_meters_mean"], drift_meters.mean().item())
         self.assertEqual(values["consistency/output_parent_drift_meters_rms"], drift_meters.square().mean().sqrt().item())
-        self.assertAlmostEqual(values["consistency/output_parent_drift_meters_mean"],
-                               values["residuals/block_mean_meters_mean"], places=3)

@@ -13,6 +13,7 @@ from onnx.reference import ReferenceEvaluator
 from safetensors.torch import load_file
 
 from terrain_higan.dataset_stats import load_elevation_normalization
+from terrain_higan.inference.weights import load_upscaler
 from terrain_higan.projects.zn_map_upscaler.config import ZnUpscalerConfig
 from terrain_higan.projects.zn_map_upscaler.models import ZnUpscalerModel
 from terrain_higan.projects.zn_map_upscaler.save import load_zn_map_upscaler, save_zn_map_upscaler, upscaler_layers
@@ -24,21 +25,24 @@ pytestmark = pytest.mark.export
 class ZnUpscalerExportTest(unittest.TestCase):
     def test_export_preserves_artifacts_interfaces_and_live_model(self) -> None:
         for z_level, layer_specs in (
-            (1, "c8/k3 c8/k3/d2 shuffle/2 c4/k3 c2/k3 c1/k1"),
-            (11, "c8/k3 c8/k3/d2 shuffle/2 c4/k1 c3/k3 c2/k3 c1/k1"),
+            (1, ZnUpscalerConfig().model_layer_specs),
+            (11, "c8/k3/d2 c4/k5 c3/k5 c1/k3"),
         ):
             with self.subTest(z_level=z_level), TemporaryDirectory() as directory:
-                model = ZnUpscalerModel(layer_specs=layer_specs)
+                config = ZnUpscalerConfig(z_level=z_level, model_dir=Path(directory))
+                model = ZnUpscalerModel(layer_specs=layer_specs, preserve_parent_mean=config.super_scaler)
                 with torch.no_grad():
                     model.log_pixel_step.fill_(-2.0)
-                    model.residual_clipper.observe(torch.tensor([-0.1, 0.1]))
-                    model.global_clipper.observe(torch.tensor([-0.05, 0.05]))
-                    model.output_response.hs.fill_(0.3)
+                    model.residual_clipper.min_x.fill_(-0.1)
+                    model.residual_clipper.max_x.fill_(0.1)
+                    model.global_clipper.min_x.fill_(-0.05)
+                    model.global_clipper.max_x.fill_(0.05)
+                    model.output_response.vs.fill_(0.7)
+                    model.output_response.vh.fill_(2.5)
                 for parameter in model.parameters():
                     parameter.grad = torch.full_like(parameter, 0.01)
                 original = {name: tensor.detach().clone() for name, tensor in model.state_dict().items()}
                 gradients = [parameter.grad.clone() for parameter in model.parameters()]
-                config = ZnUpscalerConfig(z_level=z_level, model_dir=Path(directory))
                 paths = save_zn_map_upscaler(model, config)
                 self.assertEqual(paths, (config.model_path, config.pt2_path, config.onnx_path))
                 self.assertEqual([path.name for path in paths], ["upscaler.safetensors", "upscaler.pt2", "upscaler.onnx"])
@@ -58,15 +62,20 @@ class ZnUpscalerExportTest(unittest.TestCase):
                     metadata = checkpoint.metadata()
                     self.assertNotIn("layer_specs", metadata)
                     layers = json.loads(metadata["layers"])
-                    self.assertEqual(layers[2]["options"]["dilation"], [2, 2])
-                    self.assertEqual(layers[4], {"type": "PixelShuffle", "options": {"upscale_factor": 2}})
+                    convolutions = [layer["options"] for layer in layers if layer["type"] == "Conv2d"]
+                    self.assertEqual(len(convolutions), len(layer_specs.split()))
+                    self.assertEqual(convolutions[0]["in_channels"], 6)
+                    self.assertEqual(convolutions[-1]["in_channels"], convolutions[-2]["out_channels"] + 6)
+                    self.assertIn([2, 2], [layer["dilation"] for layer in convolutions])
                     self.assertNotIn("baseline_mode", checkpoint.metadata())
                     self.assertNotIn("normalization", checkpoint.metadata())
                 self.assertEqual(saved.keys(), original.keys())
                 for name, tensor in saved.items():
                     torch.testing.assert_close(tensor, original[name], rtol=0, atol=0)
                 loaded = load_zn_map_upscaler(paths[0])
+                portable = load_upscaler(paths[0])
                 self.assertEqual(upscaler_layers(loaded), upscaler_layers(model))
+                self.assertEqual(loaded.preserve_parent_mean, config.super_scaler)
                 torch.testing.assert_close(loaded.log_pixel_step, model.log_pixel_step)
                 self.assertFalse(loaded.training)
                 exported = torch.export.load(paths[1]).module()
@@ -84,6 +93,13 @@ class ZnUpscalerExportTest(unittest.TestCase):
                     with torch.inference_mode():
                         expected = loaded(input_map, noise)
                         torch.testing.assert_close(exported(input_map, noise), expected)
-                        torch.testing.assert_close(model(input_map, noise)[:, 2:3], expected, rtol=0, atol=0)
+                        torch.testing.assert_close(portable(input_map, noise), expected)
+                        training = model(input_map, noise)
+                        torch.testing.assert_close(training[:, -1:], expected, rtol=0, atol=0)
+                        if config.super_scaler:
+                            for output in (expected, training[:, 2:3]):
+                                torch.testing.assert_close(
+                                    torch.nn.functional.avg_pool2d(output, 2), input_map[..., 4:-4, 4:-4],
+                                )
                     actual = evaluator.run(None, {"input_map": input_map.numpy(), "noise": noise.numpy()})[0]
                     np.testing.assert_allclose(actual, expected.numpy(), rtol=1e-4, atol=1e-6)

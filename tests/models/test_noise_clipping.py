@@ -20,7 +20,7 @@ def test_models_clip_noise_inputs_to_the_supported_range() -> None:
     upscaler_noise = torch.full((1, 4, 16, 16), 6.0)
     expected_upscaler_noise = upscaler_noise.clamp(-5.0, 5.0)
 
-    map_upscaler = ZnUpscalerModel(layer_specs="c8/k3 c8/k3/d2 shuffle/2 c8/k3 c8/k3 c1/k1")
+    map_upscaler = ZnUpscalerModel(layer_specs="c8/k5 c8/k3/d2 c8/k5 c1/k3")
     assert torch.equal(
         map_upscaler(input_map, upscaler_noise)[:, 1:2],
         map_upscaler(input_map, expected_upscaler_noise)[:, 1:2],

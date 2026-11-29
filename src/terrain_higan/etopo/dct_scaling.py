@@ -5,17 +5,19 @@ import numpy as np
 import torch
 
 from terrain_higan.dataset_stats import load_dct_log_magnitude_shift
+from terrain_higan.paths import DEFAULT_DATA_DIR
 
 PATCH_SIZE = 10
 MAGNITUDE_FLOOR = 1e-12
+RAW_DCT_PREDICTIONS_PATH = DEFAULT_DATA_DIR / "analysis" / "raw_dct_predictions.csv"
 
 
-@lru_cache(maxsize=1)
-def dct_basis() -> np.ndarray:
-    positions = np.arange(PATCH_SIZE) + 0.5
-    frequencies = np.arange(PATCH_SIZE)[:, None]
-    basis = np.cos(np.pi / PATCH_SIZE * frequencies * positions)
-    basis *= np.sqrt(2 / PATCH_SIZE)
+@lru_cache(maxsize=4)
+def dct_basis(patch_size: int = PATCH_SIZE) -> np.ndarray:
+    positions = np.arange(patch_size) + 0.5
+    frequencies = np.arange(patch_size)[:, None]
+    basis = np.cos(np.pi / patch_size * frequencies * positions)
+    basis *= np.sqrt(2 / patch_size)
     basis[0] /= np.sqrt(2)
     return basis
 

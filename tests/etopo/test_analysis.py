@@ -12,13 +12,12 @@ import torch
 import torch.nn.functional as F
 
 import terrain_higan.etopo.analyze_patches as analysis
-from terrain_higan.constants import TERRAIN_STATS
-from terrain_higan.etopo.normalization import (
-    normalize_elevation,
-    normalize_patch_deviations,
-    normalize_residuals,
-)
+from terrain_higan.dataset_stats import load_elevation_normalization
+from terrain_higan.etopo.dataloader import iter_raw_patch_batches
+from terrain_higan.etopo.normalization import normalize_elevation
+from terrain_higan.etopo.sampling import PatchMeanSampler
 from terrain_higan.projects.zn_map_upscaler.analyze_input_maps import analyze_input_maps
+from terrain_higan.training import patch_calibration
 
 
 class AnalyzePatchesTests(unittest.TestCase):
@@ -44,214 +43,112 @@ class AnalyzePatchesTests(unittest.TestCase):
         with patch.object(analysis, "write_analysis_report"):
             return analysis.analyze_patches(
                 base_dir=self.root / "dataset", output_dir=self.root / "output", device="cpu",
-                maps_dir=self.root / "maps",
-                batch_size=2, sample_size=4, normalization_sample_count=3, **kwargs,
+                batch_size=2, sample_size=4, **kwargs,
             )
 
-    def test_weighted_totals_include_final_batches_and_exclude_synthetic_copies(self):
+    def test_weighted_totals_include_final_batches_and_ignore_z11(self):
         raw0 = self.write_level(0, 3, 4)
         raw1 = self.write_level(1, 4)
         raw10 = self.write_level(10, 10)
+        self.write_level(11, 10)
         result = self.scan()
         raw = torch.from_numpy(np.concatenate([part.ravel() for part in (raw0, raw1, raw10)]))
         stats = result.physical_total
         self.assertEqual(stats.patch_count, 14)
         self.assertEqual(stats.flat_patch_count, 3)
         self.assertEqual(stats.elevation_m.count, len(raw))
-        self.assertAlmostEqual(stats.elevation_m.mean, raw.double().mean().item(), places=10)
-        self.assertAlmostEqual(stats.elevation_m.stddev, raw.double().std(correction=0).item(), places=10)
+        self.assertAlmostEqual(stats.elevation_m.mean, raw.double().mean().item(), delta=0.0002)
         self.assertEqual(int(stats.elevation.histogram.counts.sum()), len(raw))
         self.assertEqual(int(stats.patch_means.histogram.counts.sum()), 14)
-        self.assertEqual(int(stats.nonflat_patch_stds.histogram.counts.sum()), 11)
-        self.assertEqual(stats.downsampled_patch_stds.moments.count, 14)
-        self.assertEqual(stats.downsampled_to_original_std_ratios.moments.count, 11)
-        self.assertEqual(stats.nonflat_downsampled_patch_stds.moments.count, 11)
-        self.assertEqual(int(stats.patch_std_relationship.sum()), 11)
         self.assertEqual(result.z10_source.patch_count, 5)
-        self.assertEqual(len(result.levels), 3)
+        self.assertEqual([level.z_level for level in result.levels], [0, 1, 10])
+        self.assertFalse((self.root / "output/z11_patch_mean_pdf.pt").exists())
         for level in result.levels:
             self.assertEqual(level.sample.sample_count, 4)
         self.assertFalse((self.root / "output/patch_analysis.json").exists())
 
-    def test_generated_scans_and_fits_use_matching_selected_parent_crops(self):
-        raw = self.write_level(10, 10)
-        normalized = normalize_elevation(torch.from_numpy(raw))
-        parents = torch.arange(100, dtype=torch.float32).reshape(4, 1, 5, 5) / 1000
-        parents[0] = 0
-        detail = torch.linspace(-0.02, 0.02, 100).reshape(1, 1, 10, 10).expand(4, -1, -1, -1).clone()
-        detail[0] = 0
-        calls = []
+    def test_flat_shard_gets_meter_scale_noise_and_all_pixels_enter_each_fit(self):
+        directory = self.root / "dataset/z1/4x4"
+        directory.mkdir(parents=True)
+        raw = torch.full((4, 1, 4, 4), 1500, dtype=torch.float32)
+        raw.numpy().tofile(directory / "shard-0000")
 
-        def references(config, **kwargs):
-            calls.append(config)
-            target = F.interpolate(parents, scale_factor=2, mode="nearest") + detail / (config.z_level - 10)
-            yield from zip(target.split(3), parents.split(3))
-
-        with patch.object(analysis, "reference_patch_batches", side_effect=references):
-            result = self.scan(z_levels=[10, 11, 12, 20])
-        self.assertEqual([config.predecessor_level_name for config in calls], ["z10", "z11s", "z19s"])
-        self.assertEqual(result.physical_total.patch_count, len(raw))
-        self.assertEqual(result.metadata["generated_levels"], [11, 12, 20])
-        for level in result.levels:
-            if level.z_level == 10:
-                target, source = normalized, normalized
-                baseline = F.interpolate(F.avg_pool2d(source, 2), scale_factor=2, mode="nearest")
-            else:
-                source = parents
-                baseline = F.interpolate(parents, scale_factor=2, mode="nearest")
-                target = baseline + detail / (level.z_level - 10)
-            residuals = target - baseline
-            self.assertAlmostEqual(level.dataset.training_residuals.moments.minimum, residuals.min().item(), places=6)
-            self.assertAlmostEqual(level.dataset.training_residuals.moments.maximum, residuals.max().item(), places=6)
-            downsampled_stds = F.avg_pool2d(target.double(), 2).std(dim=(1, 2, 3), correction=0)
-            np.testing.assert_allclose(level.dataset.downsampled_patch_stds.moments.mean,
-                                       downsampled_stds.mean().item(), rtol=1e-5, atol=1e-7)
-            original_stds = target.double().std(dim=(1, 2, 3), correction=0)
-            expected_ratios = downsampled_stds[1:] / original_stds[1:]
-            np.testing.assert_allclose(level.dataset.downsampled_to_original_std_ratios.moments.mean,
-                                       expected_ratios.mean().item(), rtol=1e-5, atol=1e-7)
-            expected = analysis._find_divisor(residuals[:4].flatten())
-            self.assertAlmostEqual(level.sample.calibration.residual_divisor_estimate, expected, places=7)
-            centered = source - source.mean(dim=(1, 2, 3), keepdim=True)
-            expected_centered = analysis.Distribution.empty(analysis.RESIDUAL_BINS)
-            expected_centered.update(centered)
-            self.assertEqual(level.dataset.source_deviations.moments.count, centered.numel())
-            self.assertAlmostEqual(level.dataset.source_deviations.moments.stddev, centered.double().std(correction=0).item())
-            np.testing.assert_array_equal(level.dataset.source_deviations.histogram.counts, expected_centered.histogram.counts)
-
-    def test_existing_normalization_is_used_while_estimates_are_reported(self):
-        raw = self.write_level(10, 10)
-        result = self.scan()
-        expected = normalize_elevation(torch.from_numpy(raw))
-        self.assertEqual(result.z10_source.elevation.moments.minimum, expected.min().item())
-        values = analysis.sample_elevation_values(self.root / "dataset", sample_count=3)
-        self.assertEqual(result.normalization_estimate_m.mean, values.mean(dtype=np.float64))
-        self.assertAlmostEqual(result.normalization_estimate_m.stddev, values.std(dtype=np.float64), places=10)
-        c = result.levels[0].sample.calibration
-        residuals = analysis._upscale_deltas(expected[:4]).flatten()
-        existing = normalize_residuals(residuals, 10)
-        self.assertEqual(c.existing_residual_divisor, TERRAIN_STATS[10].residual_divisor)
-        self.assertAlmostEqual(c.existing_normalized_residuals.moments.stddev, existing.double().std(correction=0).item(), places=10)
-
-    def test_normalization_sampling_is_seeded_and_uses_distinct_global_patch_ids(self):
-        raw = self.write_level(10, 10)
-        seed = 901
-        rng = np.random.default_rng(seed)
-        ids = rng.choice(5, size=4, replace=False)
-        pixels = rng.integers(0, 100, size=4)
-        expected = raw.reshape(5, 100)[ids, pixels]
-        values = analysis.sample_elevation_values(self.root / "dataset", sample_count=4, seed=seed)
-        np.testing.assert_array_equal(values, expected)
-        mean, std = analysis.compute_normalization(self.root / "dataset", sample_count=4, seed=seed)
-        self.assertEqual(mean, expected.mean(dtype=np.float64))
-        self.assertEqual(std, expected.std(dtype=np.float64))
-        with self.assertRaises(ValueError):
-            analysis.sample_elevation_values(self.root / "dataset", sample_count=6)
+        result = self.scan(z_levels=[1]).levels[0]
+        generator = torch.Generator().manual_seed(patch_calibration.NOISE_SEED + 1)
+        noise = torch.cat([
+            torch.randn(batch.shape, dtype=torch.float64, generator=generator)
+            for batch in raw.split(2)
+        ])
+        noisy = raw.double() + 0.001 * noise
+        self.assertEqual(result.dataset.flat_patch_count, 4)
+        self.assertAlmostEqual(result.dataset.elevation_m.minimum, noisy.min().item(), places=12)
+        self.assertAlmostEqual(result.dataset.elevation_m.maximum, noisy.max().item(), places=12)
+        self.assertAlmostEqual(
+            result.sample.patch_means.distribution.moments.mean, normalize_elevation(noisy).mean().item(), places=12,
+        )
+        pdf = analysis.load_patch_mean_pdf(self.root / "output/z1_patch_mean_pdf.pt")
+        PatchMeanSampler(pdf)
+        components = result.sample.components
+        self.assertEqual(components.si_structure.histogram.counts.sum(), 16)
+        for name, fit in components.named_asinh_analyses():
+            self.assertEqual(fit.histogram.counts.sum(), 16 if name.endswith("Structure") else 64)
 
     def test_partial_shard_is_rejected(self):
         path = self.root / "shard-0000"
         path.write_bytes(b"broken")
         with self.assertRaisesRegex(ValueError, "partial patch"):
-            list(analysis._iter_raw_patch_batches([path], 4, 2))
+            list(iter_raw_patch_batches([path], 4, 2))
 
-    def test_flat_populations_and_zero_variance_downscales_have_no_fitted_divisor(self):
-        patches = torch.ones(3, 1, 4, 4)
-        sample = analysis._analyze_sample(patches, 1)
-        self.assertIsNone(sample.calibration.residual_divisor_estimate)
-        self.assertIsNone(sample.calibration.patch_deviation_divisor_estimate)
-        stats = analysis.analyze_patch_batches([patches], z_level=1, patch_size=4).dataset
-        self.assertEqual(stats.flat_patch_count, 3)
-        self.assertEqual(stats.nonflat_patch_stds.moments.count, 0)
-        self.assertEqual(stats.source_deviations.moments.count, 48)
-        self.assertEqual(stats.source_deviations.moments.maximum, 0)
-        self.assertEqual(stats.training_residuals.moments.count, 48)
-        self.assertEqual(stats.downsampled_patch_stds.moments.count, 3)
-        self.assertEqual(stats.downsampled_patch_stds.moments.maximum, 0)
-        self.assertEqual(stats.downsampled_to_original_std_ratios.moments.count, 0)
-        self.assertEqual(int(stats.patch_std_relationship.sum()), 0)
-        checkerboard = torch.tensor([[1., -1., 1., -1.], [-1., 1., -1., 1.]]).repeat(2, 1).reshape(1, 1, 4, 4)
-        c = analysis._analyze_sample(checkerboard, 1).calibration
-        self.assertIsNotNone(c.residual_divisor_estimate)
-        self.assertIsNone(c.patch_deviation_divisor_estimate)
-        self.assertAlmostEqual(c.candidate_normalized_residuals.moments.stddev, 1, places=6)
+    def test_patch_components_reconstruct_targets_and_fit_asinh(self):
+        coarse = torch.tensor([[-3., -1.], [1., 3.]], dtype=torch.float64).reshape(1, 1, 2, 2)
+        detail = torch.tensor([[3., -3.], [-3., 3.]], dtype=torch.float64).repeat(2, 2)
+        varied = 20 + F.interpolate(coarse, scale_factor=2, mode="nearest") + detail
+        patches = torch.cat((varied, (20 + (varied - 20) / 1000).expand(255, -1, -1, -1)))
+        structure, residual = patch_calibration.patch_components(patches)
+        torch.testing.assert_close(structure[:1], coarse)
+        torch.testing.assert_close(residual[:1], detail.reshape(1, 1, 4, 4))
+        torch.testing.assert_close(
+            patches.mean(dim=(-2, -1), keepdim=True)
+            + F.interpolate(structure, scale_factor=2, mode="nearest") + residual,
+            patches,
+        )
+        with patch.object(patch_calibration, "COMPONENT_CHUNK_VALUES", 1024):
+            components = analysis._analyze_patch_components(patches)
+        for component, values in ((components.structure, structure), (components.residual, residual)):
+            self.assertIsNotNone(component)
+            fit = component.fit
+            self.assertGreater(fit.vs, 0)
+            self.assertGreater(fit.vh, 0)
+            transformed = fit.vs * torch.asinh(fit.vh * values)
+            self.assertAlmostEqual(transformed.std(correction=0).item(), 1, places=12)
+            self.assertAlmostEqual(fit.peak, 5, delta=1e-6)
+            self.assertAlmostEqual(transformed.abs().max().item(), fit.peak, places=12)
+            expected, _ = np.histogram(transformed.clamp(-fit.peak, fit.peak).numpy().ravel(), bins=component.histogram.edges)
+            np.testing.assert_array_equal(component.histogram.counts, expected)
 
-    def test_downsampling_std_retention_distinguishes_coarse_and_fine_variation(self):
-        coarse = torch.tensor([[0., 2.], [4., 6.]], dtype=torch.float64).repeat_interleave(2, 0).repeat_interleave(2, 1)
-        detail = torch.tensor([[1., -1.], [-1., 1.]], dtype=torch.float64).repeat(2, 2)
-        patches = torch.stack((torch.full_like(coarse, 3), coarse, detail, coarse + detail)).unsqueeze(1)
-        stats = analysis.analyze_patch_batches([patches], z_level=1, patch_size=4).dataset
-        retained = (5 / 6) ** 0.5
-        self.assertAlmostEqual(stats.downsampled_patch_stds.moments.mean, 5 ** 0.5 / 2)
-        self.assertAlmostEqual(stats.downsampled_patch_stds.moments.stddev, 5 ** 0.5 / 2)
-        self.assertEqual(stats.downsampled_to_original_std_ratios.moments.count, 3)
-        self.assertEqual(stats.downsampled_to_original_std_ratios.moments.minimum, 0)
-        self.assertAlmostEqual(stats.downsampled_to_original_std_ratios.moments.maximum, 1)
-        self.assertAlmostEqual(stats.downsampled_to_original_std_ratios.moments.mean, (1 + retained) / 3)
-        self.assertEqual(int(stats.downsampled_patch_stds.histogram.counts[0]), 2)
-        self.assertEqual(int(stats.patch_std_relationship[:, 0].sum()), 1)
-        self.assertEqual(int(stats.patch_std_relationship.sum()), 3)
-        self.assertEqual(stats.nonflat_downsampled_patch_stds.moments.count, 3)
-        self.assertAlmostEqual(stats.nonflat_downsampled_patch_stds.moments.mean, 2 * 5 ** 0.5 / 3)
-
-        merged = analysis.PatchStats()
-        for batch in patches.split(3):
-            merged.merge(analysis.analyze_patch_batches([batch], z_level=1, patch_size=4).dataset)
-        for name in ("source_deviations", "downsampled_patch_stds", "nonflat_downsampled_patch_stds", "downsampled_to_original_std_ratios"):
-            actual, expected = getattr(merged, name), getattr(stats, name)
-            self.assertEqual(actual.moments.count, expected.moments.count)
-            self.assertAlmostEqual(actual.moments.mean, expected.moments.mean)
-            self.assertAlmostEqual(actual.moments.stddev, expected.moments.stddev)
-            np.testing.assert_array_equal(actual.histogram.counts, expected.histogram.counts)
-        np.testing.assert_array_equal(merged.patch_std_relationship, stats.patch_std_relationship)
-
-    def test_downsampling_relationship_is_invariant_to_elevation_offset_and_scale(self):
-        patches = torch.arange(32, dtype=torch.float64).reshape(2, 1, 4, 4)
-        expected = analysis.analyze_patch_batches([patches], z_level=1, patch_size=4).dataset
-        target = patches * 0.25 + 10
-        actual = analysis.analyze_patch_batches(
-            [target], z_level=11, patch_size=4, source_batches=[patches * 4],
-        ).dataset
-        self.assertAlmostEqual(actual.downsampled_patch_stds.moments.mean, expected.downsampled_patch_stds.moments.mean / 4)
-        self.assertAlmostEqual(actual.downsampled_to_original_std_ratios.moments.mean, expected.downsampled_to_original_std_ratios.moments.mean)
-        np.testing.assert_array_equal(actual.downsampled_to_original_std_ratios.histogram.counts, expected.downsampled_to_original_std_ratios.histogram.counts)
-
-    def test_critic_input_histogram_matches_full_resolution_targets_including_flat_patches(self):
-        checkerboard = torch.tensor([[1., -1.], [-1., 1.]]).repeat(2, 2)
-        targets = torch.stack((torch.full_like(checkerboard, 3), checkerboard + 2)).unsqueeze(1)
-        for z_level in (1, 11):
-            with self.subTest(z_level=z_level):
-                level = analysis.analyze_patch_batches(
-                    targets.split(1), z_level=z_level, patch_size=4,
-                    source_batches=(targets * 0.5).split(1),
-                )
-                values, _ = normalize_patch_deviations(targets, z_level)
-                expected = analysis.Distribution.empty(analysis.CRITIC_INPUT_BINS)
-                expected.update(values)
-                actual = level.dataset.critic_inputs
-                self.assertEqual(actual.moments.count, targets.numel())
-                self.assertEqual(actual.moments.minimum, values.min().item())
-                self.assertEqual(actual.moments.maximum, values.max().item())
-                self.assertAlmostEqual(actual.moments.stddev, values.double().std(correction=0).item())
-                self.assertGreater(actual.moments.stddev, 0)
-                np.testing.assert_array_equal(actual.histogram.counts, expected.histogram.counts)
-                merged = analysis.PatchStats()
-                for batch in targets.split(1):
-                    merged.merge(analysis.analyze_patch_batches(
-                        [batch], z_level=z_level, patch_size=4,
-                    ).dataset)
-                np.testing.assert_array_equal(merged.critic_inputs.histogram.counts, actual.histogram.counts)
+        pooled_std = F.avg_pool2d(patches, 2).std(dim=(-2, -1), correction=0, keepdim=True)
+        standardized = structure / pooled_std
+        si_structure = components.si_structure
+        expected, _ = np.histogram(standardized.numpy().ravel(), bins=si_structure.histogram.edges)
+        np.testing.assert_array_equal(si_structure.histogram.counts, expected)
+        self.assertAlmostEqual(si_structure.moments.minimum, standardized.min().item())
+        self.assertAlmostEqual(si_structure.moments.maximum, standardized.max().item())
+        fit = components.si_residual.fit
+        transformed = fit.vs * torch.asinh(fit.vh * (residual / pooled_std))
+        self.assertAlmostEqual(transformed.std(correction=0).item(), 1, places=9)
+        self.assertEqual(components.si_residual.histogram.counts.sum(), residual.numel())
 
     def test_z0_pools_all_nine_pixels_and_preserves_residual_signs(self):
         patches = torch.arange(9, dtype=torch.float32).reshape(1, 1, 3, 3)
         stats = analysis.analyze_patch_batches([patches], z_level=0, patch_size=3).dataset
-        residual = patches - patches.mean()
-        self.assertEqual(stats.training_residuals.moments.minimum, residual.min().item())
-        self.assertEqual(stats.source_deviations.moments.maximum, residual.max().item())
+        noise = torch.randn(patches.shape, dtype=torch.float64, generator=torch.Generator().manual_seed(patch_calibration.NOISE_SEED))
+        noisy_patches = patches.double() + noise * (0.001 / load_elevation_normalization().std_m)
+        residual = noisy_patches - noisy_patches.mean()
+        self.assertAlmostEqual(stats.training_residuals.moments.minimum, residual.min().item(), places=12)
+        self.assertAlmostEqual(stats.source_deviations.moments.maximum, residual.max().item(), places=12)
         self.assertEqual(stats.source_deviations.moments.count, 9)
-        self.assertEqual(stats.downsampled_patch_stds.moments.mean, 0)
-        self.assertEqual(stats.downsampled_to_original_std_ratios.moments.mean, 0)
-        self.assertIsNone(analysis._analyze_sample(patches, 0).calibration)
-        self.assertEqual(stats.critic_inputs.moments.count, 0)
+        self.assertIsNone(analysis._analyze_sample(patches, 0).components)
+
 
     def test_histogram_edge_counts_include_out_of_range_observations(self):
         histogram = analysis.Histogram.empty(np.array([-1., 0., 1.]))
@@ -279,34 +176,11 @@ class AnalyzePatchesTests(unittest.TestCase):
         finally:
             plt.close(figure)
 
-    def test_std_comparison_overlays_matched_nonflat_populations_on_log_axes(self):
-        coarse = torch.tensor([[0., 2.], [4., 6.]], dtype=torch.float64).repeat_interleave(2, 0).repeat_interleave(2, 1)
-        detail = torch.tensor([[1., -1.], [-1., 1.]], dtype=torch.float64).repeat(2, 2)
-        patches = torch.stack((torch.zeros_like(coarse), coarse, detail, coarse + detail)).unsqueeze(1)
-        level = analysis.analyze_patch_batches([patches], z_level=1, patch_size=4)
-        plt = analysis._pyplot()
-        figure, axis = plt.subplots()
-        try:
-            analysis.write_patch_std_comparison(axis, level.dataset)
-            self.assertEqual(axis.get_xscale(), "log")
-            self.assertEqual(axis.get_yscale(), "log")
-            self.assertEqual(axis.get_legend_handles_labels()[1], [
-                "Original (min=1, max=2.44949)",
-                "Downsampled (min=0, max=2.23607)",
-            ])
-            original, downsampled = (artist.get_data()[0] for artist in axis.patches)
-            self.assertAlmostEqual(np.nansum(original), 100)
-            self.assertAlmostEqual(np.nansum(downsampled), 200 / 3)
-        finally:
-            plt.close(figure)
-
     def test_chart_limits_follow_each_levels_observed_bins(self):
         plt = analysis._pyplot()
         for edges, scale, values in (
             (analysis.RESIDUAL_BINS, "symlog", [-0.001, 0., 0.001]),
             (analysis.RESIDUAL_BINS, "symlog", [-0.000001, 0., 0.000001]),
-            (analysis.PATCH_STD_BINS, "log", [0.001, 0.002, 0.003]),
-            (analysis.PATCH_STD_BINS, "log", [0.000001, 0.000002, 0.000003]),
         ):
             with self.subTest(scale=scale, values=values):
                 distribution = analysis.Distribution.empty(edges)
@@ -352,25 +226,64 @@ class AnalyzePatchesTests(unittest.TestCase):
         for level in results.levels:
             figure = analysis.write_level_charts(level)
             try:
-                axes = [axis for axis in figure.axes if axis.get_visible() and axis.get_title()]
+                asinh = [axis for axis in figure.axes if "asinh fit" in axis.get_title()]
+                self.assertEqual(len(asinh), 3 if level.z_level else 0)
+                components = level.sample.components
+                fits = components.named_asinh_analyses() if components else ()
+                for axis, (component, component_analysis) in zip(asinh, fits):
+                    fit = component_analysis.fit
+                    self.assertTrue(axis.get_title().startswith(f"{component} asinh fit"))
+                    self.assertEqual(axis.get_xlim(), (-fit.peak, fit.peak))
+                    self.assertEqual(axis.get_xscale(), "linear")
+                    self.assertEqual(axis.get_yscale(), "linear")
+                    self.assertIn("peak = ", axis.get_title())
+
+                si_structure = [axis for axis in figure.axes if axis.get_title().startswith("SI Structure\n")]
+                self.assertEqual(len(si_structure), 1 if level.z_level else 0)
+                if components:
+                    si_axis, = si_structure
+                    self.assertEqual(si_axis.get_xscale(), "linear")
+                    self.assertEqual(si_axis.get_yscale(), "linear")
+                    values, edges, _ = si_axis.patches[0].get_data()
+                    histogram = components.si_structure.histogram
+                    bounds = components.si_structure.moments
+                    self.assertIn(f"min = {bounds.minimum:.6g}, max = {bounds.maximum:.6g}", si_axis.get_title())
+                    np.testing.assert_array_equal(edges, histogram.edges)
+                    np.testing.assert_allclose(values, 100 * histogram.counts / histogram.counts.sum())
+
+                curves = [axis for axis in figure.axes if axis.get_title().startswith("High-frequency sin/cos")]
+                self.assertEqual(len(curves), 1 if level.z_level else 0)
+                image_axes = [axis for axis in figure.axes if axis.images]
+                self.assertEqual(len(image_axes), 4 * len(level.sample.example_patches))
+                if level.z_level:
+                    self.assertGreater(len(level.sample.example_patches), 0)
+                    frequency = level.sin_cos.high_frequency
+                    self.assertIsNotNone(frequency)
+                    curve, = curves
+                    self.assertIn(f"{frequency:.6g}", curve.get_title())
+                    sine_line, cosine_line = curve.lines
+                    phase = 2 * np.pi * frequency * sine_line.get_xdata()
+                    np.testing.assert_allclose(sine_line.get_ydata(), np.sin(phase), atol=1e-14)
+                    np.testing.assert_allclose(cosine_line.get_ydata(), np.cos(phase), atol=1e-14)
+                    for index, (label, patch) in enumerate(level.sample.example_patches):
+                        patch_axis, pooled_axis, sine_axis, cosine_axis = image_axes[index * 4:index * 4 + 4]
+                        pooled = F.avg_pool2d(patch, 2)[0, 0].numpy()
+                        phase = 2 * np.pi * frequency * pooled
+                        self.assertEqual(patch_axis.get_title(), label)
+                        np.testing.assert_array_equal(patch_axis.images[0].get_array(), patch[0, 0].numpy())
+                        np.testing.assert_array_equal(pooled_axis.images[0].get_array(), pooled)
+                        np.testing.assert_allclose(sine_axis.images[0].get_array(), np.sin(phase), atol=1e-14)
+                        np.testing.assert_allclose(cosine_axis.images[0].get_array(), np.cos(phase), atol=1e-14)
+
+                axes = [axis for axis in figure.axes if axis.get_title().endswith((" — linear", " — log"))]
                 for linear, log in zip(axes[::2], axes[1::2]):
                     self.assertEqual(linear.get_yscale(), "linear")
                     self.assertEqual(log.get_yscale(), "log")
                     self.assertEqual(linear.get_title().removesuffix(" — linear"), log.get_title().removesuffix(" — log"))
-                for axis in axes:
-                    for histogram in axis.patches:
-                        self.assertIn("min=", histogram.get_label())
-                        self.assertIn("max=", histogram.get_label())
-                    if axis.get_title().startswith("Original vs downsampled"):
-                        for label in (axis.get_xlabel(), axis.get_ylabel()):
-                            self.assertIn("min=", label)
-                            self.assertIn("max=", label)
                 titles = " ".join(axis.get_title() for axis in axes)
                 self.assertIn("Source minus source patch mean", titles)
-                self.assertNotIn("Reconstruction", titles)
-                self.assertEqual("Asinh training" in titles, level.z_level > 0)
-                self.assertEqual("Asinh critic inputs" in titles, level.z_level > 0)
-                self.assertEqual("Std retained" in titles, level.z_level > 0)
+                self.assertEqual("Training residuals" in titles, bool(level.z_level))
+                self.assertNotIn("std", titles.lower())
             finally:
                 plt.close(figure)
 
@@ -392,12 +305,6 @@ class AnalyzePatchesTests(unittest.TestCase):
             self.assertGreater(axes[1].get_xlim()[0], 0)
         finally:
             plt.close(figure)
-
-    def test_source_batches_must_match_targets(self):
-        patches = torch.ones(1, 1, 4, 4)
-        for sources in ([], [patches, patches], [torch.ones(2, 1, 4, 4)]):
-            with self.assertRaises(ValueError):
-                analysis.analyze_patch_batches([patches], z_level=1, patch_size=4, source_batches=sources)
 
     def test_pdf_artifacts_interpolation_tails_and_constant_samples(self):
         means = torch.tensor([-2., -1., 0., 2., 3.])
@@ -446,14 +353,16 @@ class AnalyzePatchesTests(unittest.TestCase):
     def test_selected_levels_and_missing_inputs(self):
         self.write_level(1, 4)
         result = self.scan(z_levels=[1])
-        self.assertIsNone(result.normalization_estimate_m)
         self.assertIsNone(result.z10_source)
         with self.assertRaises(FileNotFoundError):
             self.scan(z_levels=[10])
-        with self.assertRaises(FileNotFoundError):
-            self.scan(z_levels=[11])
-        with self.assertRaises(ValueError):
-            self.scan(z_levels=[21])
+        for invalid_level in (-1, 11):
+            with self.assertRaisesRegex(ValueError, "between 0 and 10"):
+                self.scan(z_levels=[invalid_level])
+
+    def test_batch_analysis_rejects_z11(self):
+        with self.assertRaisesRegex(ValueError, "between 0 and 10"):
+            analysis.analyze_patch_batches([], z_level=11, patch_size=10)
 
 
 
@@ -463,21 +372,27 @@ def test_analyze_dataset_uses_all_raw_patches(tmp_path) -> None:
     shard_path.write_bytes(struct.pack(f"{len(values)}f", *values))
 
     stats = analysis.analyze_patch_batches(
-        (normalize_elevation(batch) for batch in analysis._iter_raw_patch_batches([shard_path], 2, 1)),
+        (normalize_elevation(batch) for batch in iter_raw_patch_batches([shard_path], 2, 1)),
         z_level=1, patch_size=2,
     ).dataset
     normalized_patches = normalize_elevation(
         torch.tensor(values, dtype=torch.float32).reshape(2, 1, 2, 2))
-    raw_residuals = normalized_patches - normalized_patches.mean(dim=(2, 3), keepdim=True)
+    generator = torch.Generator().manual_seed(patch_calibration.NOISE_SEED + 1)
+    noise = torch.cat([
+        torch.randn(batch.shape, dtype=torch.float64, generator=generator)
+        for batch in normalized_patches.split(1)
+    ])
+    noisy_patches = normalized_patches.double() + noise * (0.001 / load_elevation_normalization().std_m)
+    residuals = noisy_patches - noisy_patches.mean(dim=(2, 3), keepdim=True)
 
     assert stats.patch_count == 2
-    assert stats.elevation.moments.minimum == normalized_patches.min().item()
-    assert stats.elevation.moments.maximum == normalized_patches.max().item()
-    assert stats.training_residuals.moments.minimum == raw_residuals.min().item()
-    assert stats.training_residuals.moments.maximum == raw_residuals.max().item()
+    assert stats.elevation.moments.minimum == noisy_patches.min().item()
+    assert stats.elevation.moments.maximum == noisy_patches.max().item()
+    assert stats.training_residuals.moments.minimum == residuals.min().item()
+    assert stats.training_residuals.moments.maximum == residuals.max().item()
 
 
-def test_report_excludes_flat_patches_and_replaces_old_pdf(tmp_path) -> None:
+def test_report_includes_flat_patches_and_replaces_old_pdf(tmp_path) -> None:
     base_dir = tmp_path / "dataset"
     for z_level, patch_size in ((0, 3), (1, 4)):
         shard_dir = base_dir / f"z{z_level}" / f"{patch_size}x{patch_size}"
@@ -488,19 +403,16 @@ def test_report_excludes_flat_patches_and_replaces_old_pdf(tmp_path) -> None:
 
     output = tmp_path / "patch_analysis.pdf"
     output.write_bytes(b"old report")
-    stats = analysis.analyze_patches(base_dir=base_dir, maps_dir=tmp_path / "maps",
-                                     output_dir=tmp_path, batch_size=2, device="cpu").levels
+    stats = analysis.analyze_patches(base_dir=base_dir, output_dir=tmp_path, batch_size=2, device="cpu").levels
 
     assert len(stats) == 2
     for level in stats:
         assert level.dataset.patch_count == 3
         assert level.dataset.flat_patch_count == 2
-        assert level.dataset.nonflat_patch_stds.moments.minimum > 0
-        assert level.dataset.nonflat_patch_stds.histogram.counts.sum() == 1
         assert level.dataset.source_deviations.histogram.counts.sum() == 3 * level.patch_size**2
     assert output.read_bytes().startswith(b"%PDF-")
-    assert stats[0].dataset.downsampled_to_original_std_ratios.moments.mean == 0
-    assert stats[1].dataset.downsampled_patch_stds.moments.count == 3
+    assert stats[0].sample.components is None
+    assert stats[1].sample.components is not None
 
     pngs = list(tmp_path.glob("*.png"))
     assert pngs

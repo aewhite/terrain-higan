@@ -4,7 +4,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from ._layers import ElevationClipper, ScaledSinh, build_conv_network
+from ._layers import ElevationClipper, ScaledSinh, build_conv_network, center_2x2_blocks, upscaler_features
 from .constants import DEFAULT_UPSCALER_LOG_PIXEL_STEP, UPSCALER_SHRINK
 from .units import ElevationNormalization
 
@@ -37,9 +37,10 @@ class Z0Generator(nn.Module):
 class Upscaler(nn.Module):
     """A map upscaler that composes residuals into elevation internally."""
 
-    def __init__(self, *, layers: list[dict]) -> None:
+    def __init__(self, *, layers: list[dict], preserve_parent_mean: bool = False) -> None:
         super().__init__()
         self._network = build_conv_network(layers)
+        self.preserve_parent_mean = preserve_parent_mean
         self.output_response = ScaledSinh()
         self.residual_clipper = ElevationClipper()
         self.global_clipper = ElevationClipper()
@@ -48,16 +49,15 @@ class Upscaler(nn.Module):
     def forward(self, input_map: torch.Tensor, noise: torch.Tensor) -> torch.Tensor:
         if noise.shape[1] != 4:
             raise ValueError("noise must have four channels")
-        noise = torch.clamp(noise, -5.0, 5.0)
-        features = [input_map]
-        high_frequency = 0.25 * (-self.log_pixel_step).exp()
-        for frequency in (high_frequency / 8.0, high_frequency):
-            phase = frequency * 2.0 * torch.pi * input_map
-            features.extend((torch.sin(phase), torch.cos(phase)))
-        features.append(noise)
-        raw = self._network(torch.cat(features, dim=1))
-        upscaled_input = F.interpolate(input_map, scale_factor=2, mode="nearest")
+        upscaled_input = F.interpolate(input_map, scale_factor=2, mode="bilinear", align_corners=False)
+        raw = self._network(upscaler_features(upscaled_input, noise, self.log_pixel_step))
+        if self.preserve_parent_mean:
+            correction = input_map - F.avg_pool2d(upscaled_input, 2)
+            upscaled_input = upscaled_input + F.interpolate(correction, scale_factor=2, mode="nearest")
         residual = self.residual_clipper(self.output_response(raw))
         halo = UPSCALER_SHRINK // 2
         parent = upscaled_input[..., halo:-halo, halo:-halo]
-        return self.global_clipper(parent + residual)
+        output = self.global_clipper(parent + residual)
+        if self.preserve_parent_mean:
+            output = parent + center_2x2_blocks(output - parent)
+        return output

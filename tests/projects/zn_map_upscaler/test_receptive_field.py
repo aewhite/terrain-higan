@@ -8,7 +8,7 @@ from terrain_higan.projects.zn_map_upscaler.save import upscaler_layers
 
 
 def _active_models():
-    training = ZnUpscalerModel("c4/k3 c4/k3/d2 shuffle/2 c2/k3 c2/k3 c1/k1")
+    training = ZnUpscalerModel("c4/k5 c2/k3/d2 c2/k5 c1/k3")
     for name, model, arguments in (
         ("training", training, {}),
         ("inference", Upscaler(layers=upscaler_layers(training)).eval(), {}),
@@ -21,23 +21,20 @@ def _active_models():
 
 
 class UpscalerReceptiveFieldTest(unittest.TestCase):
-    def test_valid_stride_one_layers_and_midpoint_shapes(self) -> None:
-        network = ZnUpscalerModel(layer_specs="c4/k3 c4/k3/d2 shuffle/2 c2/k3 c2/k3 c1/k1")._network
-        for layer in network.modules():
-            if isinstance(layer, torch.nn.Conv2d):
-                self.assertEqual(layer.stride, (1, 1))
-                self.assertEqual(layer.padding, (0, 0))
-                self.assertEqual(layer.kernel_size, (1, 1) if layer is network[-1] else (3, 3))
-        coarse = network[:4](torch.ones(1, 9, 15, 17))
-        self.assertEqual(coarse.shape, (1, 4, 9, 11))
-        shuffled = network[4](coarse)
-        self.assertEqual(shuffled.shape, (1, 1, 18, 22))
-        output = network(torch.ones(1, 9, 15, 17))
-        self.assertEqual(output.shape, (1, 1, 14, 18))
+    def test_valid_stride_one_layers_reduce_the_trimmed_window_to_one_cell(self) -> None:
+        from terrain_higan.projects.zn_map_upscaler.config import ZnUpscalerConfig
 
-    def test_shuffle_channel_width_must_be_divisible_by_four(self) -> None:
-        with self.assertRaisesRegex(ValueError, "divisible by 4"):
-            ZnUpscalerModel(layer_specs="c4/k3 c6/k3/d2 shuffle/2 c2/k3 c2/k3 c1/k1")
+        network = ZnUpscalerModel(ZnUpscalerConfig().model_layer_specs)._network
+        convolutions = [layer for layer in network if isinstance(layer, torch.nn.Conv2d)]
+        self.assertEqual([layer.kernel_size for layer in convolutions], [(5, 5), (3, 3), (5, 5), (3, 3)] + [(1, 1)] * 3)
+        self.assertEqual([layer.dilation for layer in convolutions], [(1, 1), (2, 2)] + [(1, 1)] * 5)
+        self.assertEqual([layer.out_channels for layer in convolutions], [128, 128, 64, 32, 16, 4, 1])
+        self.assertTrue(all(layer.stride == (1, 1) and layer.padding == (0, 0) for layer in convolutions))
+        self.assertEqual(network(torch.ones(1, 6, 15, 15)).shape, (1, 1, 1, 1))
+
+    def test_convolution_shrink_must_match_the_halo(self) -> None:
+        with self.assertRaisesRegex(ValueError, "shrink the fine grid"):
+            ZnUpscalerModel(layer_specs="c4/k5 c2/k3 c2/k5 c1/k3")
 
     def test_exact_parent_and_noise_support_for_every_output_phase(self) -> None:
         for name, model, arguments in _active_models():
@@ -54,7 +51,10 @@ class UpscalerReceptiveFieldTest(unittest.TestCase):
                             parent_support = torch.zeros_like(parents, dtype=torch.bool)
                             parent_support[..., row // 2:row // 2 + 9, column // 2:column // 2 + 9] = True
                             self.assertTrue(torch.equal(parent_gradient != 0, parent_support))
-                            self.assertTrue(torch.equal(noise_gradient != 0, parent_support.expand_as(noise_gradient)))
+                            fine_support = torch.zeros(1, 1, 30, 34, dtype=torch.uint8)
+                            fine_support[..., row + 1:row + 16, column + 1:column + 16] = 1
+                            noise_support = torch.nn.functional.pixel_unshuffle(fine_support, 2).bool()
+                            self.assertTrue(torch.equal(noise_gradient != 0, noise_support))
 
     def test_outside_perturbations_cannot_change_any_output_phase(self) -> None:
         for name, model, arguments in _active_models():

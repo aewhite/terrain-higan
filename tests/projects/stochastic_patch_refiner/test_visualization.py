@@ -1,4 +1,5 @@
 import torch
+from matplotlib.axes import Axes
 
 from terrain_higan.projects.stochastic_patch_refiner.models import expand_parent
 from terrain_higan.projects.stochastic_patch_refiner.visualization import comparison_images, comparison_values
@@ -23,7 +24,7 @@ def test_comparison_uses_shared_real_scales_and_preserves_relative_amplitude():
     torch.testing.assert_close(changed["residual_span"], values["residual_span"])
 
 
-def test_zero_residual_preview_uses_parent_std_and_shows_generated_detail():
+def test_zero_residual_preview_uses_parent_std_and_shows_generated_detail(monkeypatch):
     parent = torch.arange(25.).reshape(1, 1, 5, 5) / 10
     std = parent.std(correction=0).item()
     base = expand_parent(parent)
@@ -35,10 +36,23 @@ def test_zero_residual_preview_uses_parent_std_and_shows_generated_detail():
     torch.testing.assert_close(values["residual_span"], parent.double().std(correction=0).reshape(1))
     assert values["residual"][:, 0].count_nonzero() == 0
     assert values["residual"][:, 1].abs().max() > 0.49
+    labels = []
+    set_xlabel = Axes.set_xlabel
+
+    def record_label(axis, label, **kwargs):
+        labels.append((axis.get_subplotspec().colspan.start, label))
+        return set_xlabel(axis, label, **kwargs)
+
+    monkeypatch.setattr(Axes, "set_xlabel", record_label)
     rng = torch.get_rng_state().clone()
     images = comparison_images(parent, base, generated, generated,
-                                normalization={"mean_m": -2000., "std_m": 2400.})
+                               normalization={"mean_m": -2000., "std_m": 2400.},
+                               critic_scores=torch.tensor([[0.5, -1., 0.25]]))
     assert torch.equal(rng, torch.get_rng_state())
+    assert labels == [
+        (1, "Critic +0.5"), (2, "Critic -1"), (3, "Critic +0.25"),
+        (0, "Critic +0.5"), (1, "Critic -1"), (2, "Critic +0.25"),
+    ]
     assert set(images) == {"local_comparison", "residual_comparison"}
     for image in images.values():
         assert image.dtype == torch.uint8 and image.shape[0] == 3

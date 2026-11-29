@@ -17,7 +17,7 @@ sampling PDF at `data/stats/zN/patch_mean_pdf.pt`. Generate calibration with
 For z11–z20, train in order starting from a z10 checkpoint. The trainer loads
 the previous level's `latest/generator.pt`
 from the patch generator's model directory and the frozen z10 refiner from
-`<models>/stochastic_patch_refiner/latest/generator.pt`. Use `--predecessor-path`
+`<models>/stochastic_patch_refiner/z10/latest/generator.pt`. Use `--predecessor-path`
 or `--refiner-path` to select a specific checkpoint. In a multi-level run,
 `--predecessor-path` applies to z11, and subsequent levels use the checkpoint
 just produced by the previous level. This path uses shared z0

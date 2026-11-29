@@ -1,5 +1,6 @@
 from terrain_higan.dataset_stats import load_elevation_normalization
 import math
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from dataclasses import dataclass, field
@@ -11,10 +12,12 @@ import torch.nn.functional as F
 from torch.utils.tensorboard import SummaryWriter
 
 from terrain_higan.etopo.sampling import select_pdf_weighted_values
+from terrain_higan.etopo.dct_scaling import MAGNITUDE_FLOOR, dct_basis
 from terrain_higan.etopo.normalization import (
     apply_sin_cos_filters_at_frequencies,
     denormalize_elevation,
 )
+from terrain_higan.inference.units import meters_per_pixel
 from terrain_higan.projects.z0_generator.config import GENERATOR_SHRINK
 from terrain_higan.projects.z0_generator.export import EXPORT_MINIMUM_INPUT_SIZE
 from terrain_higan.projects.stochastic_patch_refiner.models import PatchRefiner, frozen_refinement
@@ -28,22 +31,26 @@ from terrain_higan.projects.zn_map_upscaler.critic_previews import make_scored_p
 from terrain_higan.projects.zn_map_upscaler.geometry import center_crop
 from terrain_higan.projects.zn_map_upscaler.models import (
     _CONVOLUTION_SHRINK,
+    UNIT_FIT,
     ZnUpscalerModel,
     ZnPatchCritic,
-    log_pixel_step_loss,
     upscaler_sin_cos_frequencies,
 )
-from terrain_higan.projects.zn_map_upscaler.save import load_zn_map_upscaler, save_upscaler_scalars
+from terrain_higan.projects.zn_map_upscaler.save import load_zn_map_upscaler
+from terrain_higan.projects.zn_map_upscaler.spectral_loss import centered_dct_coefficients
 from terrain_higan.projects.zn_map_upscaler.profiling import profile_range
 from terrain_higan.training import TrainingContext
+from terrain_higan.training.patch_calibration import AsinhFit
 from terrain_higan.training.patch_hyperplanes import RandomHyperplanes, sorted_hyperplane_loss
-from terrain_higan.training.patch_losses import critic_loss_components, generator_adversarial_loss, raw_output_moments_loss
+from terrain_higan.training.patch_losses import critic_loss_components, generator_adversarial_loss
 from terrain_higan.training.gradients import assign_gradients
 from terrain_higan.training.loss_trend import LossTrendStage
 from terrain_higan.visualization import make_logging_image_grid
 from terrain_higan.visualization.terrain import DEFAULT_MAX_ELEV_M, DEFAULT_MIN_ELEV_M
 
 NORMALIZED_PATCH_LIMIT = 5.0
+CHECKPOINT_START_STEP = 50_000
+CHECKPOINT_LOSS_FACTOR = 0.95
 
 
 @dataclass
@@ -70,12 +77,12 @@ class ZnUpscalerStepData:
     critic_adversarial_loss: torch.Tensor = field(init=False)
     critic_center_loss: torch.Tensor = field(init=False)
     critic_l1_loss: torch.Tensor = field(init=False)
+    critic_interpolation_loss: torch.Tensor = field(init=False)
     raw_output: torch.Tensor = field(init=False)
-    raw_moments_loss: torch.Tensor = field(init=False)
-    log_pixel_step_loss: torch.Tensor = field(init=False)
     log_pixel_step: torch.Tensor = field(init=False)
-    real_normalization_loss: torch.Tensor = field(init=False)
+    generator_parent_mean_mse: torch.Tensor = field(init=False)
     generator_parent_mean_loss: torch.Tensor = field(init=False)
+    generator_parent_mean_contribution: torch.Tensor = field(init=False)
     generator_loss: torch.Tensor = field(init=False)
     critic_loss: torch.Tensor = field(init=False)
     input_metric_patches: torch.Tensor = field(init=False)
@@ -373,6 +380,20 @@ class ZnUpscalerLargeMapPreviewStage:
                 make_logging_image_grid(large_map, max_images=1, upscale_factor=1).cpu(),
                 context.step_number,
             )
+            self._writer.add_image(
+                "images/large_scale_output_slope",
+                _preview_slope(large_map, self._z_level).cpu(),
+                context.step_number,
+            )
+
+
+def _preview_slope(elevations: torch.Tensor, zoom: int) -> torch.Tensor:
+    """Render local slope angle linearly from black at 0° to white at 90°."""
+    center = elevations[..., :-1, :-1]
+    dx = elevations[..., :-1, 1:] - center
+    dy = elevations[..., 1:, :-1] - center
+    scale = load_elevation_normalization().std_m / meters_per_pixel(zoom)
+    return (torch.hypot(dx, dy) * scale).atan()[0] * (2 / math.pi)
 
 
 @torch.inference_mode()
@@ -418,13 +439,50 @@ def parent_mean_loss(output_window: torch.Tensor, parent_window: torch.Tensor) -
 
 
 class ZnUpscalerLossTrendStage(LossTrendStage):
-    """After minimum_steps, continue while either full-window loss mean improves."""
+    """Compare completed loss windows for early stopping."""
 
-    def __init__(self, lookback_steps: int = 10_000, *, minimum_steps: int = 50_000) -> None:
+    def __init__(
+        self, lookback_steps: int = 10_000, *, minimum_steps: int = 50_000,
+        preserve_parent_mean: bool = False,
+    ) -> None:
+        losses = ("generator_hyperplane_loss",)
+        if not preserve_parent_mean:
+            losses += ("generator_parent_mean_loss",)
         super().__init__(
             lookback_steps, minimum_steps=minimum_steps,
-            maximize=("critic_loss",), minimize=("generator_adversarial_loss",),
+            minimize=losses,
         )
+        self._best_means: tuple[float, ...] | None = None
+
+    def _comparison_window(self, means: tuple[float, ...]) -> tuple[float, ...] | None:
+        best = self._best_means
+        self._best_means = means if best is None else tuple(map(min, best, means))
+        return best
+
+
+class ZnUpscalerCheckpoint:
+    """Save the generator that produced a qualifying per-step score."""
+
+    def __init__(self, save_checkpoint: Callable[[int, float], None], *, metric: str = "parent_mean_mse") -> None:
+        self._save_checkpoint = save_checkpoint
+        self.metric = metric
+        self.selected_checkpoint: tuple[int, float] | None = None
+
+    def consider(self, step: int, loss: torch.Tensor) -> None:
+        if step < CHECKPOINT_START_STEP:
+            return
+        if self.selected_checkpoint is not None and self.selected_checkpoint[1] == 0:
+            return
+        score = loss.detach().item()
+        if not math.isfinite(score):
+            return
+        if self.selected_checkpoint is not None:
+            _, saved_score = self.selected_checkpoint
+            if score > saved_score * CHECKPOINT_LOSS_FACTOR:
+                return
+        self._save_checkpoint(step, score)
+        self.selected_checkpoint = step, score
+        print(f"Step {step:,}: saved generator checkpoint with {self.metric} {score:.6g}")
 
 
 class RefineReferencePatchesStage:
@@ -437,7 +495,7 @@ class RefineReferencePatchesStage:
     def run(self, context: TrainingContext[ZnUpscalerStepData]) -> None:
         data = context.step_data
         with profile_range("references/select_parent_patches"):
-            patches, rows, columns = random_crops(data.input_metric_patches, 5)
+            patches, rows, columns = random_crops(data.input_metric_patches, self.refiner.parent_size)
             data.reference_input_patches = patches
             data.output_patch_offsets = (2 * rows, 2 * columns)
         with profile_range("references/refiner_forward"):
@@ -452,10 +510,13 @@ class ZnUpscalerTrainStage:
         probes: RandomHyperplanes, model_optimizer: torch.optim.Optimizer,
         critic_optimizer: torch.optim.Optimizer, patch_size: int, patches_per_batch: int,
         hyperplane_loss_weight: float,
-        raw_moments_loss_weight: float = 1.0,
-        real_normalization_loss_weight: float = 1.0,
         critic_center_loss_weight: float, critic_l1_loss_weight: float,
         parent_mean_loss_weight: float,
+        critic_interpolation_loss_weight: float = 0.0,
+        refiner: PatchRefiner | None = None,
+        structure_fit: AsinhFit = UNIT_FIT,
+        residual_geometric_mean: float = 1.0,
+        checkpoint: ZnUpscalerCheckpoint | None = None,
     ) -> None:
         self._model, self._critic = model, critic
         self._model_parameters = tuple(model.parameters())
@@ -464,21 +525,47 @@ class ZnUpscalerTrainStage:
         self._model_optimizer, self._critic_optimizer = model_optimizer, critic_optimizer
         self._patch_size, self._patches_per_batch = patch_size, patches_per_batch
         self._hyperplane_loss_weight = hyperplane_loss_weight
-        self._raw_moments_loss_weight = raw_moments_loss_weight
-        self._real_normalization_loss_weight = real_normalization_loss_weight
+        self._structure_fit = structure_fit
         self._parent_mean_loss_weight = parent_mean_loss_weight
+        self._residual_scale_squared = residual_geometric_mean ** 2
+        self._checkpoint = checkpoint
+        self._preserve_parent_mean = getattr(model, "preserve_parent_mean", False)
         self._critic_center_loss_weight, self._critic_l1_loss_weight = critic_center_loss_weight, critic_l1_loss_weight
+        if critic_interpolation_loss_weight and refiner is None:
+            raise ValueError("Critic interpolation requires a frozen patch refiner")
+        self._critic_interpolation_loss_weight = critic_interpolation_loss_weight
+        self._refiner = refiner
+
+    def _refiner_interpolation_loss(
+        self, generated_patches: torch.Tensor, generated_means: torch.Tensor, fake_scores: torch.Tensor,
+        refiner_noise: torch.Tensor,
+    ) -> torch.Tensor:
+        with torch.no_grad():
+            fake = generated_patches.detach()
+            refined = frozen_refinement(self._refiner, F.avg_pool2d(fake, 2), noise=refiner_noise)
+            refined_normalized = self._structure_fit.transform(refined - generated_means)
+            refined_scores = self._critic(refined_normalized, generated_means.flatten(1)).mean(dim=1)
+            baseline = fake_scores.mean(dim=1)
+            indices = (baseline < refined_scores).nonzero(as_tuple=True)[0]
+            if indices.numel() == 0:
+                return fake_scores.new_zeros(())
+            baseline = baseline[indices]
+            fraction = torch.rand_like(baseline)[:, None, None, None]
+            fake = fake[indices]
+            # The refiner shares the fake patch's 2x2 block means.
+            offset = fraction * (refined[indices] - fake)
+            means = generated_means[indices]
+            centered = fake - means
+            neighbors = torch.cat((centered + offset, centered - offset))
+            normalized = self._structure_fit.transform(neighbors)
+            mean_context = torch.cat((means, means)).flatten(1)
+        toward, away = self._critic(normalized, mean_context).mean(dim=1).chunk(2)
+        return 0.5 * (F.relu(baseline - toward) + F.relu(away - baseline)).mean()
 
     def run(self, context: TrainingContext[ZnUpscalerStepData]) -> None:
         data = context.step_data
         input_map = data.input_map
         real_patches = data.real_patches.detach()
-        with profile_range("train/reference_bounds"):
-            # The coarse parent of a reference patch is its 2×2 block average.
-            real_parent = F.avg_pool2d(real_patches, 2, 2)
-            real_residuals = real_patches - F.interpolate(real_parent, scale_factor=2, mode="nearest")
-            self._model.global_clipper.observe(real_patches)
-            self._model.residual_clipper.observe(real_residuals)
         with profile_range("train/noise"):
             noise = torch.randn(input_map.shape[0], 4, *input_map.shape[2:],
                                 dtype=input_map.dtype, device=input_map.device)
@@ -488,14 +575,14 @@ class ZnUpscalerTrainStage:
             raw = training_maps[:, :1]
             output_maps = training_maps[:, 1:]
             output_region_size = 2 * data.input_metric_patches.shape[-1]
-            metric_outputs = center_crop(output_maps, output_region_size)
+            metric_outputs = center_crop(output_maps[:, :2], output_region_size)
         with profile_range("train/generated_patch_extraction"):
             row_offset = (output_maps.shape[-2] - output_region_size) // 2
             column_offset = (output_maps.shape[-1] - output_region_size) // 2
             rows = data.output_metric_rows + row_offset
             columns = data.output_metric_columns + column_offset
             if data.output_patch_offsets is None:
-                output_patches, _, _ = sample_patches_from_regions(
+                output_patches, patch_rows, patch_columns = sample_patches_from_regions(
                     output_maps, rows=rows, columns=columns,
                     region_size=output_region_size, patch_size=self._patch_size,
                 )
@@ -506,30 +593,25 @@ class ZnUpscalerTrainStage:
                     output_maps, torch.arange(output_maps.shape[0], device=output_maps.device),
                     patch_rows, patch_columns, self._patch_size,
                 )
-            residual_patches, generated_patches = output_patches.split(1, dim=1)
+            residual_patches, generated_patches = output_patches[:, :2].split(1, dim=1)
             if generated_patches.shape[0] != self._patches_per_batch:
                 raise ValueError("Selected input count must match patches_per_batch")
         if real_patches.shape != generated_patches.shape:
             raise ValueError("Real and generated patch shapes/counts must match")
         with profile_range("train/generated_residual_losses"):
-            raw_moments = raw_output_moments_loss(raw)
-            pixel_step_loss = log_pixel_step_loss(self._model.log_pixel_step, input_map)
-            residual_size = real_residuals.abs().mean()
-            # A flat reference batch has no usable detail scale.
-            residual_scale = torch.where(residual_size > torch.finfo(real_residuals.dtype).eps, residual_size, 1.0)
-            parent_mean = parent_mean_loss(
-                metric_outputs[:, 1:], data.input_metric_patches,
-            ) / residual_scale
+            parent_output = metric_outputs[:, 1:]
+            if self._preserve_parent_mean:
+                parent_output = parent_output.detach()
+            parent_mse = parent_mean_loss(parent_output, data.input_metric_patches)
+            parent_mean = parent_mse / self._residual_scale_squared
+            parent_contribution = (
+                parent_mean.new_zeros(()) if self._preserve_parent_mean else self._parent_mean_loss_weight * parent_mean
+            )
         with profile_range("train/patch_normalization"):
-            # Fit the scale to references and use it for both populations.
-            normalizer = self._critic.input_normalization
-            input_scale = normalizer.hs.detach().exp()
             real_means = real_patches.mean(dim=(-2, -1), keepdim=True)
             generated_means = generated_patches.mean(dim=(-2, -1), keepdim=True)
-            real_normalized = normalizer(real_patches - real_means)
-            real_normalization = raw_output_moments_loss(real_normalized)
-            normalized = torch.asinh(input_scale * (generated_patches - generated_means))
-            real_normalized = real_normalized.detach()
+            real_normalized = self._structure_fit.transform(real_patches - real_means)
+            normalized = self._structure_fit.transform(generated_patches - generated_means)
         with profile_range("train/critic_forward"):
             self._critic_optimizer.zero_grad(set_to_none=True)
             real_scores, fake_scores = self._critic(
@@ -538,8 +620,7 @@ class ZnUpscalerTrainStage:
             ).chunk(2)
             critic_adversarial, center, l1 = critic_loss_components(real_scores, fake_scores)
             critic_loss = (critic_adversarial + self._critic_center_loss_weight * center
-                           + self._critic_l1_loss_weight * l1
-                           + self._real_normalization_loss_weight * real_normalization)
+                           + self._critic_l1_loss_weight * l1)
         with profile_range("train/generator_adversarial"):
             adversarial = generator_adversarial_loss(fake_scores)
         with profile_range("train/hyperplanes"):
@@ -548,9 +629,20 @@ class ZnUpscalerTrainStage:
             real_probes = self._probes(real_normalized).detach()
             hyperplane = sorted_hyperplane_loss(generated_probes, real_probes)
             generator_loss = (adversarial + self._hyperplane_loss_weight * hyperplane
-                              + self._raw_moments_loss_weight * raw_moments
-                              + pixel_step_loss
-                              + self._parent_mean_loss_weight * parent_mean)
+                              + parent_contribution)
+        if self._checkpoint is not None:
+            checkpoint_loss = hyperplane if self._preserve_parent_mean else parent_mse
+            self._checkpoint.consider(context.step_number, checkpoint_loss)
+        interpolation = critic_loss.new_zeros(())
+        if self._critic_interpolation_loss_weight:
+            with profile_range("train/critic_interpolation"):
+                noise_rows = patch_rows + (2 * noise.shape[-2] - output_maps.shape[-2]) // 2
+                noise_columns = patch_columns + (2 * noise.shape[-1] - output_maps.shape[-1]) // 2
+                refiner_noise = _extract_refiner_noise(noise, noise_rows, noise_columns, self._patch_size)
+                interpolation = self._refiner_interpolation_loss(
+                    generated_patches, generated_means, fake_scores, refiner_noise,
+                )
+                critic_loss = critic_loss + self._critic_interpolation_loss_weight * interpolation
         with profile_range("train/generator_gradients"):
             model_gradients = torch.autograd.grad(generator_loss, self._model_parameters, retain_graph=True)
         with profile_range("train/critic_gradients"):
@@ -575,12 +667,12 @@ class ZnUpscalerTrainStage:
             ("real_scores", real_scores), ("fake_scores", fake_scores),
             ("generator_adversarial_loss", adversarial), ("generator_hyperplane_loss", hyperplane),
             ("raw_output", raw),
-            ("raw_moments_loss", raw_moments),
-            ("log_pixel_step_loss", pixel_step_loss),
-            ("real_normalization_loss", real_normalization),
+            ("generator_parent_mean_mse", parent_mse),
             ("generator_parent_mean_loss", parent_mean),
+            ("generator_parent_mean_contribution", parent_contribution),
             ("generator_loss", generator_loss), ("critic_loss", critic_loss),
             ("critic_adversarial_loss", critic_adversarial), ("critic_center_loss", center), ("critic_l1_loss", l1),
+            ("critic_interpolation_loss", interpolation),
         ):
             setattr(data, name, value.detach())
 
@@ -593,28 +685,24 @@ class ZnUpscalerTensorBoardStage:
             log_every_steps: int,
             image_every_steps: int,
             critic_extreme_patch_count: int = 16,
-            model: ZnUpscalerModel | None = None,
-            critic: ZnPatchCritic | None = None,
-            scalar_cache_path: Path | None = None,
+            dct_patch_size: int | None = None,
     ) -> None:
         self._writer = writer
-        self._model = model
-        self._critic = critic
-        self._scalar_cache_path = scalar_cache_path
         self._log_every_steps = log_every_steps
         self._image_every_steps = image_every_steps
         self._critic_extreme_patch_count = critic_extreme_patch_count
+        self._dct_basis = torch.from_numpy(dct_basis(dct_patch_size)) if dct_patch_size is not None else None
 
     def run(self, context: TrainingContext[ZnUpscalerStepData]) -> None:
         if context.step_number % self._log_every_steps == 0:
             with profile_range("logging/scalars"):
                 self._log_scalars(context.step_data, context.step_number)
+                if self._dct_basis is not None:
+                    self._log_dct(context.step_data, context.step_number)
             with profile_range("logging/histograms"):
                 self._log_histograms(context.step_data, context.step_number)
 
         if context.step_number % self._image_every_steps == 0:
-            if self._scalar_cache_path is not None:
-                save_upscaler_scalars(self._model, self._scalar_cache_path)
             with profile_range("logging/images"):
                 self._log_images(context.step_data, context.step_number)
 
@@ -624,18 +712,17 @@ class ZnUpscalerTensorBoardStage:
             ("loss/generator", step_data.generator_loss),
             ("loss/generator_adversarial", step_data.generator_adversarial_loss),
             ("loss/generator_hyperplane", step_data.generator_hyperplane_loss),
-            ("loss/raw_moments", step_data.raw_moments_loss),
-            ("loss/log_pixel_step", step_data.log_pixel_step_loss),
-            ("loss/real_normalization", step_data.real_normalization_loss),
+            ("loss/generator_parent_mean_mse", step_data.generator_parent_mean_mse),
             ("loss/generator_parent_mean", step_data.generator_parent_mean_loss),
+            ("loss/generator_parent_mean_weighted", step_data.generator_parent_mean_contribution),
             ("loss/critic", step_data.critic_loss),
             ("loss/critic_adversarial", step_data.critic_adversarial_loss),
             ("loss/critic_center", step_data.critic_center_loss),
             ("loss/critic_l1", step_data.critic_l1_loss),
+            ("loss/critic_interpolation", step_data.critic_interpolation_loss),
         )
         for tag, loss in losses:
             self._writer.add_scalar(tag, loss.item(), step_number)
-
 
         block_means_meters = F.avg_pool2d(step_data.denormalized_residuals, 2, 2) * load_elevation_normalization().std_m
         parent_height, parent_width = (size // 2 for size in step_data.output_map.shape[-2:])
@@ -648,8 +735,6 @@ class ZnUpscalerTensorBoardStage:
             F.avg_pool2d(step_data.output_map, 2, 2) - parent_map
         ) * load_elevation_normalization().std_m
         diagnostics = (
-            ("features/log_pixel_step", step_data.log_pixel_step),
-            ("features/high_frequency", upscaler_sin_cos_frequencies(step_data.log_pixel_step)[1]),
             ("normalization/raw_mean", step_data.raw_output.mean()),
             ("normalization/raw_std", step_data.raw_output.std(correction=0)),
             ("normalization/real_mean", step_data.real_normalized.mean()),
@@ -662,12 +747,17 @@ class ZnUpscalerTensorBoardStage:
         for tag, value in diagnostics:
             self._writer.add_scalar(tag, value.item(), step_number)
 
-        if self._model is not None:
-            for name, parameter in self._model.output_response.named_parameters():
-                self._writer.add_scalar(f"output_response/{name}", parameter.item(), step_number)
-        if self._critic is not None:
-            for name, parameter in self._critic.input_normalization.named_parameters():
-                self._writer.add_scalar(f"normalization/{name}", parameter.item(), step_number)
+    @torch.no_grad()
+    def _log_dct(self, data: ZnUpscalerStepData, step: int) -> None:
+        patches = torch.cat((data.real_patches, data.generated_patches))
+        basis = self._dct_basis.to(device=patches.device)
+        coefficients = centered_dct_coefficients(patches, basis)
+        logs = coefficients.abs().clamp_min(MAGNITUDE_FLOOR).log()
+        batch_means = logs.reshape(2, len(data.real_patches), -1).mean(dim=1).tolist()
+        for population, values in zip(("real", "generated"), batch_means):
+            for index, value in enumerate(values, start=1):
+                row, column = divmod(index, len(basis))
+                self._writer.add_scalar(f"dct/{population}/r{row}_c{column}", value, step)
 
     def _log_histograms(self, step_data: ZnUpscalerStepData, step_number: int) -> None:
         histograms = (
@@ -681,7 +771,6 @@ class ZnUpscalerTensorBoardStage:
         )
         for tag, values in histograms:
             self._writer.add_histogram(tag, values, step_number)
-
         for index in range(step_data.real_probe_scores.shape[1]):
             self._writer.add_histogram(f"probes/{index}/real", step_data.real_probe_scores[:, index], step_number)
             self._writer.add_histogram(f"probes/{index}/generated", step_data.generated_probe_scores[:, index], step_number)
@@ -848,6 +937,31 @@ def _extract_patches(
         patch_rows,
         patch_columns,
     ]
+
+
+def _extract_refiner_noise(
+        noise: torch.Tensor, rows: torch.Tensor, columns: torch.Tensor, patch_size: int,
+) -> torch.Tensor:
+    """Pack the patch's 2x2 noise and its surrounding samples into 3x3 groups."""
+    parent_size = patch_size // 2
+    window_size = 3 * parent_size
+    start = (window_size - patch_size) // 2
+    end = start + patch_size
+    # Unpack before cropping so odd patch offsets retain the correct pixel phase.
+    window = _extract_patches(
+        F.pixel_shuffle(noise, 2), torch.arange(noise.shape[0], device=noise.device),
+        rows - start, columns - start, window_size,
+    ).clamp(-5.0, 5.0)
+    core = F.pixel_unshuffle(window[..., start:end, start:end], 2)
+    border = torch.cat((
+        window[..., :start, :].flatten(1),
+        window[..., start:end, :start].flatten(1),
+        window[..., start:end, end:].flatten(1),
+        window[..., end:, :].flatten(1),
+    ), dim=1).reshape(noise.shape[0], 5, parent_size, parent_size)
+    nw, ne, sw, se = core.unbind(dim=1)
+    n, w, center, e, s = border.unbind(dim=1)
+    return torch.stack((nw, n, ne, w, center, e, sw, s, se), dim=1)
 
 
 def _make_normalized_patch_logging_image_grid(

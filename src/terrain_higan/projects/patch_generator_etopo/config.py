@@ -104,7 +104,7 @@ class PatchGeneratorConfig:
     analysis_dir: Path = DEFAULT_DATA_DIR / "stats"
     model_dir: Path = DEFAULT_MODELS_DIR / "patch_generator_etopo"
     predecessor_path: Path | None = None
-    refiner_path: Path = DEFAULT_MODELS_DIR / "stochastic_patch_refiner/latest/generator.pt"
+    refiner_path: Path = DEFAULT_MODELS_DIR / "stochastic_patch_refiner/z10/latest/generator.pt"
     run_root: Path = DEFAULT_RUNS_DIR / "patch_generator_etopo"
     run_name: str = field(default_factory=lambda: datetime.now().strftime("%Y%m%d_%H%M%S_%f"))
 

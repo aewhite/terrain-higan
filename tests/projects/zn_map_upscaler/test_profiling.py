@@ -170,12 +170,13 @@ class ZnUpscalerProfilingTest(unittest.TestCase):
             config = profiling_config(
                 root / "run", profile_only=True, analysis_dir=root,
                 input_maps_per_batch=32, patches_per_batch=3, base_dir=root / "dataset", reference_source="real",
+                critic_interpolation_loss_weight=0.0,
             )
             config.patch_mean_pdf_path.parent.mkdir(parents=True, exist_ok=True)
             torch.save(torch.tensor([[-1., 1.], [1., 1.]]), config.patch_mean_pdf_path)
             shard = config.base_dir / "z1/4x4/shard-000000"
             shard.parent.mkdir(parents=True)
-            shard.write_bytes(bytes(4 * 4 * 4))
+            np.arange(4 * 4 * 4, dtype=np.float32).tofile(shard)
             prefix = "terrain_higan.projects.zn_map_upscaler.train."
             stack.enter_context(patch(prefix + "load_patch_mean_pdf", return_value=torch.tensor(((-1.0, 1.0), (1.0, 1.0)))))
             mocked_stages = {}
@@ -190,6 +191,7 @@ class ZnUpscalerProfilingTest(unittest.TestCase):
             materialize = stack.enter_context(patch(prefix + "materialize_trained_maps"))
             config.run_dir.mkdir()
             train_zn_map_upscaler(config)
+            self.assertTrue((config.analysis_dir / "z1/calibration.json").is_file())
             map_settings = mocked_stages["MaterializedInputMapStage"].call_args.kwargs
             train_settings = mocked_stages["ZnUpscalerTrainStage"].call_args.kwargs
             self.assertEqual(map_settings["maps_per_batch"], config.input_maps_per_batch)
@@ -208,7 +210,7 @@ class ZnUpscalerProfilingTest(unittest.TestCase):
             config = profiling_config(root / "run", profile_only=True, num_steps=5,
                                       input_maps_per_batch=32, patches_per_batch=4, input_map_size=16,
                                       log_every_steps=4, image_every_steps=5, base_dir=root / "dataset",
-                                      model_layer_specs="c8/k3 c8/k3/d2 shuffle/2 c4/k3 c2/k3 c1/k1")
+                                      model_layer_specs="c8/k5 c4/k3/d2 c2/k5 c1/k3")
             config = replace(config, device="cuda")
             object.__setattr__(config, "run_dir", root / "run")
             device = torch.device("cuda")

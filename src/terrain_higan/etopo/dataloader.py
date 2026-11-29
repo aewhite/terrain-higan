@@ -1,8 +1,9 @@
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from pathlib import Path
 
+import numpy as np
 import torch
 from torch.utils.data import DataLoader, IterableDataset, get_worker_info
 
@@ -19,6 +20,24 @@ def _discover_shards(base_dir: Path | str, z_level: int, patch_size: int) -> lis
     if not shard_paths:
         raise FileNotFoundError(f"No ETOPO shards found in {data_dir}")
     return shard_paths
+
+
+def iter_raw_patch_batches(
+    shard_paths: Iterable[Path], patch_size: int, batch_size: int,
+) -> Iterator[torch.Tensor]:
+    """Read raw-meter patches in shard order, including each shard's final batch."""
+    if batch_size <= 0:
+        raise ValueError("batch_size must be positive")
+    patch_bytes = patch_size * patch_size * 4
+    for path in shard_paths:
+        if path.stat().st_size % patch_bytes:
+            raise ValueError(f"Shard contains a partial patch: {path}")
+        with path.open("rb") as shard_file:
+            while True:
+                values = np.fromfile(shard_file, dtype=np.float32, count=batch_size * patch_size**2)
+                if not values.size:
+                    break
+                yield torch.from_numpy(values).reshape(-1, 1, patch_size, patch_size)
 
 
 def iter_float32_batches(

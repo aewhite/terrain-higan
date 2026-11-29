@@ -155,11 +155,13 @@ def test_original_and_prediction_plots_use_identical_measurements_and_fit_anchor
         means[z][0, 0] = 1e6  # DC must not affect the fit.
     pooled = {z: means[z].ravel()[1:].mean() for z in means}
     fit = fit_dct_extrapolation(means, pooled)
+    predictions_path = tmp_path / "analysis" / "raw_dct_predictions.csv"
     with patch("terrain_higan.etopo.plot_dct_histograms.plt.close") as close, \
             patch("matplotlib.figure.Figure.savefig"):
         plot_dct_before_normalization(means, fit, tmp_path / "before.png", label="Raw", generation="same-run")
         before = plt.gcf()
-        save_dct_extrapolation(means, pooled, tmp_path, "raw", "Raw", generation="same-run")
+        save_dct_extrapolation(means, pooled, tmp_path, "raw", "Raw", generation="same-run",
+                               predictions_path=predictions_path)
         predicted, magnitudes = [call.args[0] for call in close.call_args_list[-2:]]
     try:
         for index in range(99):
@@ -176,6 +178,11 @@ def test_original_and_prediction_plots_use_identical_measurements_and_fit_anchor
         with (tmp_path / "raw_dct_plot_points.csv").open() as stream:
             records = list(csv.DictReader(stream))
         assert len(records) == 14 * 99
+        with predictions_path.open() as stream:
+            predictions = list(csv.DictReader(stream))
+        assert len(predictions) == 10 * 99
+        assert predictions[0]["zoom"] == "11"
+        assert float(predictions[0]["predicted_log_mean"]) == fit.predict_log_mean(11)[0]
         assert {record["generation"] for record in records} == {"same-run"}
         cell = [record for record in records if record["row"] == "0" and record["col"] == "1"]
         for record in cell:

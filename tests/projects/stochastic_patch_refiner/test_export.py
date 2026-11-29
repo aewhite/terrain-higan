@@ -9,7 +9,7 @@ from terrain_higan.projects.stochastic_patch_refiner.models import PatchRefiner
 
 
 def test_checkpoint_is_frozen_self_contained_and_preserves_rng(tmp_path, monkeypatch):
-    model = PatchRefiner()
+    model = PatchRefiner(residual_vs=0.8, residual_vh=7).eval()
     path = tmp_path / "generator.pt"
     normalization = {"mean_m": -2000., "std_m": 2500.}
     save_generator(model, path, normalization=normalization)
@@ -24,6 +24,8 @@ def test_checkpoint_is_frozen_self_contained_and_preserves_rng(tmp_path, monkeyp
     assert not loaded.training
     assert not any(parameter.requires_grad for parameter in loaded.parameters())
     assert loaded.elevation_normalization == normalization
+    assert loaded.residual_vs.item() == 0.8
+    assert loaded.residual_vh.item() == 7
     parent = torch.randn(3, 1, 5, 5)
     mean, noise = parent.mean((2, 3)), torch.randn(3, *model.noise_shape)
     torch.testing.assert_close(loaded(parent, mean, noise), model(parent, mean, noise))
@@ -52,8 +54,10 @@ def test_checkpoint_rejects_previous_architectures(tmp_path, version):
 
 
 @pytest.mark.export
-def test_dynamic_pt2_parity_and_original_state(tmp_path):
-    model = PatchRefiner().train()
+@pytest.mark.parametrize("z_level", [1, 3, 5, 10])
+def test_dynamic_pt2_parity_and_original_state(tmp_path, z_level):
+    model = PatchRefiner(z_level, residual_vs=1.5, residual_vh=3).train()
+    size = model.parent_size
     before = {name: value.clone() for name, value in model.state_dict().items()}
     rng = torch.get_rng_state().clone()
     paths = export_generator(model, tmp_path, normalization={"mean_m": -2000., "std_m": 2500.})
@@ -64,22 +68,26 @@ def test_dynamic_pt2_parity_and_original_state(tmp_path):
     metadata = json.loads(paths["metadata"].read_text())
     assert metadata["inputs"]["mean_context"] == ["batch", 1]
     assert metadata["mean_preservation"] == "per_parent_cell"
-    assert metadata["inputs"]["noise"] == ["batch", 9, 5, 5]
+    assert metadata["inputs"]["noise"] == ["batch", 9, size, size]
+    assert metadata["output"] == ["batch", 1, 2 * size, 2 * size]
+    assert metadata["training_z_levels"] == [z_level]
     assert metadata["context"] == ["mean", "log_std"]
     assert metadata["std_correction"] == 0
     assert metadata["format_version"] == FORMAT_VERSION
-    assert "ScaledSinh" in metadata["output_response"]
+    assert metadata["architecture"] == dict(z_level=z_level, residual_vs=1.5, residual_vh=3)
     assert metadata["context_encoder_output"] == ["batch", 32, 1, 1]
     assert metadata["context_projection"] == dict(input_channels=34, output_channels=16, kernel_size=1)
     assert metadata["decoder_context_channels"] == 16
     assert metadata["decoder_input_channels"] == 4
-    assert metadata["coordinates"] == dict(channels=["x", "y"], range=[-1., 1.], shape=[1, 2, 15, 15])
+    assert metadata["coordinates"] == dict(channels=["x", "y"], range=[-1., 1.], shape=[1, 2, 3 * size, 3 * size])
     exported = torch.export.load(paths["pt2"]).module()
+    model.eval()
     for count in (1, 5):
-        parent = torch.randn(count, 1, 5, 5)
+        parent = torch.randn(count, 1, size, size)
         mean, noise = parent.mean((2, 3)), torch.randn(count, *model.noise_shape)
         with torch.inference_mode():
             actual = exported(parent, mean, noise)
+            assert isinstance(actual, torch.Tensor)
             torch.testing.assert_close(actual, model(parent, mean, noise))
             torch.testing.assert_close(F.avg_pool2d(actual, 2), parent, rtol=1e-5, atol=2e-6)
 

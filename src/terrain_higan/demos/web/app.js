@@ -45,7 +45,7 @@
     zoom: initialZoom(),
     x: 0,
     y: 0,
-    colormap: "realistic",
+    colormap: "elevation",
     dragging: false,
     pointer: null,
     measurementStart: null,

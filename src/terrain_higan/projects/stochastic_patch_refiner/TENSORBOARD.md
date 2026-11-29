@@ -1,6 +1,6 @@
 # Reading the patch refiner's TensorBoard outputs
 
-Events are written to `<runs>/stochastic_patch_refiner/<run>/`. The step axis is
+Events are written to `<runs>/stochastic_patch_refiner/zN/<run>/`. The step axis is
 the training iteration. There are two cadences:
 
 - **Log cadence:** `--log-every-steps` controls training loss scalars and the
@@ -24,16 +24,21 @@ scales make changes comparable across steps.
 | --- | --- |
 | `images/local_comparison` | Four columns: nearest-expanded parent, real target, generated A, generated B. Grayscale shows elevation relative to the real patch mean. Each row uses one symmetric range, `±max(abs(real - mean(real)))`, shared by all four columns. Local ridges and depressions become visible even when absolute elevations differ very little. |
 | `images/residual_comparison` | Three columns: real, generated A, generated B, each with the expanded parent subtracted. Blue is below the parent, white is zero, and red is above it. Each row shares `±max(abs(real - expanded_parent))`. This isolates detail added within the parent's 2×2 blocks. |
-| `images/parent` | The fixed 5×5 parents expanded to 10×10 with nearest-neighbor interpolation, shown using the global terrain palette. This is the baseline before adding detail. |
-| `images/real` | The corresponding real z10 targets, using the same global palette and sample order. |
+| `images/parent` | The fixed parents expanded by 2× with nearest-neighbor interpolation, shown using the global terrain palette. This is the baseline before adding detail. |
+| `images/real` | The corresponding real targets, using the same global palette and sample order. |
 | `images/generated_a` | Refinements from fixed noise A, using the global palette. |
 | `images/generated_b` | Refinements of the same parents from independent fixed noise B, using the global palette. Differences from A reveal stochastic variation. |
 
 The global palette preserves absolute elevation context, but its world-wide
-range can make small z10 variations look flat. The two comparison images provide
+range can make small elevation variations look flat. The two comparison images provide
 the detail views. Their row labels show the real mean elevation and the display
 half-range in **meters**. In the residual view, the range is centered on zero;
 the labeled mean still identifies the terrain's absolute elevation context.
+
+Both comparison images show a critic score beneath each real and generated
+patch. The scores come from the updated critic evaluating the same fixed
+examples and parent context shown in the images. Higher scores indicate that
+the critic finds the patch more real-like.
 
 Generated columns are never independently contrast-stretched. If generated
 detail is one quarter of the real amplitude, it uses one quarter of the color
@@ -41,10 +46,9 @@ range. If it exceeds the real-derived range, colors saturate. This deliberately
 exposes amplitude mismatch. Compare the labeled ranges when comparing different
 rows; each row has its own scale.
 
-Flat targets and flat pooled parents are excluded during loading. A nonflat
-target can still have exactly zero residual detail; in that case the residual
-display range falls back to the parent's standard deviation. Generated amplitudes
-never determine the display scale.
+Training adds 1 mm of Gaussian noise before selecting patches and pooling
+parents. The display uses the real residual span and falls back to the parent
+standard deviation for zero residual detail.
 
 Real and generated detail are alternative realizations. They need plausible
 conditional statistics, not matching individual pixels or identical ridge shapes.
@@ -59,14 +63,15 @@ The following scalars use the **log cadence**, except diversity.
 
 | Scalar tag | Meaning |
 | --- | --- |
-| `loss/generator` | Generator adversarial loss plus the weighted hyperplane loss. |
+| `loss/generator` | Generator adversarial loss plus the weighted hyperplane and parent mean losses. |
 | `loss/generator_adversarial` | `mean(ELU(-f))`: the generator's effort to obtain higher critic scores. Lower means it is doing better against the current critic, not necessarily that terrain quality improved. |
-| `loss/generator_hyperplane` | `H`: mean squared discrepancy between sorted real/generated normalized candidate projections. The logged value is unweighted. |
-| `output_response/{hs,vs}` | Two learned `ScaledSinh` log scales after the optimizer update. |
-| `loss/critic` | Total critic objective: adversarial loss plus `critic_center_loss_weight * center` and `critic_l1_loss_weight * l1`. This is what updates the critic. |
+| `loss/generator_hyperplane` | `H`: mean squared discrepancy between sorted real/generated calibrated SI residual projections. The logged value is unweighted. |
+| `loss/generator_parent_mean` | Mean square of the signed 2×2 block means removed from the generated residuals after inverse asinh. The residuals are in linear SI units. The logged value is unweighted. |
+| `loss/critic` | Total critic objective, including adversarial loss and weighted center, L1, and interpolation losses. |
 | `loss/critic_adversarial` | `mean(ELU(f)) + mean(ELU(-r))`. The critic lowers this by scoring real examples higher and generated examples lower. |
 | `loss/critic_center` | Squared combined mean of real and generated scores. Penalizes drift of the score center away from zero. Logged before applying its weight. |
 | `loss/critic_l1` | Mean absolute score over both populations. Discourages excessive score magnitudes. Logged before applying its weight. |
+| `loss/critic_interpolation` | Unweighted mean of the two hinges `relu(fake_score - toward_score)` and `relu(away_score - fake_score)` for pairs with `fake_score < real_score`. The sampled points are mirrored around the fake residual on the real–fake line. Zero when there are no eligible pairs or the loss is disabled. |
 | `preservation/parent_max_error` | Largest absolute difference between `avg_pool2d(generated, 2)` and its parent anywhere in the current batch. It should stay near floating-point error. Units are shared z0-normalized elevation; multiply by the saved z0 standard deviation to obtain meters. |
 | `diversity/fixed_parent_rms` | At the **image cadence**, RMS elevation difference between generated A and B over all preview pixels. Measures effective noise sensitivity for fixed parents. Units are shared z0-normalized elevation; multiply by z0 standard deviation for meters. A value near zero can indicate ignored noise, but larger values can also mean excessive roughness. |
 
@@ -80,22 +85,21 @@ At the **log cadence**:
 
 | Histogram tag | Population and interpretation |
 | --- | --- |
-| `candidates/real_asinh` | Real patches transformed by `asinh(2 * (patch - mean) / std)` using each patch's own statistics and the dtype epsilon floor on std. |
-| `candidates/generated_asinh` | Generated patches transformed using each generated patch's own statistics. |
-| `scores/real` | Critic scores for real examples. The critic sees normalized fine and coarse terrain with their respective means and log standard deviations. |
+| `residuals/real_asinh` | Real detail relative to the parent, divided by the pooled parent's standard deviation and transformed with the zoom's calibrated SI asinh response. |
+| `residuals/generated_asinh` | The calibrated, block-projected residual returned by the generator during training. |
+| `residuals/block_means_before` | Signed mean subtracted from each generated 2×2 residual block, in linear SI units. This shows the direction and size of the corrections. |
+| `scores/real` | Critic scores for real examples. The critic sees calibrated residuals and the parent's SI structure, mean, and log standard deviation. |
 | `scores/generated` | Critic scores of current generated examples. Strong separation means the critic can distinguish the populations; overlap alone can also reflect an ineffective critic. |
 | `elevations/means` | One actual parent mean per selected training example. Shows which elevation contexts the mean-balanced sampler is presenting. These are shared z0-normalized units, not meters; convert with `mean_m + value * std_m`. |
 | `elevations/log_std` | Natural logarithm of each parent's population standard deviation in shared z0-normalized units. This is the second scalar context supplied to generator and critic. Convert to meter-space std with `exp(value) * std_m`. Very negative values identify nearly flat parents. |
 
-Format-5 runs project the same normalized full candidates consumed by the
-critic. Earlier runs projected parent-relative residuals, so their probe
-histograms and hyperplane losses measure different quantities.
+Hyperplanes project the same calibrated SI residuals consumed by the critic.
 
 At the **image cadence**:
 
 | Histogram tag | Population and interpretation |
 | --- | --- |
-| `probes/{index}/real` | One signed projection value per real patch for that probe's random unit direction, applied to the normalized candidate. |
+| `probes/{index}/real` | One signed projection value per real patch for that probe's random unit direction, applied to the calibrated SI residual. |
 | `probes/{index}/generated` | The corresponding values for generated patches, using the exact same direction and normalization. Compare its center, spread, and tails with the real histogram for that index at the same step. |
 
 With the current 16 probes, indices run from 0 through 15. These tags match the

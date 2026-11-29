@@ -30,7 +30,10 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
         globalThis.Worker = class {
           postMessage(r) {
             if (r.type !== "generate" || globalThis.holdTiles) return;
-            const values = new Float32Array(r.width * r.height);
+            const values = Float32Array.from(
+              { length: r.width * r.height },
+              (_, index) => 3000 + r.x + (index % r.width),
+            );
             setTimeout(
               () =>
                 this.onmessage?.({
@@ -41,7 +44,7 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
                     elevations: values.buffer,
                     model: "z" + r.zoom,
                     provider: { name: "wasm", label: "Test" },
-                    elevationStats: { min: 0, max: 0, sum: 0, sumSquares: 0, count: values.length },
+                    elevationStats: TerrainHiGAN.summarizeElevations(values),
                     metrics: { modelRuns: 1, inferenceWorkers: 1 },
                   },
                 }),
@@ -51,8 +54,13 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
         };
       });
       for (const zoom of [1, 1.25, 1.75, 7.37]) {
-        await page.goto(baseUrl + "?seam=" + zoom + "#seed=1&z=" + zoom + "&x=-12345&y=23456");
+        await page.goto(
+          baseUrl + "?seam=" + zoom + "#seed=1&z=" + zoom + "&x=-12345&y=23456&map=elevation",
+        );
         await page.waitForFunction(() => document.querySelector("#status").textContent === "Ready");
+        await page.waitForFunction(() =>
+          document.querySelector("#view-min").textContent.endsWith(" m"),
+        );
         const report = await page.evaluate(() => {
           const params = new URLSearchParams(location.hash.slice(1));
           const z = Number(params.get("z")),
@@ -105,6 +113,7 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
       }
       await page.evaluate(() => (globalThis.holdTiles = true));
       const before = Number(await page.locator("#world").getAttribute("data-mosaic-builds"));
+      const minimum = await page.locator("#view-min").textContent();
       const camera = await page.url();
       await page.keyboard.press("f");
       await page.mouse.move(200, 180);
@@ -117,6 +126,20 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
         "small pans reuse the native mosaic while tiles remain available",
       );
       await page.mouse.up();
+      await page.evaluate(() => (globalThis.holdTiles = false));
+      await page.waitForFunction((previous) => {
+        const current = document.querySelector("#view-min").textContent;
+        return current.endsWith(" m") && current !== previous;
+      }, minimum);
+      await page.evaluate(
+        () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+      );
+      await page.waitForFunction(() => world.dataset.mosaicPending === "false");
+      assert.equal(
+        Number(await page.locator("#world").getAttribute("data-mosaic-builds")),
+        before,
+        "changing the visible elevation range does not rebuild the mosaic",
+      );
       assert.deepEqual(errors, []);
       await page.close();
     }

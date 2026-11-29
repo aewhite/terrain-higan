@@ -11,14 +11,15 @@ import torch
 from terrain_higan.dataset_stats import load_elevation_normalization
 from terrain_higan.etopo.normalization import normalize_elevation
 from terrain_higan.models.patch_critic import CRITIC_LAYER_SPECS_BY_PATCH_SIZE
-from terrain_higan.training.patch_losses import raw_output_moments_loss
-from terrain_higan.projects.zn_map_upscaler.models import ReferenceClipper, ScaledAsinh, ZnPatchCritic
-from terrain_higan.projects.stochastic_patch_refiner.models import PatchRefiner
+from terrain_higan.training.patch_calibration import AsinhFit, load_patch_calibration
+from terrain_higan.projects.zn_map_upscaler.models import ZnPatchCritic, upscaler_sin_cos_frequencies
+from terrain_higan.projects.stochastic_patch_refiner.models import PatchRefiner, frozen_refinement
 from terrain_higan.projects.stochastic_patch_refiner.export import save_generator
 from terrain_higan.projects.zn_map_upscaler.config import ZnUpscalerConfig
 from terrain_higan.projects.zn_map_upscaler.stages import (
     MaterializedInputMapStage, RefineReferencePatchesStage,
     ZnUpscalerStepData, ZnUpscalerTrainStage, ZnUpscalerTensorBoardStage,
+    _extract_refiner_noise,
 )
 from terrain_higan.training import TrainingContext
 from terrain_higan.training.patch_hyperplanes import RandomHyperplanes
@@ -28,9 +29,7 @@ from terrain_higan.training.real_patches import SelectRealPatchesStage
 class FieldModel(torch.nn.Module):
     def __init__(self, size):
         super().__init__()
-        self.log_pixel_step = torch.nn.Parameter(torch.tensor(0.0))
-        self.global_clipper = ReferenceClipper()
-        self.residual_clipper = ReferenceClipper()
+        self.register_buffer("log_pixel_step", torch.tensor(0.0))
         self.values = torch.nn.Parameter(torch.linspace(-0.1, 0.1, (size + 2)**2).reshape(1, 1, size + 2, size + 2))
 
     def forward(self, inputs, noise):
@@ -218,8 +217,7 @@ def test_reference_statistics_sample_all_crop_origins_including_edges(tmp_path):
     )))
     assert set(parents[:, 0, 0, 0].tolist()) == {0., 1., 2., 7., 8., 9.}
     for parent in parents:
-        origin = int(parent[0, 0, 0].item())
-        row, column = divmod(origin, 7)
+        row, column = divmod(int(parent[0, 0, 0].item()), 7)
         torch.testing.assert_close(parent, torch.from_numpy(source[0, :, row:row + 5, column:column + 5]))
 
 
@@ -231,8 +229,8 @@ def test_selected_reals_are_unchanged_by_training_and_have_matching_counts(z_lev
     data = context.step_data
     torch.testing.assert_close(data.real_patches, expected, rtol=0, atol=0)
     assert data.real_patches.shape == data.generated_patches.shape
-    centered = expected - expected.mean((-2, -1), keepdim=True)
-    torch.testing.assert_close(data.real_normalized, centered.asinh())
+    expected_details = (expected - expected.mean((-2, -1), keepdim=True)).asinh()
+    torch.testing.assert_close(data.real_normalized, expected_details)
     assert not data.real_patches.requires_grad
 
 
@@ -267,15 +265,7 @@ def test_optimizer_updates_do_not_cross_model_or_real_target_boundaries():
         for key, value in critic.named_parameters():
             torch.testing.assert_close(value, critic_before[key], rtol=0, atol=0)
 
-    scales = tuple(critic.input_normalization.parameters())
-    centered_real = real.detach() - real.detach().mean((-2, -1), keepdim=True)
-    expected_gradients = torch.autograd.grad(
-        raw_output_moments_loss(critic.input_normalization(centered_real)), scales,
-    )
-
     def critic_step():
-        for scale, expected in zip(scales, expected_gradients):
-            torch.testing.assert_close(scale.grad, expected)
         model_after = {key: value.clone() for key, value in model.state_dict().items()}
         actual_step()
         for key, value in model.state_dict().items():
@@ -302,13 +292,11 @@ def test_generator_receives_adversarial_gradients_through_detail_and_mean(use_pa
             super().__init__()
             self.scale = torch.nn.Parameter(torch.tensor(1.))
 
-            self.input_normalization = ScaledAsinh()
-
         def forward(self, patches, means):
             return self.scale * (means if use_patch_mean else patches[..., 0, 0])
 
     stage, context, model, critic, probes = make_stage(
-        critic=SingleInputCritic(), hyperplane_loss_weight=0., raw_moments_loss_weight=0.,
+        critic=SingleInputCritic(), hyperplane_loss_weight=0.,
     )
     context.step_data.real_patches[..., ::2] = -1
     context.step_data.real_patches[..., 1::2] = 1
@@ -335,34 +323,43 @@ def test_artifact_dataset_and_critic_selection_follow_target_level(tmp_path, z_l
     config = ZnUpscalerConfig(z_level=z_level, model_dir=tmp_path / "models/zn_map_upscaler", analysis_dir=tmp_path)
     assert config.patch_mean_pdf_path == tmp_path / f"z{z_level}" / "patch_mean_pdf.pt"
     assert config.patch_generator_path == tmp_path / f"models/patch_generator_etopo/z{z_level}/latest/generator.pt"
-    assert config.refiner_path == tmp_path / "models/stochastic_patch_refiner/latest/generator.pt"
+    assert config.refiner_path == tmp_path / f"models/stochastic_patch_refiner/z{min(z_level, 10)}/latest/generator.pt"
     assert config.dataset_z_level == min(z_level, 10)
     assert config.critic_layer_specs == CRITIC_LAYER_SPECS_BY_PATCH_SIZE[config.patch_size]
 
 
-@pytest.mark.parametrize("z_level", [1, 11, 20])
+@pytest.mark.parametrize("z_level", [1, 10])
 @pytest.mark.parametrize("source", ["real", "frozen"])
-def test_training_reference_sources_only_require_their_own_artifacts(tmp_path, z_level, source):
+def test_training_reference_sources_use_calibration(tmp_path, z_level, source, write_calibration):
+    from tensorboard.backend.event_processing.event_accumulator import EventAccumulator
+
     from terrain_higan.projects.zn_map_upscaler import train
 
     config = ZnUpscalerConfig(
-        z_level=z_level, device="cpu", num_steps=2, minimum_steps=0, patches_per_batch=2,
+        z_level=z_level, device="cpu", num_steps=2, minimum_steps=0,
+        patches_per_batch=2, log_every_steps=1,
         input_maps_per_batch=4, input_map_total_samples=4, model_dir=tmp_path / "models/zn_map_upscaler",
         maps_dir=tmp_path / "maps", analysis_dir=tmp_path, base_dir=tmp_path / "dataset",
         reference_source=source,
-        model_layer_specs="c8/k3 c8/k3/d2 shuffle/2 c4/k3 c2/k3 c1/k1",
-        generator_hyperplane_loss_weight=0.2, raw_moments_loss_weight=0.3,
+        model_layer_specs="c8/k5 c4/k3/d2 c2/k5 c1/k3",
+        generator_hyperplane_loss_weight=0.2,
         generator_parent_mean_loss_weight=0.5,
         critic_center_loss_weight=0.6, critic_l1_loss_weight=0.02,
+        critic_interpolation_loss_weight=0.75 if z_level == 1 else 0.0,
         adam_betas=(0.5, 0.9),
     )
     object.__setattr__(config, "run_dir", tmp_path / "run")
     size = config.patch_size
     shard = config.base_dir / f"z{config.dataset_z_level}" / f"{size}x{size}" / "shard-000000"
-    if z_level > 10:
-        save_generator(PatchRefiner(), config.refiner_path,
-                                  normalization=asdict(load_elevation_normalization()))
-    elif source == "real":
+    calibration = write_calibration(config)
+    if config.critic_interpolation_loss_weight:
+        save_generator(PatchRefiner(z_level), config.refiner_path, normalization=asdict(load_elevation_normalization()))
+    if z_level == 10:
+        calibration_path = config.analysis_dir / "z10/calibration.json"
+        old_calibration = json.loads(calibration_path.read_text())
+        del old_calibration["residual_geometric_mean"]
+        calibration_path.write_text(json.dumps(old_calibration))
+    if source == "real":
         config.patch_mean_pdf_path.parent.mkdir(parents=True, exist_ok=True)
         torch.save(torch.tensor([[-1., 1.], [1., 1.]]), config.patch_mean_pdf_path)
         shard.parent.mkdir(parents=True)
@@ -399,6 +396,8 @@ def test_training_reference_sources_only_require_their_own_artifacts(tmp_path, z
 
     inputs = Inputs()
     with (
+        patch.object(train, "generate_patch_calibration",
+                     side_effect=lambda *args, **kwargs: write_calibration(config)) as generate_calibration,
         patch.object(train, "analyze_training_input_maps", side_effect=analyze),
         patch("terrain_higan.projects.zn_map_upscaler.train.MaterializedInputMapStage", return_value=inputs),
         patch("terrain_higan.projects.zn_map_upscaler.train.PatchLoaderStage", return_value=Candidates()) as load,
@@ -410,8 +409,15 @@ def test_training_reference_sources_only_require_their_own_artifacts(tmp_path, z
         train._train_and_save(config)
     save.assert_called_once()
     inputs.close.assert_called()
-    if z_level <= 10 and source == "real":
-        assert load.call_args.kwargs["z_level"] == min(z_level, 10)
+    events = EventAccumulator(str(config.run_dir)).Reload()
+    if z_level == 10:
+        generate_calibration.assert_called_once_with(z_level, base_dir=config.base_dir,
+                                                     stats_dir=config.analysis_dir, device=torch.device("cpu"))
+    else:
+        generate_calibration.assert_not_called()
+    assert all(step == log_steps_before_update[0] for step in log_steps_before_update)
+    if source == "real":
+        assert load.call_args.kwargs["z_level"] == z_level
         assert load.call_args.kwargs["patches_per_batch"] == config.input_maps_per_batch
     else:
         load.assert_not_called()
@@ -419,45 +425,43 @@ def test_training_reference_sources_only_require_their_own_artifacts(tmp_path, z
     recorded = json.loads((config.model_run_dir / "training_config.json").read_text())
     assert recorded["base_dir"] == str(config.base_dir.resolve())
     assert recorded["patch_mean_pdf_path"] == str(config.patch_mean_pdf_path.resolve())
-    assert recorded["reference_source"] == ("stochastic_patch_refiner" if z_level > 10 else source)
-    if z_level > 10:
-        assert recorded["refiner_path"] == str(config.refiner_path.resolve())
-        assert recorded["reference_training_z_level"] == 10
-        assert recorded["refiner_format_version"] > 0
-        assert not config.patch_generator_path.exists()
+    assert recorded["reference_source"] == source
     assert recorded["model_layer_specs"] == config.model_layer_specs
-    model = train_stage.call_args.kwargs["model"]
-    optimizer = train_stage.call_args.kwargs["model_optimizer"]
-    scalar_group = next(group for group in optimizer.param_groups
-                        if any(parameter is model.log_pixel_step for parameter in group["params"]))
-    assert {id(parameter) for parameter in scalar_group["params"]} == {
-        id(parameter) for parameter in (*model.output_response.parameters(), model.log_pixel_step)
-    }
-    critic = train_stage.call_args.kwargs["critic"]
-    critic_optimizer = train_stage.call_args.kwargs["critic_optimizer"]
-    assert all(parameter in critic_optimizer.state for parameter in critic.first_layer.parameters())
-    initial_log_step, learned_log_step = log_steps_before_update
-    assert learned_log_step < initial_log_step
-    assert model.log_pixel_step.item() == learned_log_step
+    assert recorded["patch_calibration"] == asdict(calibration)
+    kwargs = train_stage.call_args.kwargs
+    if config.critic_interpolation_loss_weight:
+        refiner = kwargs["refiner"]
+        assert refiner.z_level == z_level and not refiner.training
+        assert all(not parameter.requires_grad and parameter.grad is None for parameter in refiner.parameters())
+        assert recorded["refiner_path"] == str(config.refiner_path.resolve())
+    else:
+        assert kwargs["refiner"] is None
+    assert kwargs["structure_fit"] == calibration.asinh.structure
+    assert kwargs["residual_geometric_mean"] == calibration.residual_geometric_mean
+    model = kwargs["model"]
+    assert model.output_response.vs.item() == pytest.approx(calibration.asinh.residual.vs)
+    assert model.output_response.vh.item() == pytest.approx(calibration.asinh.residual.vh)
+    assert upscaler_sin_cos_frequencies(model.log_pixel_step)[1].item() == pytest.approx(calibration.sin_cos.high_frequency)
+    for optimizer in (kwargs["model_optimizer"], kwargs["critic_optimizer"]):
+        for parameter in optimizer.param_groups[0]["params"]:
+            assert optimizer.state[parameter]["step"].item() == 2
     for stage_name, config_name in (
         ("hyperplane_loss_weight", "generator_hyperplane_loss_weight"),
-        ("raw_moments_loss_weight", "raw_moments_loss_weight"),
         ("parent_mean_loss_weight", "generator_parent_mean_loss_weight"),
         ("critic_center_loss_weight", "critic_center_loss_weight"),
         ("critic_l1_loss_weight", "critic_l1_loss_weight"),
+        ("critic_interpolation_loss_weight", "critic_interpolation_loss_weight"),
     ):
         assert train_stage.call_args.kwargs[stage_name] == recorded[config_name] == getattr(config, config_name)
-    scalar_cache = json.loads(config.scalar_cache_path.read_text())
-    assert set(scalar_cache) == {"hs", "log_pixel_step"}
-    assert scalar_cache["log_pixel_step"] == learned_log_step
-    assert json.loads((config.model_run_dir / "training_state.json").read_text())["steps"] == 2
+    state = json.loads((config.model_run_dir / "training_state.json").read_text())
+    assert state["steps"] == state["export_step"] == 2
+    assert state["export_parent_mean_mse"] is None
+    assert not (config.model_run_dir / "best_generator.safetensors").exists()
 
 
-def test_critic_receives_same_scaled_patches_as_hyperplanes():
-    stage, context, model, critic, probes = make_stage()
-    with torch.no_grad():
-        critic.input_normalization.hs.fill_(0.7)
-        scale = critic.input_normalization.hs.exp()
+def test_critic_and_hyperplanes_receive_same_asinh_normalized_patches():
+    structure_fit = AsinhFit(0.8, 3.0, 1.0, 5.0)
+    stage, context, _, critic, probes = make_stage(structure_fit=structure_fit)
     critic_inputs, probe_inputs = [], []
     handles = [
         critic.register_forward_pre_hook(lambda module, inputs: critic_inputs.append(inputs)),
@@ -473,9 +477,11 @@ def test_critic_receives_same_scaled_patches_as_hyperplanes():
     patches = torch.cat((data.real_patches, data.generated_patches))
     expected_means = patches.mean((-2, -1), keepdim=True)
     torch.testing.assert_close(means, expected_means.flatten(1))
-    torch.testing.assert_close(details, ((patches - expected_means) * scale).asinh())
+    expected = 0.8 * (3 * (patches - expected_means)).asinh()
+    torch.testing.assert_close(details, expected)
     generated, real = probe_inputs
     torch.testing.assert_close(details, torch.cat((real, generated)), rtol=0, atol=0)
+    torch.testing.assert_close(details, torch.cat((data.real_normalized, data.generated_normalized)), rtol=0, atol=0)
     assert torch.isfinite(data.generator_loss)
 
 
@@ -492,6 +498,77 @@ def test_critic_can_score_mean_elevation_with_identical_patch_detail():
     torch.testing.assert_close(critic(details, means), means.expand(2, 4))
 
 
+@pytest.mark.parametrize("size", [4, 6, 8, 10])
+def test_refiner_noise_reuses_the_aligned_patch_and_distinct_surrounding_values(size):
+    fine_noise = torch.arange(2 * 24 * 24, dtype=torch.float32).reshape(2, 1, 24, 24) / 256 - 2
+    fine_noise[0, 0, 4, 5] = 7
+    noise = torch.nn.functional.pixel_unshuffle(fine_noise, 2)
+    rows, columns = torch.tensor([4, 5]), torch.tensor([5, 6])
+    packed = _extract_refiner_noise(noise, rows, columns, size)
+    parent_size = size // 2
+    window_size = 3 * parent_size
+    border = (window_size - size) // 2
+    assert packed.shape == (2, 9, parent_size, parent_size)
+    for i, (row, column) in enumerate(zip(rows.tolist(), columns.tolist(), strict=True)):
+        expected = fine_noise[i, 0, row:row + size, column:column + size].clamp(-5, 5)
+        for channel, (dy, dx) in zip((0, 2, 6, 8), ((0, 0), (0, 1), (1, 0), (1, 1)), strict=True):
+            torch.testing.assert_close(packed[i, channel], expected[dy::2, dx::2], rtol=0, atol=0)
+        top, left = row - border, column - border
+        window = fine_noise[i, 0, top:top + window_size, left:left + window_size].clamp(-5, 5)
+        torch.testing.assert_close(packed[i].flatten().sort().values, window.flatten().sort().values, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda:0", marks=pytest.mark.cuda)])
+def test_refiner_interpolation_preserves_block_means_and_trains_only_neighbor_scores(device):
+    if device == "cuda:0" and not torch.cuda.is_available():
+        pytest.skip("CUDA host required")
+    fit = AsinhFit(vs=1.5, vh=3.0, stddev=1.0, peak=5.0)
+    refiner = PatchRefiner(z_level=1).to(device).eval().requires_grad_(False)
+    stage, _, _, critic, _ = make_stage(
+        device=device, structure_fit=fit, critic_interpolation_loss_weight=0.5, refiner=refiner,
+    )
+    fake = (torch.arange(48., device=device).reshape(3, 1, 4, 4) / 16).requires_grad_()
+    means = fake.mean(dim=(2, 3), keepdim=True)
+    fake_scores = fake.new_tensor([[4., -4.], [2., 4.], [1., 1.]], requires_grad=True)
+    refined_scores = fake.new_tensor([[-4., 6.], [9., -5.], [2., 0.]], requires_grad=True)
+    neighbor_scores = fake.new_tensor([[-4., 2.], [4., 0.]], requires_grad=True)
+    parents = torch.nn.functional.avg_pool2d(fake.detach(), 2)
+    refiner_noise = torch.arange(3 * 9 * 2 * 2, device=device, dtype=fake.dtype).reshape(3, 9, 2, 2)
+
+    def refine(model, patches, *, noise):
+        assert model is refiner and not torch.is_grad_enabled()
+        assert noise is refiner_noise
+        torch.testing.assert_close(patches, parents)
+        return patches.repeat_interleave(2, -2).repeat_interleave(2, -1)
+
+    def score(detail, mean_context):
+        if not torch.is_grad_enabled():
+            torch.testing.assert_close(detail, fit.transform(refine(refiner, parents, noise=refiner_noise) - means))
+            torch.testing.assert_close(mean_context, means.flatten(1))
+            return refined_scores
+        about_fake = 0.25 * (parents[:1].repeat_interleave(2, -2).repeat_interleave(2, -1) - fake[:1])
+        toward, away = fake[:1] + about_fake, fake[:1] - about_fake
+        torch.testing.assert_close(detail, fit.transform(torch.cat((toward, away)) - means[:1]))
+        torch.testing.assert_close(mean_context, means[:1].flatten(1).repeat(2, 1))
+        linear = torch.sinh(detail / fit.vs) / fit.vh + means[:1]
+        torch.testing.assert_close(torch.nn.functional.avg_pool2d(linear, 2), parents[:1].expand(2, -1, -1, -1))
+        assert not detail.requires_grad and not mean_context.requires_grad
+        return neighbor_scores
+
+    with (
+        patch("terrain_higan.projects.zn_map_upscaler.stages.frozen_refinement", side_effect=refine) as refine_frozen,
+        patch.object(torch, "rand_like", return_value=fake.new_tensor([0.25])),
+        patch.object(critic, "forward", side_effect=score) as score_patch,
+    ):
+        loss = stage._refiner_interpolation_loss(fake, means, fake_scores, refiner_noise)
+    refine_frozen.assert_called_once()
+    assert score_patch.call_count == 2
+    torch.testing.assert_close(loss, fake.new_tensor(1.5))
+    loss.backward()
+    torch.testing.assert_close(neighbor_scores.grad, fake.new_tensor([[-0.25, -0.25], [0.25, 0.25]]))
+    assert all(value.grad is None for value in (fake, fake_scores, refined_scores))
+
+
 def test_training_rejects_mismatched_real_and_fake_counts():
     stage, context, model, critic, probes = make_stage()
     context.step_data.real_patches = context.step_data.real_patches[:1]
@@ -499,13 +576,13 @@ def test_training_rejects_mismatched_real_and_fake_counts():
         stage.run(context)
 
 
-def test_parent_mean_uses_unscaled_error_for_flat_references():
-    stage, context, _, _, _ = make_stage(parent_mean_loss_weight=0.2)
+def test_parent_mean_uses_calibrated_scale_for_flat_references():
+    stage, context, _, _, _ = make_stage(parent_mean_loss_weight=0.2, residual_geometric_mean=0.25)
     data = context.step_data
     data.real_patches.fill_(0.25)
     stage.run(context)
     expected = torch.nn.functional.avg_pool2d(data.output_map, 2)
-    torch.testing.assert_close(data.generator_parent_mean_loss, expected.square().mean())
+    torch.testing.assert_close(data.generator_parent_mean_loss, (expected / 0.25).square().mean())
     assert torch.isfinite(data.generator_loss)
 
 
@@ -513,23 +590,26 @@ def test_cli_keeps_explicit_counts_and_resolves_pdf_to_selected_level():
     from terrain_higan.projects.zn_map_upscaler import train
     with patch.object(torch.cuda, "is_available", return_value=True), patch.object(train, "train_zn_map_upscaler") as launch:
         train.main([
-            "--z-level", "20", "--num-steps", "10", "--minimum-steps", "0",
+            "--z-level", "10", "--num-steps", "10", "--minimum-steps", "0",
             "--input-maps-per-batch", "8", "--patches-per-batch", "2",
             "--reference-source", "real", "--patch-generator-path", "models/custom.pt",
-            "--refiner-path", "models/custom-upscaler.pt",
+            "--analysis-dir", "data/custom-stats",
             "--generator-hyperplane-loss-weight", "2.5", "--critic-center-loss-weight", "0.7",
-            "--critic-l1-loss-weight", "0.02",
+            "--critic-l1-loss-weight", "0.02", "--critic-interpolation-loss-weight", "0.5",
+            "--refiner-path", "models/refiner.pt",
         ])
     config = launch.call_args.args[0]
     assert config.patch_mean_pdf_path.name == "patch_mean_pdf.pt"
+    assert str(config.patch_mean_pdf_path.parent) == "data/custom-stats/z10"
     assert config.reference_source == "real" and str(config.patch_generator_path) == "models/custom.pt"
-    assert str(config.refiner_path) == "models/custom-upscaler.pt"
     assert (config.input_maps_per_batch, config.patches_per_batch) == (8, 2)
     assert (config.generator_hyperplane_loss_weight, config.critic_center_loss_weight, config.critic_l1_loss_weight) == (2.5, 0.7, 0.02)
+    assert config.critic_interpolation_loss_weight == 0.5 and str(config.refiner_path) == "models/refiner.pt"
 
 
 @pytest.mark.parametrize("field", [
-    "generator_hyperplane_loss_weight", "raw_moments_loss_weight", "critic_center_loss_weight", "critic_l1_loss_weight",
+    "generator_hyperplane_loss_weight", "critic_center_loss_weight", "critic_l1_loss_weight",
+    "critic_interpolation_loss_weight",
 ])
 def test_negative_objective_weights_are_rejected(field):
     with pytest.raises(ValueError):
@@ -541,7 +621,7 @@ def test_missing_reals_fail_before_input_analysis(tmp_path):
     from terrain_higan.projects.zn_map_upscaler import train
 
     config = ZnUpscalerConfig(device="cpu", model_dir=tmp_path / "models/zn_map_upscaler", analysis_dir=tmp_path,
-                             base_dir=tmp_path / "dataset", reference_source="real")
+                             base_dir=tmp_path / "dataset", reference_source="real", critic_interpolation_loss_weight=0.0)
     config.patch_mean_pdf_path.parent.mkdir(parents=True, exist_ok=True)
     torch.save(torch.tensor([[-1., 1.], [1., 1.]]), config.patch_mean_pdf_path)
     config.base_dir.mkdir()
@@ -551,18 +631,103 @@ def test_missing_reals_fail_before_input_analysis(tmp_path):
     analyze.assert_not_called()
 
 
-@pytest.mark.parametrize("checkpoint", ["missing", "wrong_normalization"])
-def test_invalid_refiner_reference_fails_before_input_analysis(tmp_path, checkpoint):
+@pytest.mark.parametrize(("z_level", "source"), [(11, "real"), (20, "frozen")])
+def test_high_zoom_uses_unblurred_refiner_references_and_logs_both_spectra(
+    tmp_path, monkeypatch, z_level, source, write_calibration,
+):
+    from tensorboard.backend.event_processing.event_accumulator import EventAccumulator
+
+    from terrain_higan.etopo.dct_scaling import dct_coefficients
+    from terrain_higan.projects.zn_map_upscaler import stages, train
+
+    class RecordingStage(ZnUpscalerTrainStage):
+        def run(self, context):
+            super().run(context)
+            batches.append(context.step_data)
+
+    batches = []
+
+    config = ZnUpscalerConfig(
+        z_level=z_level, reference_source=source, device="cpu", num_steps=1, minimum_steps=0,
+        model_dir=tmp_path / "models/zn_map_upscaler", maps_dir=tmp_path / "maps",
+        analysis_dir=tmp_path / "stats", base_dir=tmp_path / "missing_shards",
+        input_maps_per_batch=4, input_map_total_samples=4, patches_per_batch=2,
+        log_every_steps=1, image_every_steps=1, critic_interpolation_loss_weight=0.5,
+        model_layer_specs="c8/k5 c4/k3/d2 c2/k5 c1/k3",
+    )
+    object.__setattr__(config, "run_dir", tmp_path / "run")
+    config.input_map_source_dir.mkdir(parents=True)
+    maps = np.random.default_rng(42).normal(0.2, 0.01, (4, 1, 20, 20)).astype(np.float32)
+    np.save(config.input_map_source_dir / "maps_000000.npy", maps)
+    write_calibration(config)
+    save_generator(PatchRefiner(), config.refiner_path, normalization=asdict(load_elevation_normalization()))
+
+    for name in ("PatchLoaderStage", "GenerateReferencePatchesStage", "_discover_shards"):
+        monkeypatch.setattr(train, name, Mock(side_effect=AssertionError(name)))
+    monkeypatch.setattr(train, "DEFAULT_SAMPLE_SIZE", 12)
+    monkeypatch.setattr(stages, "CHECKPOINT_START_STEP", 1)
+    monkeypatch.setattr(train, "_probe_model_save", Mock())
+    monkeypatch.setattr(train, "ZnUpscalerLargeMapPreviewStage", Mock())
+    monkeypatch.setattr(train, "save_zn_map_upscaler", Mock(return_value=(config.model_path, config.pt2_path, config.onnx_path)))
+    materialize = Mock()
+    monkeypatch.setattr(train, "materialize_trained_maps", materialize)
+    with (patch.object(train, "ZnUpscalerTrainStage", wraps=RecordingStage) as stage,
+          patch.object(stages, "frozen_refinement", wraps=frozen_refinement) as refine):
+        train.train_zn_map_upscaler(config)
+    options = stage.call_args.kwargs
+    for name in ("model_optimizer", "critic_optimizer"):
+        optimizer = options[name]
+        assert optimizer.state and all(state["step"].item() == 1 for state in optimizer.state.values())
+    assert options["model"].preserve_parent_mean is False
+    assert isinstance(options["probes"], RandomHyperplanes)
+    assert refine.call_count == 2
+    reference_call, interpolation_call = refine.call_args_list
+    assert reference_call.args[0] is interpolation_call.args[0] is options["refiner"]
+    assert options["refiner"].z_level == 10
+    assert not options["refiner"].training and all(not parameter.requires_grad for parameter in options["refiner"].parameters())
+    assert reference_call.args[1].shape == (2, 1, 5, 5)
+    assert interpolation_call.kwargs["noise"].shape == (2, 9, 5, 5)
+    calibration = load_patch_calibration(z_level, stats_dir=config.analysis_dir)
+    assert calibration.range_patch_count == 12 and calibration.noise_std_m == 0
+    settings = json.loads((config.model_run_dir / "training_config.json").read_text())
+    assert settings["reference_source"] == "refiner"
+    events = EventAccumulator(str(config.run_dir)).Reload()
+    scalars = {tag: events.Scalars(tag)[0].value for tag in events.Tags()["scalars"]}
+    assert scalars["loss/generator_hyperplane"] > 0
+    assert scalars["loss/generator_parent_mean_weighted"] > 0
+    assert "loss/critic_interpolation" in scalars
+    assert "features/high_frequency" not in scalars
+    assert {"images/real_patches", "images/generated_patches"} <= set(events.Tags()["images"])
+    for population, patches in (("real", batches[0].real_patches), ("generated", batches[0].generated_patches)):
+        values = patches.squeeze(1).numpy().astype(np.float64)
+        coefficients = dct_coefficients(values - values.mean(axis=(-2, -1), keepdims=True))
+        expected = np.log(np.maximum(np.abs(coefficients), 1e-12)).mean(axis=0)
+        tags = {f"dct/{population}/r{row}_c{column}": expected[row, column]
+                for row in range(10) for column in range(10) if (row, column) != (0, 0)}
+        assert {tag for tag in scalars if tag.startswith(f"dct/{population}/")} == tags.keys()
+        assert {tag: scalars[tag] for tag in tags} == pytest.approx(tags, abs=1e-5)
+    assert not (config.model_run_dir / "reference_blur.pt").exists()
+    state = json.loads((config.model_run_dir / "training_state.json").read_text())
+    assert state["export_parent_mean_mse"] == pytest.approx(scalars["loss/generator_parent_mean_mse"])
+    materialize.assert_called_once_with(config, torch.device("cpu"))
+
+
+@pytest.mark.parametrize("z_level", [11, 20])
+@pytest.mark.parametrize("num_steps", [None, 25])
+def test_high_zoom_cli_launches_training(z_level, num_steps):
     from terrain_higan.projects.zn_map_upscaler import train
 
-    config = ZnUpscalerConfig(z_level=11, device="cpu", model_dir=tmp_path / "zn_map_upscaler")
-    if checkpoint == "wrong_normalization":
-        save_generator(PatchRefiner(), config.refiner_path,
-                                  normalization={"mean_m": 0., "std_m": 1.})
-    error = FileNotFoundError if checkpoint == "missing" else ValueError
-    with patch.object(train, "analyze_training_input_maps") as analyze, pytest.raises(error):
-        train._train_and_save(config)
-    analyze.assert_not_called()
+    args = ["--z-level", str(z_level), "--device", "cuda:0"]
+    if num_steps is not None:
+        args.extend(["--num-steps", str(num_steps), "--minimum-steps", "0"])
+    with patch.object(torch.cuda, "is_available", return_value=True), patch.object(train, "train_zn_map_upscaler") as launch:
+        train.main(args)
+    config = launch.call_args.args[0]
+    expected = ZnUpscalerConfig(z_level=10) if num_steps is None else ZnUpscalerConfig(
+        z_level=z_level, num_steps=num_steps, minimum_steps=0,
+    )
+    assert config.z_level == z_level
+    assert (config.num_steps, config.minimum_steps) == (expected.num_steps, expected.minimum_steps)
 
 
 def make_patch_generator(**kwargs):

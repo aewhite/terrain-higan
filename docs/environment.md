@@ -95,14 +95,15 @@ Upscaler training exposes `--input-maps-per-batch`, `--patches-per-batch`,
 `--input-map-loading-workers`, `--input-map-generation-batch-size`, `--num-steps`,
 and profiling options. Map batch counts must satisfy config
 divisibility constraints. `--input-maps-per-batch` controls predecessor-map candidate counts (default 16,384). `--patches-per-batch` selects
-512 input maps and produces 512 matched fake/reference patches for training; it must
+512 input maps by default and produces one generated patch per map; it must
 not exceed the candidate count. Defaults are two loading workers and separate
 post-training map-generation batches of 512; smaller GPUs may require smaller values.
-Upscaler references default to PDF-selected real ETOPO patches; synthetic
-z11-z20 targets use DCT-scaled z10 patches. Use `--reference-source frozen`
+At z11–z20, training fits calibration and trains the critic and generator using
+unblurred patches from the frozen z10 refiner. At z1–z10, references default to
+PDF-selected real ETOPO patches. Use `--reference-source frozen`
 for references from the target zoom’s patch generator, conditioned on detached
 means of selected predecessor metric crops.
-Both sources require the matching zN dataset stats. Frozen checkpoints default to
+Both z1–z10 sources require the matching zN dataset stats. Frozen checkpoints default to
 `<models>/patch_generator_etopo/zN/latest/generator.pt`; use `--patch-generator-path`
 to override. Real mode does not require a frozen checkpoint.
 See the [upscaler README](../src/terrain_higan/projects/zn_map_upscaler/README.md)

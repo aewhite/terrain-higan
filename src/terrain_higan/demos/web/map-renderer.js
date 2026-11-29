@@ -68,9 +68,8 @@
         const surface = document.createElement("canvas");
         surface.width = size;
         surface.height = size;
-        surface
-          .getContext("2d")
-          .putImageData(new ImageData(new Uint8ClampedArray(tile.pixels), size, size), 0, 0);
+        const pixels = new Uint8ClampedArray(tile.pixels);
+        surface.getContext("2d").putImageData(new ImageData(pixels, size, size), 0, 0);
         tile.image = surface;
         delete tile.pixels;
       }

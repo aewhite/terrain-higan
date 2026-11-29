@@ -22,7 +22,7 @@ dataset calibration are needed.
 python -m terrain_higan.projects.high_zoom_patch_generator.train \
   --z-level 11 --device cuda:0 \
   --predecessor-dir data/maps/z10 \
-  --refiner-path data/models/stochastic_patch_refiner/latest/generator.pt
+  --refiner-path data/models/stochastic_patch_refiner/z10/latest/generator.pt
 ```
 
 Training requires a selected CUDA host and an explicit device index. Inference,
