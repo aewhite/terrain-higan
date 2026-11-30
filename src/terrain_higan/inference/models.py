@@ -12,26 +12,30 @@ from .units import ElevationNormalization
 class Z0Generator(nn.Module):
     def __init__(self, *, normalization: ElevationNormalization | None = None) -> None:
         super().__init__()
-        self.context_network = nn.Sequential(
-            nn.Conv2d(1, 32, 3), nn.LeakyReLU(),
-            nn.Conv2d(32, 64, 3, dilation=3), nn.LeakyReLU(),
-            nn.Conv2d(64, 128, 3, dilation=2), nn.LeakyReLU(),
-        )
-        self.finalization_network = nn.Sequential(
+        self.network = nn.Sequential(
+            nn.Conv2d(1, 32, 5), nn.LeakyReLU(),
+            nn.Conv2d(33, 64, 3, dilation=2), nn.LeakyReLU(),
+            nn.Conv2d(65, 128, 3, dilation=2), nn.LeakyReLU(),
             nn.Conv2d(129, 64, 3), nn.LeakyReLU(),
-            nn.Conv2d(64, 16, 3), nn.LeakyReLU(),
-            nn.Conv2d(16, 4, 1), nn.LeakyReLU(),
-            nn.Conv2d(4, 1, 1),
+            nn.Conv2d(65, 16, 3), nn.LeakyReLU(),
+            nn.Conv2d(17, 4, 1), nn.LeakyReLU(),
+            nn.Conv2d(5, 1, 1),
         )
         self.normalization = normalization
         self.global_clipper = ElevationClipper()
 
     def forward(self, noise: torch.Tensor) -> torch.Tensor:
         noise = torch.clamp(noise, -5.0, 5.0)
-        context = self.context_network(noise)
-        # Match the valid context convolutions: remove six pixels per edge.
-        features = torch.cat((context, noise[..., 6:-6, 6:-6]), dim=1)
-        return self.global_clipper(self.finalization_network(features))
+        values = noise
+        margin = 0
+        for index, layer in enumerate(self.network):
+            if isinstance(layer, nn.Conv2d):
+                if index:
+                    original = noise[..., margin:-margin, margin:-margin] if margin else noise
+                    values = torch.cat((values, original), dim=1)
+                margin += layer.dilation[0] * (layer.kernel_size[0] // 2)
+            values = layer(values)
+        return self.global_clipper(values)
 
 
 class Upscaler(nn.Module):

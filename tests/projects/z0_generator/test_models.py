@@ -1,6 +1,6 @@
 from dataclasses import asdict
 import json
-"""Z0 context/finalization geometry and exact input-dependency boundaries."""
+"""Z0 concatenated-input geometry and exact input-dependency boundaries."""
 
 import pytest
 import torch
@@ -24,22 +24,25 @@ def positive_model(model_class):
 
 
 @pytest.mark.parametrize("model_class", [Z0Generator, InferenceZ0Generator])
-def test_branch_shapes_and_cropped_noise_alignment(model_class):
+def test_cropped_noise_alignment_at_every_convolution(model_class):
     model = model_class()
     noise = torch.linspace(-7., 7., 2 * 25 * 29).reshape(2, 1, 25, 29)
-    context_outputs, finalization_inputs = [], []
-    handles = [
-        model.context_network.register_forward_hook(lambda module, args, result: context_outputs.append(result)),
-        model.finalization_network.register_forward_pre_hook(lambda module, args: finalization_inputs.append(args[0])),
-    ]
+    captured = []
+    convolutions = [layer for layer in model.network if isinstance(layer, torch.nn.Conv2d)]
+    handles = [layer.register_forward_pre_hook(lambda module, args: captured.append(args[0])) for layer in convolutions]
     with torch.no_grad():
         output = model(noise)
     for handle in handles:
         handle.remove()
-    assert context_outputs[0].shape == (2, 128, 13, 17)
-    assert finalization_inputs[0].shape == (2, 129, 13, 17)
-    torch.testing.assert_close(finalization_inputs[0][:, :128], context_outputs[0], rtol=0, atol=0)
-    torch.testing.assert_close(finalization_inputs[0][:, 128:], noise.clamp(-5., 5.)[..., 6:-6, 6:-6], rtol=0, atol=0)
+    margin = 0
+    for index, layer in enumerate(convolutions):
+        assert layer.kernel_size[0] % 2 == 1
+        assert layer.padding == (0, 0) and layer.stride == (1, 1)
+        original = noise.clamp(-5., 5.)
+        if margin:
+            original = original[..., margin:-margin, margin:-margin]
+        torch.testing.assert_close(captured[index][:, -1:], original, rtol=0, atol=0)
+        margin += layer.dilation[0] * (layer.kernel_size[0] // 2)
     assert output.shape == (2, 1, 25 - GENERATOR_SHRINK, 29 - GENERATOR_SHRINK)
 
 
@@ -61,26 +64,11 @@ def test_dense_17_by_17_support_with_no_spatial_or_batch_leakage(model_class):
 
 
 @pytest.mark.parametrize("model_class", [Z0Generator, InferenceZ0Generator])
-def test_context_itself_has_dense_13_by_13_support(model_class):
-    model = positive_model(model_class)
-    noise = torch.full((1, 1, 21, 23), 0.1, dtype=torch.double, requires_grad=True)
-    gradient = torch.autograd.grad(model.context_network(noise)[0, 0, 2, 3], noise)[0]
-    expected = torch.zeros_like(noise, dtype=torch.bool)
-    expected[..., 2:15, 3:16] = True
-    assert torch.equal(gradient != 0, expected)
-
-
-@pytest.mark.parametrize("model_class", [Z0Generator, InferenceZ0Generator])
-def test_direct_noise_path_has_only_5_by_5_support(model_class):
-    model = positive_model(model_class)
-    with torch.no_grad():
-        # Remove context contributions while preserving the raw-noise input channel.
-        model.finalization_network[0].weight[:, :128].zero_()
-    noise = torch.full((1, 1, 25, 27), 0.1, dtype=torch.double, requires_grad=True)
-    gradient = torch.autograd.grad(model(noise)[0, 0, 3, 4], noise)[0]
-    expected = torch.zeros_like(noise, dtype=torch.bool)
-    expected[..., 9:14, 10:15] = True
-    assert torch.equal(gradient != 0, expected)
+def test_crop_matches_full_field(model_class):
+    model = model_class().eval()
+    noise = torch.randn(1, 1, 39, 43)
+    with torch.inference_mode():
+        torch.testing.assert_close(model(noise[..., 2:35, 3:40]), model(noise)[..., 2:19, 3:24])
 
 
 def test_new_checkpoint_loads_into_inference_with_matching_outputs(tmp_path):

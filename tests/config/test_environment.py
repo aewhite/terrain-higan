@@ -229,11 +229,15 @@ def test_training_cli_forwards_tensorboard_options_and_trains_all_levels(monkeyp
     from terrain_higan import main
 
     monkeypatch.setattr(main, "setup_pytorch", Mock())
-    monkeypatch.setattr(main, "train_zn_map_upscaler", Mock())
+    training = Mock()
+    monkeypatch.setattr(main, "train_z0_generator", training.z0)
+    monkeypatch.setattr(main, "train_zn_map_upscaler", training.upscaler)
     launch = Mock()
     monkeypatch.setattr(main.tensorboard_helpers, "start_tensorboard_detached", launch)
     main.main(["--tensorboard-host", "127.0.0.1", "--tensorboard-port", "6013"])
     launch.assert_called_once_with(host="127.0.0.1", port=6013)
+    main.train_z0_generator.assert_called_once_with()
+    assert [call[0] for call in training.mock_calls] == ["z0"] + ["upscaler"] * 20
     assert [call.args[0].z_level for call in main.train_zn_map_upscaler.call_args_list] == list(range(1, 21))
 
 

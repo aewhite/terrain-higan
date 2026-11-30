@@ -10,7 +10,7 @@ from tensorboard.backend.event_processing.event_accumulator import EventAccumula
 from torch.utils.tensorboard import SummaryWriter
 
 from terrain_higan.projects.z0_generator import stages as z0_stages
-from terrain_higan.models.patch_critic import PatchCritic
+from terrain_higan.projects.z0_generator.models import PatchCritic
 from terrain_higan.training.patch_hyperplanes import PatchHyperplanes
 from terrain_higan.projects.z0_generator.stages import GANTrainStage, TensorBoardLogStage, Z0GeneratorStepData
 from terrain_higan.training import TrainingContext
@@ -66,6 +66,7 @@ class Z0GeneratorTrainingTest(unittest.TestCase):
         data = Z0GeneratorStepData(
             generator_loss=torch.tensor(1.0),
             discriminator_loss=torch.tensor(2.0),
+            critic_interpolation_loss=torch.tensor(0.25),
             real_scores=torch.tensor([1.0, 2.0]),
             fake_scores=torch.tensor([-1.0, -2.0]),
             real_patches=torch.tensor([0.1, 0.2]),
@@ -83,7 +84,7 @@ class Z0GeneratorTrainingTest(unittest.TestCase):
             "loss/generator_histogram", "loss/critic_histogram",
         }
         assert set(tags["scalars"]) == {
-            "loss/generator", "loss/critic", "scores/critic_real_mean", "scores/critic_fake_mean",
+            "loss/generator", "loss/critic", "scores/critic_real_mean", "scores/critic_fake_mean", "loss/critic_interpolation",
         }
         assert set(tags["scalars"]).isdisjoint(tags["histograms"])
 
@@ -146,7 +147,7 @@ class Z0GeneratorTrainingTest(unittest.TestCase):
                 writer.flush.assert_not_called()
 
 
-def _check_training(device_name: str, constant_field: bool) -> None:
+def _check_training(device_name: str, constant_field: bool, interpolation_weight: float = 1.0) -> None:
     device = torch.device(device_name)
     torch.manual_seed(7)
     generator = TestField(1, 1, kernel_size=1).to(device)
@@ -170,6 +171,7 @@ def _check_training(device_name: str, constant_field: bool) -> None:
         probes=make_probes(device),
         critic_center_loss_weight=0.001,
         critic_l1_loss_weight=1e-5,
+        critic_interpolation_loss_weight=interpolation_weight,
         device=device,
     )
     from terrain_higan.training.real_patches import SelectRealPatchesStage
@@ -188,7 +190,7 @@ def _check_training(device_name: str, constant_field: bool) -> None:
     data = context.step_data
 
     torch.testing.assert_close(data.real_patches, real_patches)
-    assert len(critic_forwards) == 1
+    assert len(critic_forwards) == (2 if interpolation_weight else 1)
     torch.testing.assert_close(data.generator_adversarial_loss, F.elu(-data.fake_scores).mean())
     torch.testing.assert_close(
         data.generator_loss,
@@ -198,7 +200,7 @@ def _check_training(device_name: str, constant_field: bool) -> None:
     assert data.real_scores.shape == data.fake_scores.shape == (2, 1)
     torch.testing.assert_close(
         data.discriminator_loss,
-        data.discriminator_adversarial_loss + 0.001 * data.discriminator_output_mean_loss + 1e-5 * data.discriminator_l1_loss,
+        data.discriminator_adversarial_loss + 0.001 * data.discriminator_output_mean_loss + 1e-5 * data.discriminator_l1_loss + interpolation_weight * data.critic_interpolation_loss,
     )
     for model, initial_parameters in (
             (generator, initial_generator),
@@ -217,7 +219,7 @@ def _check_training(device_name: str, constant_field: bool) -> None:
 
         "loss/generator", "loss/generator_adversarial", "loss/generator_elevation",
         "loss/critic", "loss/critic_adversarial", "loss/critic_center", "loss/critic_l1", "loss/generator_hyperplane",
-        "scores/critic_real_mean", "scores/critic_fake_mean",
+        "scores/critic_real_mean", "scores/critic_fake_mean", "loss/critic_interpolation",
     }
     assert logged_scalars["scores/critic_real_mean"] == data.real_scores.mean().item()
     assert logged_scalars["scores/critic_fake_mean"] == data.fake_scores.mean().item()
@@ -285,7 +287,7 @@ def test_z0_responsive_clipping_matches_inference_and_keeps_inward_gradients(raw
     from terrain_higan.projects.z0_generator.models import Z0Generator
     from terrain_higan.inference.models import Z0Generator as InferenceGenerator
     model = Z0Generator()
-    head = model.finalization_network[-1]
+    head = model.network[-1]
     with torch.no_grad():
         head.weight.zero_()
         head.bias.fill_(raw_value)
@@ -345,7 +347,7 @@ def test_updates_isolate_critic_weights():
             real_patches=torch.randn(4, 1, 3, 3),
         )))
     handle.remove()
-    assert forwards == [(True, True)]
+    assert forwards == [(True, True), (True, True)]
     assert all(parameter.grad is None for parameter in critic.parameters())
     assert critic.training and all(parameter.requires_grad for parameter in critic.parameters())
     assert any(not torch.equal(value, generator_before[key]) for key, value in generator.state_dict().items())
@@ -540,3 +542,62 @@ def test_elevation_histograms_log_equal_patch_populations_not_full_fields():
         assert real.num == generated.num == 36
         assert real.sum == 36 and generated.sum == 72
         assert generated.min == generated.max == 2
+
+
+def test_nearest_real_interpolation_conditions_neighbors_and_isolates_gradients():
+    stage = object.__new__(GANTrainStage)
+    stage._probes = Mock()
+    stage._probes.normalize.side_effect = lambda values: values
+    critic = torch.nn.Linear(1, 1, bias=False)
+    critic.weight.data.fill_(-1.)
+    captured = []
+
+    def score(values, means):
+        captured.append((values, means))
+        return critic(means)
+
+    stage._discriminator = score
+    fake = torch.tensor([0., 0.2]).reshape(2, 1, 1, 1).requires_grad_()
+    real = torch.tensor([1., 5.]).reshape(2, 1, 1, 1)
+    baseline = torch.zeros(2, 1, requires_grad=True)
+    with patch("torch.rand_like", side_effect=lambda values: torch.full_like(values, 0.5)):
+        loss = stage._nearest_real_interpolation_loss(fake, real, baseline, torch.ones(2, 1))
+    neighbors, means = captured[0]
+    torch.testing.assert_close(neighbors.flatten(), torch.tensor([0.5, 0.6, -0.5, -0.2]))
+    torch.testing.assert_close(means, neighbors.mean((2, 3)))
+    torch.testing.assert_close(loss, torch.tensor(0.45))
+    loss.backward()
+    assert critic.weight.grad is not None
+    assert fake.grad is None and baseline.grad is None
+
+    zero = stage._nearest_real_interpolation_loss(fake, real, baseline, torch.zeros(2, 1))
+    assert zero.item() == 0
+
+
+def test_zero_interpolation_weight_skips_neighbor_forward():
+    _check_training("cpu", False, interpolation_weight=0.0)
+
+
+@pytest.mark.cuda
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is unavailable")
+def test_cuda_generator_training_smoke():
+    from terrain_higan.projects.z0_generator.models import Z0Generator
+    from terrain_higan.projects.z0_generator.config import CRITIC_LAYER_SPECS
+
+    device = torch.device("cuda:0")
+    generator = Z0Generator().to(device)
+    critic = PatchCritic(CRITIC_LAYER_SPECS).to(device)
+    stage = GANTrainStage(
+        generator=generator, discriminator=critic,
+        generator_optimizer=torch.optim.AdamW(generator.parameters(), lr=1e-4),
+        discriminator_optimizer=torch.optim.AdamW(critic.parameters(), lr=1e-4),
+        probes=make_probes(device), noise_size=28, patch_size=3,
+        generator_adversarial_loss_weight=1., generator_elevation_loss_weight=1.,
+        device=device,
+    )
+    for step in range(3):
+        data = Z0GeneratorStepData(real_patches=torch.randn(4, 1, 3, 3, device=device))
+        stage.run(TrainingContext(step_number=step, step_data=data))
+        for loss in (data.generator_loss, data.discriminator_loss, data.critic_interpolation_loss):
+            assert torch.isfinite(loss)
+    assert all(torch.isfinite(value).all() for value in generator.parameters())

@@ -78,10 +78,8 @@ class Z0GeneratorExportTest(unittest.TestCase):
             "model_type": "z0_generator",
             "dataset_stats": asdict(self.generator.stats),
             "architecture": {
-                "type": "context_finalization_v1",
-                "context_layer_specs": "c32/k3 c64/k3/d3 c128/k3/d2",
-                "finalization_layer_specs": "c64/k3 c16/k3 c4/k1 c1/k1",
-                "context_crop_per_edge": 6,
+                "type": "input_concatenation_v1",
+                "layer_specs": "c32/k5 c64/k3/d2 c128/k3/d2 c64/k3 c16/k3 c4/k1 c1/k1",
                 "receptive_field": 17,
                 "hidden_activation": "leaky_relu",
             },
@@ -125,7 +123,7 @@ class Z0GeneratorExportTest(unittest.TestCase):
 
     def test_pt2_supports_minimum_and_rectangular_dynamic_shapes(self) -> None:
         program = torch.export.load(self.config.pt2_path)
-        assert all(name.startswith(("generator.context_network.", "generator.finalization_network.", "generator.global_clipper.")) for name in program.state_dict)
+        assert all(name.startswith(("generator.network.", "generator.global_clipper.")) for name in program.state_dict)
         exported_model = program.module()
         onnx_model = ReferenceEvaluator(str(self.config.onnx_path))
         with torch.inference_mode():

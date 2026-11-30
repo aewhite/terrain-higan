@@ -39,23 +39,19 @@ There is no learned-bound MSE or `loss/clip_range`. Stats use format version 3;
 regenerate calibration, rebuild predecessor maps, retrain, and re-export after
 this change. Old learned-soft-clip checkpoints are incompatible.
 
-The context network is `c32/k3 c64/k3/d3 c128/k3/d2`, with valid stride-one
-convolutions and a dense 13x13 receptive field. Crop six pixels from each edge
-of the clamped input noise and concatenate it with the context's 128 channels.
-The 129-channel tensor feeds finalization layers `c64/k3 c16/k3 c4/k1 c1/k1`.
-Hidden layers use LeakyReLU; the last 1x1 layer is linear.
-Each output depends on exactly a 17x17 input window through the context branch
-and a centered 5x5 window through the direct noise branch. There is no spatial
-normalization or pooling that could introduce dependencies outside that window.
+The generator uses one stack, `c32/k5 c64/k3/d2 c128/k3/d2 c64/k3 c16/k3 c4/k1 c1/k1`.
+Before each convolution after the first, it concatenates a centered crop of
+the original clamped noise. Hidden layers use LeakyReLU and the final layer is linear.
+Each output has a dense 17x17 receptive field.
 Output dimensions remain `H-16` by `W-16`, preserving tiled-inference alignment.
 
-Export metadata uses format version 3 and records the context/finalization
+Export metadata uses format version 3 and records the input-concatenation
 architecture and shared z0 normalization. Train and export the full chain together;
 checkpoints must contain the current architecture and fixed bounds.
-The shared critic uses ReLU in its context layer and LeakyReLU in its remaining
+The project-local critic uses ReLU in its context layer and LeakyReLU in its remaining
 hidden layers.
 Generated 3x3 crops and reference patches use the same
-mean-centered asinh representation for the shared elevation-conditioned critic
+mean-centered asinh representation for the project-local elevation-conditioned critic
 and hyperplanes redrawn each batch and calibrated on its real references
 (projection std floor `1e-4`). The generator combines `mean(ELU(-fake_scores))`,
 sorted hyperplane-score MSE, and the existing sorted pixel-elevation loss. The
@@ -123,3 +119,12 @@ Successful training exports safetensors, PT2, and ONNX artifacts, updates the
 z0 model's `latest` link, and rebuilds the z0 input-map pool for upscaling.
 New eager inference and exports apply the same global elevation limits; existing PT2/ONNX
 files retain the behavior captured when they were exported.
+
+Critic interpolation matches each fake to the closest real patch in the current
+PDF-selected augmented batch by Euclidean distance across normalized elevations.
+For targets scoring above their fake, it penalizes score decreases toward the
+target and score increases away from it. Each neighbor supplies its own mean.
+The detached endpoints keep this term confined to critic gradients.
+`--critic-interpolation-loss-weight` defaults to 1.0 and accepts 0 to disable it.
+TensorBoard logs `loss/critic_interpolation`; critic totals and the critic
+early-stopping trend include its weighted contribution. New z0 weights must be trained.

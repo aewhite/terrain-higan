@@ -37,8 +37,8 @@ assert not dependencies, dependencies
 def test_z0_generator_uses_current_checkpoint_layout() -> None:
     model = Z0Generator()
     assert tuple(model(torch.randn(2, 1, 32, 33)).shape) == (2, 1, 16, 17)
-    assert "context_network.0.weight" in model.state_dict()
-    assert "finalization_network.6.weight" in model.state_dict()
+    assert "network.0.weight" in model.state_dict()
+    assert "network.12.weight" in model.state_dict()
 
 
 def test_inference_upscaler_returns_elevation_only() -> None:

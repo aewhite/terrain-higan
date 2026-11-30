@@ -9,8 +9,8 @@ from torch.utils.tensorboard import SummaryWriter
 
 from terrain_higan.projects.z0_generator.config import Z0GeneratorConfig
 from terrain_higan.projects.z0_generator.export import export_z0_generator
-from terrain_higan.projects.z0_generator.models import Z0Generator
-from terrain_higan.models.patch_critic import PatchCritic, CRITIC_LAYER_SPECS_BY_PATCH_SIZE
+from terrain_higan.projects.z0_generator.models import Z0Generator, PatchCritic
+from terrain_higan.projects.z0_generator.config import CRITIC_LAYER_SPECS
 from terrain_higan.etopo.patch_mean_pdf import load_patch_mean_pdf
 from terrain_higan.etopo.dataloader import _discover_shards
 from terrain_higan.training.patch_loader_stage import PatchLoaderStage
@@ -49,7 +49,7 @@ def train_z0_generator(
     pdf = load_patch_mean_pdf(config.patch_mean_pdf_path, device=device)
     _discover_shards(config.base_dir, config.z_level, config.patch_size)
     generator = Z0Generator().to(device)
-    discriminator = PatchCritic(CRITIC_LAYER_SPECS_BY_PATCH_SIZE[3]).to(device)
+    discriminator = PatchCritic(CRITIC_LAYER_SPECS).to(device)
 
     _probe_generator_export(generator, config)
 
@@ -100,6 +100,7 @@ def train_z0_generator(
                 generator_hyperplane_loss_weight=config.generator_hyperplane_loss_weight,
                 critic_center_loss_weight=config.critic_center_loss_weight,
                 critic_l1_loss_weight=config.critic_l1_loss_weight,
+                critic_interpolation_loss_weight=config.critic_interpolation_loss_weight,
                 device=device,
             ),
             TensorBoardLogStage(
@@ -184,6 +185,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--seed", type=int, default=defaults.seed)
     for name in ("generator_adversarial_loss_weight", "generator_elevation_loss_weight",
                  "generator_hyperplane_loss_weight", "critic_center_loss_weight", "critic_l1_loss_weight",
+                 "critic_interpolation_loss_weight",
                  "inverse_pdf_weight_central_fraction", "inverse_pdf_weight_cap_stddevs"):
         parser.add_argument("--" + name.replace("_", "-"), type=float, default=getattr(defaults, name))
     args = parser.parse_args(argv)

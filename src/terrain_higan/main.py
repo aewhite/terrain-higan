@@ -2,6 +2,7 @@ import argparse
 
 import torch
 
+from terrain_higan.projects.z0_generator.train import train_z0_generator
 from terrain_higan.projects.zn_map_upscaler.config import Z_LEVEL_CONFIGS, ZnUpscalerConfig
 from terrain_higan.projects.zn_map_upscaler.train import train_zn_map_upscaler
 from terrain_higan.tensorboard_utils import tensorboard_helpers
@@ -19,15 +20,16 @@ def setup_pytorch():
 
 
 def main(argv: list[str] | None = None):
-    parser = argparse.ArgumentParser(description="Train the z1–z20 map upscalers in sequence")
+    parser = argparse.ArgumentParser(description="Train the z0 generator and z1–z20 map upscalers in sequence")
     parser.add_argument("--tensorboard-host")
     parser.add_argument("--tensorboard-port", type=int)
     args = parser.parse_args(argv)
     setup_pytorch()
     tensorboard_helpers.start_tensorboard_detached(host=args.tensorboard_host, port=args.tensorboard_port)
 
-    for level in Z_LEVEL_CONFIGS:
-        train_zn_map_upscaler(ZnUpscalerConfig(z_level=level.z_level))
+    train_z0_generator()
+    # for level in Z_LEVEL_CONFIGS:
+    #     train_zn_map_upscaler(ZnUpscalerConfig(z_level=level.z_level))
 
 if __name__ == "__main__":
     main()

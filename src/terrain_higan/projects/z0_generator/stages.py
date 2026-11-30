@@ -35,6 +35,7 @@ class Z0GeneratorStepData:
     discriminator_output_mean_loss: torch.Tensor | None = None
     discriminator_l1_loss: torch.Tensor | None = None
     discriminator_loss: torch.Tensor | None = None
+    critic_interpolation_loss: torch.Tensor | None = None
 
 
 def _extract_patches(field: torch.Tensor, patch_size: int, stride: int = 1) -> torch.Tensor:
@@ -70,7 +71,8 @@ class GANTrainStage:
         probes: PatchHyperplanes, noise_size: int, patch_size: int,
         generator_adversarial_loss_weight: float, generator_elevation_loss_weight: float,
         generator_hyperplane_loss_weight: float = DEFAULT_HYPERPLANE_LOSS_WEIGHT, critic_center_loss_weight: float = 0.001,
-        critic_l1_loss_weight: float = 1e-5, generated_images_per_batch: int = 1, device: torch.device,
+        critic_l1_loss_weight: float = 1e-5, critic_interpolation_loss_weight: float = 1.0,
+        generated_images_per_batch: int = 1, device: torch.device,
     ) -> None:
         self._generator, self._discriminator = generator, discriminator
         self._generator_parameters = tuple(generator.parameters())
@@ -83,7 +85,27 @@ class GANTrainStage:
         self._generator_elevation_loss_weight = generator_elevation_loss_weight
         self._generator_hyperplane_loss_weight = generator_hyperplane_loss_weight
         self._critic_center_loss_weight, self._critic_l1_loss_weight = critic_center_loss_weight, critic_l1_loss_weight
+        self._critic_interpolation_loss_weight = critic_interpolation_loss_weight
         self._device = device
+
+    def _nearest_real_interpolation_loss(
+        self, patches: torch.Tensor, real: torch.Tensor,
+        fake_scores: torch.Tensor, real_scores: torch.Tensor,
+    ) -> torch.Tensor:
+        """Penalize critic score reversals along nearest-real patch directions."""
+        with torch.no_grad():
+            fake = patches.detach()
+            indices = torch.cdist(fake.flatten(1), real.detach().flatten(1)).argmin(dim=1)
+            baseline = fake_scores.detach().mean(dim=1)
+            eligible = real_scores.detach().mean(dim=1)[indices] > baseline
+            fraction = torch.rand_like(baseline)[:, None, None, None]
+            offset = fraction * (real.detach()[indices] - fake)
+            neighbors = torch.cat((fake + offset, fake - offset))
+            means = neighbors.mean((2, 3))
+            normalized = self._probes.normalize(neighbors)
+        toward, away = self._discriminator(normalized, means).mean(dim=1).chunk(2)
+        penalties = F.relu(baseline - toward) + F.relu(away - baseline)
+        return 0.5 * (penalties * eligible).sum() / eligible.sum().clamp_min(1)
 
     def run(self, context: TrainingContext[Z0GeneratorStepData]) -> None:
         data = context.step_data
@@ -105,6 +127,10 @@ class GANTrainStage:
         ).chunk(2)
         adversarial, center, l1 = critic_loss_components(real_scores, fake_scores)
         critic_loss = adversarial + self._critic_center_loss_weight * center + self._critic_l1_loss_weight * l1
+        interpolation = critic_loss.new_zeros(())
+        if self._critic_interpolation_loss_weight:
+            interpolation = self._nearest_real_interpolation_loss(patches, real, fake_scores, real_scores)
+            critic_loss = critic_loss + self._critic_interpolation_loss_weight * interpolation
         self._generator_optimizer.zero_grad(set_to_none=True)
         generator_adversarial = generator_adversarial_loss(fake_scores)
         self._probes.refresh(real_normalized)
@@ -133,6 +159,7 @@ class GANTrainStage:
             ("generator_hyperplane_loss", hyperplane), ("generator_loss", generator_loss),
             ("discriminator_adversarial_loss", adversarial), ("discriminator_output_mean_loss", center),
             ("discriminator_l1_loss", l1), ("discriminator_loss", critic_loss),
+            ("critic_interpolation_loss", interpolation),
         ):
             setattr(data, name, value.detach())
 
@@ -221,6 +248,7 @@ class TensorBoardLogStage:
                 ("loss/generator_elevation", step_data.generator_elevation_loss),
                 ("loss/generator_hyperplane", step_data.generator_hyperplane_loss),
                 ("loss/critic_l1", step_data.discriminator_l1_loss),
+                ("loss/critic_interpolation", step_data.critic_interpolation_loss),
                 ("loss/critic", step_data.discriminator_loss),
                 ("loss/critic_adversarial", step_data.discriminator_adversarial_loss),
                 ("loss/critic_center", step_data.discriminator_output_mean_loss),

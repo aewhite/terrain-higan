@@ -37,9 +37,10 @@ data/datasets/etopo2022/15s/z{zoom}/{patch_size}x{patch_size}/shard-*
 
 ### Entry Point
 
-`src/terrain_higan/main.py` configures PyTorch print/autograd settings, starts detached TensorBoard for `runs`, and trains the full upscaler chain starting from the existing z0 map pool.
+`src/terrain_higan/main.py` configures PyTorch print/autograd settings, starts detached TensorBoard for `runs`, trains and exports z0, rebuilds its map pool, and trains the full upscaler chain.
 
 ```python
+train_z0_generator()
 for z in range(1, 21):
     train_zn_map_upscaler(ZnUpscalerConfig(z_level=z))
 ```
@@ -152,17 +153,15 @@ This is the coarse generator required before training the upscaler chain.
 
 - `config.py` defines `Z0GeneratorConfig`.
 - `models.py` defines:
-  - `Z0Generator`: context convolutions with channels 32/64/128 and k3 dilations
-    1/3/2, concatenated with center-cropped noise before a 64/16/4/1 finalization
-    network. It retains an exact 17x17 receptive field and 16-pixel shrink.
-  - `PatchCritic` (shared): an elevation-conditioned convolutional critic with unnormalized weights for `3x3` crops.
-- `train.py` builds the field generator and shared critic on CUDA. It selects ETOPO reference patches using capped inverse-PDF weights and applies random rotations and reflections.
+  - `Z0Generator`: a single odd-kernel convolution stack that concatenates center-cropped input noise before every convolution after the first. It has a 17x17 receptive field and 16-pixel shrink.
+  - `PatchCritic` (project-local): an elevation-conditioned convolutional critic with unnormalized weights for `3x3` crops.
+- `train.py` builds the field generator and project-local critic on CUDA. It selects ETOPO reference patches using capped inverse-PDF weights and applies random rotations and reflections.
 - Z0 trains for at least 20,000 steps, up to a 100,000-step cap. Adjacent
   10,000-step loss windows continue training if critic total loss rises, generator
   adversarial loss falls, or elevation loss falls by at least 1% relative to the
   preceding window (configurable). Completed steps and early-stop
   status are saved in `training_state.json` with the model artifacts.
-- `stages.py` implements GAN training and TensorBoard logging. The field generator uses stats-derived responsive clipping and combines ELU adversarial, calibrated hyperplane-distribution, and pixel-elevation distribution losses. The critic uses the symmetric ELU adversarial loss with per-column score centering and score L1 regularization. See the [z0 README](../src/terrain_higan/projects/z0_generator/README.md) for prerequisites and options.
+- `stages.py` implements GAN training and TensorBoard logging. The field generator uses stats-derived responsive clipping and combines ELU adversarial, calibrated hyperplane-distribution, and pixel-elevation distribution losses. The critic uses the symmetric ELU adversarial loss with per-column score centering, score L1 regularization, and directional interpolation toward the nearest real batch patch. Critic total-loss logs and early-stopping trends include interpolation. See the [z0 README](../src/terrain_higan/projects/z0_generator/README.md) for prerequisites and options.
 - TensorBoard logs score histograms under `scores/critic_real` and `scores/critic_fake`, with separate `_mean` scalar tags. Elevation histograms use `elevations/real` and `elevations/generated`; total-loss histograms over each logging interval use `loss/generator_histogram` and `loss/critic_histogram`, distinct from scalar loss tags. Images use the upscaler names `images/output_maps`, `images/generated_patches`, and `images/real_patches`.
 - Runs are written directly under `runs` in timestamped directories like:
 

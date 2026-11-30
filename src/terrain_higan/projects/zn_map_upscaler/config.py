@@ -6,7 +6,12 @@ import math
 from terrain_higan.constants import DEFAULT_HYPERPLANE_LOSS_WEIGHT
 from terrain_higan.etopo.dataloader import DEFAULT_ETOPO_BASE_DIR
 from terrain_higan.models.zn_training_constants import PATCH_SIZES
-from terrain_higan.models.patch_critic import CRITIC_LAYER_SPECS_BY_PATCH_SIZE
+CRITIC_LAYER_SPECS_BY_PATCH_SIZE = {
+    4: "c32/k3 c128/k2 c64/k1 c16/k1 c4/k1 c1/k1",
+    6: "c32/k3 c128/k2/s2 c64/k2 c16/k1 c4/k1 c1/k1",
+    8: "c32/k3 c128/k2/s2 c64/k3 c16/k1 c4/k1 c1/k1",
+    10: "c32/k3 c128/k2/s2 c256/k3 c64/k2 c16/k1 c4/k1 c1/k1",
+}
 from terrain_higan.paths import DEFAULT_DATA_DIR, DEFAULT_MODELS_DIR, DEFAULT_RUNS_DIR
 
 METRIC_CONTEXT_MARGIN = 4

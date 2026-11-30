@@ -10,7 +10,7 @@ import torch
 
 from terrain_higan.dataset_stats import load_elevation_normalization
 from terrain_higan.etopo.normalization import normalize_elevation
-from terrain_higan.models.patch_critic import CRITIC_LAYER_SPECS_BY_PATCH_SIZE
+from terrain_higan.projects.zn_map_upscaler.config import CRITIC_LAYER_SPECS_BY_PATCH_SIZE
 from terrain_higan.training.patch_calibration import AsinhFit, load_patch_calibration
 from terrain_higan.projects.zn_map_upscaler.models import ZnPatchCritic, upscaler_sin_cos_frequencies
 from terrain_higan.projects.stochastic_patch_refiner.models import PatchRefiner, frozen_refinement

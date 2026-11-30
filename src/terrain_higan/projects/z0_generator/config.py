@@ -6,10 +6,9 @@ from terrain_higan.constants import DEFAULT_HYPERPLANE_LOSS_WEIGHT
 from terrain_higan.etopo.dataloader import DEFAULT_ETOPO_BASE_DIR
 from terrain_higan.paths import DEFAULT_DATA_DIR, DEFAULT_MODELS_DIR, DEFAULT_RUNS_DIR
 
-CONTEXT_LAYER_SPECS = "c32/k3 c64/k3/d3 c128/k3/d2"
-FINALIZATION_LAYER_SPECS = "c64/k3 c16/k3 c4/k1 c1/k1"
-CONTEXT_SHRINK = sum(2 * dilation for dilation in (1, 3, 2))
-GENERATOR_SHRINK = CONTEXT_SHRINK + 2 + 2
+GENERATOR_LAYER_SPECS = "c32/k5 c64/k3/d2 c128/k3/d2 c64/k3 c16/k3 c4/k1 c1/k1"
+GENERATOR_SHRINK = 16
+CRITIC_LAYER_SPECS = "c32/k3 c128/k1 c64/k1 c16/k1 c4/k1 c1/k1"
 GENERATOR_STATE_DICT_FILENAME = "generator.safetensors"
 GENERATOR_PT2_FILENAME = "generator.pt2"
 GENERATOR_ONNX_FILENAME = "generator.onnx"
@@ -43,6 +42,7 @@ class Z0GeneratorConfig:
     generator_hyperplane_loss_weight: float = DEFAULT_HYPERPLANE_LOSS_WEIGHT
     critic_center_loss_weight: float = 1.0
     critic_l1_loss_weight: float = 0.01
+    critic_interpolation_loss_weight: float = 1.0
     base_dir: Path = DEFAULT_ETOPO_BASE_DIR
     real_candidates_per_batch: int = 16_384
     inverse_pdf_weight_central_fraction: float = 0.95
@@ -73,7 +73,7 @@ class Z0GeneratorConfig:
         if self.generated_size < self.patch_size or (self.generated_size // self.patch_size) ** 2 < self.patches_per_image:
             raise ValueError("generated_size must provide enough non-overlapping patches per image")
         if min(self.generator_adversarial_loss_weight, self.generator_elevation_loss_weight,
-               self.generator_hyperplane_loss_weight, self.critic_center_loss_weight, self.critic_l1_loss_weight) < 0:
+               self.generator_hyperplane_loss_weight, self.critic_center_loss_weight, self.critic_l1_loss_weight, self.critic_interpolation_loss_weight) < 0:
             raise ValueError("Loss weights must be nonnegative")
 
     @property

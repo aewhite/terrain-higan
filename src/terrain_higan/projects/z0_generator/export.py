@@ -15,9 +15,7 @@ from terrain_higan.projects.z0_generator.config import (
     GENERATOR_ONNX_FILENAME,
     GENERATOR_PT2_FILENAME,
     GENERATOR_SHRINK,
-    CONTEXT_LAYER_SPECS,
-    CONTEXT_SHRINK,
-    FINALIZATION_LAYER_SPECS,
+    GENERATOR_LAYER_SPECS,
     GENERATOR_STATE_DICT_FILENAME,
     Z0GeneratorConfig,
 )
@@ -134,10 +132,8 @@ def _write_metadata(
         "format_version": 3,
         "model_type": "z0_generator",
         "architecture": {
-            "type": "context_finalization_v1",
-            "context_layer_specs": CONTEXT_LAYER_SPECS,
-            "finalization_layer_specs": FINALIZATION_LAYER_SPECS,
-            "context_crop_per_edge": CONTEXT_SHRINK // 2,
+            "type": "input_concatenation_v1",
+            "layer_specs": GENERATOR_LAYER_SPECS,
             "receptive_field": 17,
             "hidden_activation": "leaky_relu",
         },
