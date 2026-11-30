@@ -1,4 +1,6 @@
 import argparse
+import json
+from dataclasses import asdict, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -7,12 +9,21 @@ from torch.utils.tensorboard import SummaryWriter
 
 from terrain_higan.projects.z0_generator.config import Z0GeneratorConfig
 from terrain_higan.projects.z0_generator.export import export_z0_generator
-from terrain_higan.projects.z0_generator.models import Z0Discriminator, Z0Generator
-from terrain_higan.projects.z0_generator.stages import GANTrainStage, TensorBoardLogStage, Z0GeneratorStepData
+from terrain_higan.projects.z0_generator.models import Z0Generator, PatchCritic
+from terrain_higan.projects.z0_generator.config import CRITIC_LAYER_SPECS
+from terrain_higan.etopo.patch_mean_pdf import load_patch_mean_pdf
+from terrain_higan.etopo.dataloader import _discover_shards
+from terrain_higan.training.patch_loader_stage import PatchLoaderStage
+from terrain_higan.training.real_patches import SelectRealPatchesStage
+from terrain_higan.training.patch_hyperplanes import PatchHyperplanes
+from terrain_higan.projects.z0_generator.stages import (
+    GANTrainStage, TensorBoardLogStage, Z0GeneratorStepData,
+    Z0GeneratorLossTrendStage,
+)
 from terrain_higan.projects.zn_map_upscaler.config import ZnUpscalerConfig
 from terrain_higan.projects.zn_map_upscaler.generate_input_maps import generate_maps
 from terrain_higan.tensorboard_utils.tensorboard_helpers import VALID_RUN_MARKER_FILE
-from terrain_higan.training import PatchLoaderStage, TrainingLoop
+from terrain_higan.training import TrainingLoop
 
 
 def train_z0_generator(
@@ -24,23 +35,21 @@ def train_z0_generator(
     device = torch.device(config.device)
     if device.type != "cuda" or not torch.cuda.is_available():
         raise RuntimeError("Z0 training requires CUDA; inference and preprocessing also support CPU")
+    if device.index is None:
+        device = torch.device("cuda", torch.cuda.current_device())
     if input_map_config is None:
         input_map_config = ZnUpscalerConfig(z_level=1)
-    if config.generated_size < config.patch_size:
-        raise ValueError(
-            f"generated_size must be at least patch_size, got {config.generated_size} and {config.patch_size}"
-        )
-    if config.critic_output_mean_loss_weight < 0.0:
-        raise ValueError(
-            "critic_output_mean_loss_weight must be non-negative, "
-            f"got {config.critic_output_mean_loss_weight}"
-        )
-
-    generator = Z0Generator(output_clip_range=config.generator_output_clip_range).to(device)
-    discriminator = Z0Discriminator(
-        patch_size=config.patch_size,
-        output_clip=config.discriminator_output_clip,
-    ).to(device)
+    torch.cuda.set_device(device)
+    torch.manual_seed(config.seed)
+    config = replace(
+        config, base_dir=config.base_dir.resolve(strict=True),
+        patch_mean_pdf_path=config.patch_mean_pdf_path.resolve(strict=True),
+    )
+    probes = PatchHyperplanes(z_level=0, patch_size=3).to(device)
+    pdf = load_patch_mean_pdf(config.patch_mean_pdf_path, device=device)
+    _discover_shards(config.base_dir, config.z_level, config.patch_size)
+    generator = Z0Generator().to(device)
+    discriminator = PatchCritic(CRITIC_LAYER_SPECS).to(device)
 
     _probe_generator_export(generator, config)
 
@@ -55,15 +64,27 @@ def train_z0_generator(
         betas=config.discriminator_adam_betas,
     )
 
+    config.model_run_dir.mkdir(parents=True, exist_ok=True)
+    torch.save(pdf.cpu(), config.model_run_dir / "patch_mean_pdf.pt")
+    (config.model_run_dir / "training_config.json").write_text(json.dumps(asdict(config), default=str, indent=2) + "\n")
     writer = SummaryWriter(config.run_dir)
+
     (config.run_dir / VALID_RUN_MARKER_FILE).touch()
     try:
+        loss_trend = Z0GeneratorLossTrendStage(
+            config.loss_lookback_steps, minimum_steps=config.minimum_steps,
+            elevation_min_improvement_percent=config.elevation_min_improvement_percent,
+        )
         stages = [
             PatchLoaderStage(
-                z_level=config.z_level,
-                patch_size=config.patch_size,
-                patches_per_batch=config.discriminator_patches_per_batch,
-                device=device,
+                z_level=config.z_level, patch_size=config.patch_size,
+                patches_per_batch=config.real_candidates_per_batch, target_attr="candidate_patches",
+                base_dir=config.base_dir, device=device,
+            ),
+            SelectRealPatchesStage(
+                patch_mean_pdf=pdf, patches_per_batch=config.patches_per_batch,
+                central_fraction=config.inverse_pdf_weight_central_fraction,
+                cap_stddevs=config.inverse_pdf_weight_cap_stddevs,
             ),
             GANTrainStage(
                 generator=generator,
@@ -72,10 +93,14 @@ def train_z0_generator(
                 discriminator_optimizer=discriminator_optimizer,
                 noise_size=config.noise_size,
                 patch_size=config.patch_size,
+                generated_images_per_batch=config.generated_images_per_batch,
                 generator_adversarial_loss_weight=config.generator_adversarial_loss_weight,
                 generator_elevation_loss_weight=config.generator_elevation_loss_weight,
-                real_patch_shift_stddev=config.real_patch_shift_stddev,
-                critic_output_mean_loss_weight=config.critic_output_mean_loss_weight,
+                probes=probes,
+                generator_hyperplane_loss_weight=config.generator_hyperplane_loss_weight,
+                critic_center_loss_weight=config.critic_center_loss_weight,
+                critic_l1_loss_weight=config.critic_l1_loss_weight,
+                critic_interpolation_loss_weight=config.critic_interpolation_loss_weight,
                 device=device,
             ),
             TensorBoardLogStage(
@@ -84,12 +109,18 @@ def train_z0_generator(
                 log_every_steps=config.log_every_steps,
                 image_every_steps=config.image_every_steps,
             ),
+            loss_trend,
         ]
-        TrainingLoop(
+        loop = TrainingLoop(
             stages=stages,
             step_data_factory=Z0GeneratorStepData,
             num_steps=config.num_steps,
-        ).run()
+        )
+        loop.run(should_continue=loss_trend.should_continue)
+        (config.model_run_dir / "training_state.json").write_text(json.dumps({
+            "steps": loop.context.step_number,
+            "stopped_early": loop.context.step_number < config.num_steps,
+        }, indent=2) + "\n")
         state_dict_path, pt2_path, onnx_path, metadata_path = export_z0_generator(generator, config)
         print(f"Exported z0 generator state dict: {state_dict_path}")
         print(f"Exported z0 generator PT2: {pt2_path}")
@@ -142,11 +173,23 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Train the z0 generator (requires CUDA)")
     parser.add_argument("--device", default=defaults.device)
     parser.add_argument("--generated-size", type=int, default=defaults.generated_size)
+    parser.add_argument("--generated-images-per-batch", type=int, default=defaults.generated_images_per_batch)
+    parser.add_argument("--patches-per-batch", type=int, default=defaults.patches_per_batch)
     parser.add_argument("--num-steps", type=int, default=defaults.num_steps)
+    parser.add_argument("--minimum-steps", type=int, default=defaults.minimum_steps)
+    parser.add_argument("--loss-lookback-steps", type=int, default=defaults.loss_lookback_steps)
+    parser.add_argument("--elevation-min-improvement-percent", type=float, default=defaults.elevation_min_improvement_percent)
+    parser.add_argument("--real-candidates-per-batch", type=int, default=defaults.real_candidates_per_batch)
+    for name in ("base_dir", "patch_mean_pdf_path"):
+        parser.add_argument("--" + name.replace("_", "-"), type=Path, default=getattr(defaults, name))
+    parser.add_argument("--seed", type=int, default=defaults.seed)
+    for name in ("generator_adversarial_loss_weight", "generator_elevation_loss_weight",
+                 "generator_hyperplane_loss_weight", "critic_center_loss_weight", "critic_l1_loss_weight",
+                 "critic_interpolation_loss_weight",
+                 "inverse_pdf_weight_central_fraction", "inverse_pdf_weight_cap_stddevs"):
+        parser.add_argument("--" + name.replace("_", "-"), type=float, default=getattr(defaults, name))
     args = parser.parse_args(argv)
-    train_z0_generator(config=Z0GeneratorConfig(
-        device=args.device, generated_size=args.generated_size, num_steps=args.num_steps,
-    ))
+    train_z0_generator(config=Z0GeneratorConfig(**vars(args)))
 
 
 if __name__ == "__main__":

@@ -112,7 +112,7 @@ const output = path.join(rootDir, "runs/globe-viewer");
       await page.waitForFunction(() => {
         const target = Number(document.getElementById("world").dataset.targetModelLevel) - 2;
         return (
-          target > 8 &&
+          target === TerrainHiGAN.globe.MAX_GLOBE_LEVEL - 2 &&
           document.getElementById("world").dataset.meshPending === "false" &&
           Math.max(...[...previewRenderer.patchTiles.values()].map((patch) => patch.depth)) ===
             target

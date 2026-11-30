@@ -15,7 +15,7 @@ demo = ["matplotlib>=3.8"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
-include = ["terrain_higan", "terrain_higan.inference", "terrain_higan.models", "terrain_higan.demos", "terrain_higan.demos.map_to_image"]
+include = ["terrain_higan", "terrain_higan.inference", "terrain_higan.demos", "terrain_higan.demos.map_to_image"]
 namespaces = false
 
 [tool.setuptools.package-data]

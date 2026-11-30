@@ -18,6 +18,20 @@ async function ready(page, timeout = 120000) {
 }
 
 async function inspectCanvas(page, name) {
+  // Readiness can precede the first paint after resizing. Palette diversity also
+  // depends on the supplied weights, so check for a painted, nonuniform image.
+  await page.waitForFunction(() => {
+    const canvas = document.querySelector("#world");
+    const pixels = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height).data;
+    for (let index = 4; index < pixels.length; index += 4)
+      if (
+        pixels[index] !== pixels[0] ||
+        pixels[index + 1] !== pixels[1] ||
+        pixels[index + 2] !== pixels[2]
+      )
+        return true;
+    return false;
+  });
   const result = await page.evaluate(() => {
     const canvas = document.querySelector("#world");
     const pixels = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height).data;
@@ -26,7 +40,7 @@ async function inspectCanvas(page, name) {
       colors.add(pixels[i] * 65536 + pixels[i + 1] * 256 + pixels[i + 2]);
     return { colors: colors.size, width: canvas.width, height: canvas.height };
   });
-  assert(result.colors > 20, "canvas must contain rendered terrain");
+  assert(result.colors > 1, "canvas must contain rendered terrain");
   await page.screenshot({ path: path.join(screenshots, name + ".png") });
   return result;
 }
@@ -65,7 +79,7 @@ async function checkCoastlineSeam(browser) {
           pending.clear();
         };
         return {
-          generate(y, height, map = "realistic", zoom = 14, seed = "4829347") {
+          generate(y, height, map = "realistic", zoom = 10, seed = "4829347") {
             return new Promise((resolve, reject) => {
               const key = String(++id);
               const timeout = setTimeout(
@@ -108,10 +122,7 @@ async function checkCoastlineSeam(browser) {
             index < upper.values.length
               ? upper.values[index]
               : lower.values[index - upper.values.length];
-          maximumMeters = Math.max(
-            maximumMeters,
-            Math.abs(reference.values[index] - value) * 2439.687062251,
-          );
+          maximumMeters = Math.max(maximumMeters, Math.abs(reference.values[index] - value));
         }
         const contour = await cached.generate(1064960, 256, "contour");
         const baseline = await fresh.generate(1064960, 512);
@@ -121,15 +132,15 @@ async function checkCoastlineSeam(browser) {
           if (reference.values[index] !== baseline.values[index]) cacheHistoryDifferences++;
         for (let index = 0; index < upper.values.length; index++)
           if (upper.values[index] !== contour.values[index]) paletteDifferences++;
-        const warmCached = await cached.generate(1064960, 512, "realistic", 14, "4829348");
-        const warmFresh = await fresh.generate(1064960, 512, "realistic", 14, "4829348");
+        const warmCached = await cached.generate(1064960, 512, "realistic", 10, "4829348");
+        const warmFresh = await fresh.generate(1064960, 512, "realistic", 10, "4829348");
         let warmCacheHistoryDifferences = 0,
           seedDifferences = 0;
         for (let index = 0; index < reference.values.length; index++) {
           if (warmCached.values[index] !== warmFresh.values[index]) warmCacheHistoryDifferences++;
           if (warmCached.values[index] !== reference.values[index]) seedDifferences++;
         }
-        const abandoned = cached.generate(1064960, 256, "realistic", 15);
+        const abandoned = cached.generate(1064960, 256, "realistic", 9);
         cached.cancel();
         const cancelled = await abandoned;
         const revisit = await cached.generate(1064960, 256);
@@ -205,6 +216,16 @@ async function checkCoastlineSeam(browser) {
     });
     const errors = [];
     page.on("pageerror", (error) => errors.push(error.message));
+    await page.addInitScript(() => {
+      globalThis.terrainRequests = [];
+      const NativeWorker = Worker;
+      globalThis.Worker = class extends NativeWorker {
+        postMessage(data, ...args) {
+          if (data.type === "generate") terrainRequests.push(data.zoom);
+          return super.postMessage(data, ...args);
+        }
+      };
+    });
     await page.goto(baseUrl + "?backend=wasm&threads=4#seed=4829347&z=0");
     await ready(page);
     assert.equal(new URLSearchParams(new URL(page.url()).hash.slice(1)).get("z"), "0");
@@ -287,14 +308,17 @@ async function checkCoastlineSeam(browser) {
     assert.equal(await page.locator("#model").innerText(), "z1");
     assert.equal(await page.locator("#status").innerText(), "Ready");
     const after = Number(await page.locator("#world").getAttribute("data-model-runs"));
+    const coarseRequests = await page.evaluate(
+      () => terrainRequests.filter((zoom) => zoom === 0).length,
+    );
     await page.keyboard.press("-");
     await page.waitForFunction(() => new URLSearchParams(location.hash.slice(1)).get("z") === "0");
     await ready(page);
     assert.equal(await page.locator("#model").innerText(), "z0");
     assert.equal(
-      Number(await page.locator("#world").getAttribute("data-model-runs")),
-      after,
-      "cached zoom-out should perform no inference",
+      await page.evaluate(() => terrainRequests.filter((zoom) => zoom === 0).length),
+      coarseRequests,
+      "cached zoom-out should submit no generation requests",
     );
     assert.deepEqual(errors, []);
     const bundlePage = await browser.newPage();
@@ -341,6 +365,19 @@ async function checkCoastlineSeam(browser) {
     await page.waitForFunction(() => world.width === 2200 && world.height === 1520);
     await ready(page, 300000);
     await inspectCanvas(page, "desktop");
+    const deepestPage = await browser.newPage({ viewport: { width: 320, height: 240 } });
+    await deepestPage.goto(baseUrl + "?backend=wasm&workers=1#seed=4829347&z=20&x=-7&y=-3");
+    await deepestPage.waitForFunction(
+      () => document.getElementById("model").textContent === "z20s",
+      {},
+      { timeout: 120000 },
+    );
+    await ready(deepestPage);
+    assert.equal(await deepestPage.locator("#model").textContent(), "z20s");
+    assert.equal(await deepestPage.locator("#resolution").textContent(), "0.5 m / px");
+    assert.equal(new URLSearchParams(new URL(deepestPage.url()).hash.slice(1)).get("z"), "20");
+    await deepestPage.screenshot({ path: path.join(screenshots, "z20.png") });
+    await deepestPage.close();
     await checkCoastlineSeam(browser);
     const failurePage = await browser.newPage({
       viewport: { width: 320, height: 400 },

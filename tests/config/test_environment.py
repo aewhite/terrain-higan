@@ -70,7 +70,7 @@ def test_paths_are_aligned_and_independent_of_working_directory(tmp_path, checko
         data, models, runs, vrt, datasets, datasets, datasets,
         models / "z0_generator", models / "zn_map_upscaler",
         models / "z0_generator/latest/generator.pt2", data / "maps",
-        data / "analysis", runs, runs / "map_to_image",
+        data / "stats", runs, runs / "map_to_image",
         checkout / ".local/weights",
     ]
 
@@ -182,6 +182,7 @@ def test_resource_cli_controls_reach_upscaler_config(monkeypatch):
         "--device", "cuda:1", "--input-maps-per-batch", "1024",
         "--patches-per-batch", "128",
         "--input-map-loading-workers", "1", "--input-map-generation-batch-size", "64",
+        "--model-layer-specs", "c8/k5 c4/k3/d2 c2/k5 c1/k3",
     ])
     config = launch.call_args.args[0]
     assert config.device == "cuda:1"
@@ -189,6 +190,7 @@ def test_resource_cli_controls_reach_upscaler_config(monkeypatch):
     assert config.patches_per_batch == 128
     assert config.input_map_loading_workers == 1
     assert config.input_map_generation_batch_size == 64
+    assert config.model_layer_specs == "c8/k5 c4/k3/d2 c2/k5 c1/k3"
 
 
 @pytest.mark.parametrize("selected_count", [0, -1, 9])
@@ -223,15 +225,44 @@ def test_upscaler_cli_uses_config_defaults_and_explicit_level_overrides(monkeypa
     assert config.minimum_steps == 12345
 
 
-def test_training_cli_forwards_tensorboard_options(monkeypatch):
+def test_training_cli_forwards_tensorboard_options_and_trains_all_levels(monkeypatch):
     from terrain_higan import main
 
     monkeypatch.setattr(main, "setup_pytorch", Mock())
-    monkeypatch.setattr(main, "train_zn_map_upscaler", Mock())
+    training = Mock()
+    monkeypatch.setattr(main, "train_z0_generator", training.z0)
+    monkeypatch.setattr(main, "train_zn_map_upscaler", training.upscaler)
     launch = Mock()
     monkeypatch.setattr(main.tensorboard_helpers, "start_tensorboard_detached", launch)
     main.main(["--tensorboard-host", "127.0.0.1", "--tensorboard-port", "6013"])
     launch.assert_called_once_with(host="127.0.0.1", port=6013)
+    main.train_z0_generator.assert_called_once_with()
+    assert [call[0] for call in training.mock_calls] == ["z0"] + ["upscaler"] * 20
+    assert [call.args[0].z_level for call in main.train_zn_map_upscaler.call_args_list] == list(range(1, 21))
+
+
+def test_tensorboard_prunes_to_25_runs_across_project_directories(tmp_path):
+    from terrain_higan.tensorboard_utils.tensorboard_helpers import prune_old_run_directories
+
+    runs = []
+    for index in range(30):
+        timestamp = f"20261124_1200{index:02}"
+        path = (tmp_path / f"zn_map_upscaler_z1_{timestamp}" if index % 2 == 0 else
+                tmp_path / "stochastic_patch_refiner/z1" / f"{timestamp}_123456")
+        path.mkdir(parents=True)
+        (path / "events.out.tfevents.test").touch()
+        runs.append(path)
+    manual_run = tmp_path / "comparison"
+    manual_run.mkdir()
+    (manual_run / "events.out.tfevents.test").touch()
+    other_artifacts = tmp_path / "patch_analysis_20261124_080000"
+    other_artifacts.mkdir()
+
+    prune_old_run_directories(str(tmp_path))
+
+    assert [path for path in runs if path.exists()] == runs[-25:]
+    assert manual_run.exists()
+    assert other_artifacts.exists()
 
 
 @pytest.mark.parametrize("arguments,overrides,expected_source,expected_destination", [
@@ -287,3 +318,30 @@ def test_weight_sync_uses_shared_paths_without_contacting_remote_hosts(
     destination = str(tmp_path / expected_destination if expected_destination is not None else project / ".local/weights")
     assert (tmp_path / "arguments").read_text().splitlines()[-2:] == [source + "/", destination + "/"]
     assert (tmp_path / "node-arguments").read_text().splitlines()[-2:] == ["--weights-dir", destination]
+
+
+def test_weight_sync_includes_super_levels_through_z20(tmp_path):
+    if shutil.which("rsync") is None:
+        pytest.skip("rsync unavailable")
+    source = tmp_path / "models"
+    for name in ("z0_generator", "zn_map_upscaler/z10", "zn_map_upscaler/z11s", "zn_map_upscaler/z12s", "zn_map_upscaler/z13s", "zn_map_upscaler/z19s", "zn_map_upscaler/z20s", "zn_map_upscaler/z21s"):
+        directory = source / name / "latest"
+        directory.mkdir(parents=True)
+        (directory / "weights.onnx").write_bytes(b"model")
+    binaries = tmp_path / "bin"
+    binaries.mkdir()
+    node = binaries / "node"
+    node.write_text("#!/bin/sh\nexit 0\n")
+    node.chmod(0o755)
+    destination = tmp_path / "weights"
+    environment = dict(os.environ, PATH=str(binaries) + os.pathsep + os.environ["PATH"])
+    subprocess.run(["bash", str(ROOT / "scripts/sync_latest_weights.sh"), str(source), str(destination)],
+                   env=environment, check=True)
+    assert (destination / "z0_generator/latest/weights.onnx").is_file()
+    assert (destination / "zn_map_upscaler/z10/latest/weights.onnx").is_file()
+    assert (destination / "zn_map_upscaler/z11s/latest/weights.onnx").is_file()
+    assert (destination / "zn_map_upscaler/z12s/latest/weights.onnx").is_file()
+    assert (destination / "zn_map_upscaler/z13s/latest/weights.onnx").is_file()
+    assert (destination / "zn_map_upscaler/z19s/latest/weights.onnx").is_file()
+    assert (destination / "zn_map_upscaler/z20s/latest/weights.onnx").is_file()
+    assert not (destination / "zn_map_upscaler/z21s").exists()

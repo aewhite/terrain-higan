@@ -1,26 +1,40 @@
 import argparse
 import gc
+import json
+from dataclasses import asdict
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import torch
+from safetensors.torch import load_file
 from torch.utils.tensorboard import SummaryWriter
 
-from terrain_higan.etopo.analyze_patches import load_patch_mean_pdf
-from terrain_higan.etopo.dataloader import DEFAULT_ETOPO_BASE_DIR
+from terrain_higan.etopo.patch_mean_pdf import load_patch_mean_pdf
+from terrain_higan.etopo.dataloader import _discover_shards
 from terrain_higan.projects.zn_map_upscaler.analyze_input_maps import analyze_input_maps
-from terrain_higan.projects.zn_map_upscaler.config import ZnUpscalerConfig
+from terrain_higan.projects.zn_map_upscaler.config import Z_LEVEL_CONFIGS, ZnUpscalerConfig
 from terrain_higan.projects.zn_map_upscaler.generate_input_maps import generate_maps
-from terrain_higan.projects.zn_map_upscaler.models import ZnUpscalerCritic, ZnUpscalerModel
+from terrain_higan.projects.zn_map_upscaler.models import UpscalerCalibration, ZnPatchCritic, ZnUpscalerModel
+from terrain_higan.projects.zn_map_upscaler.reference_patches import load_reference_refiner, reference_patch_batches
+from terrain_higan.training.patch_calibration import (
+    DEFAULT_SAMPLE_SIZE, NOISE_SEED, generate_patch_calibration, load_patch_calibration,
+)
+from terrain_higan.training.patch_loader_stage import PatchLoaderStage
+from terrain_higan.training.real_patches import SelectRealPatchesStage
+from terrain_higan.training.patch_hyperplanes import RandomHyperplanes
 from terrain_higan.projects.zn_map_upscaler.profiling import (
     ProfiledStage,
     run_training_loop,
     validate_profile_device,
 )
-from terrain_higan.projects.zn_map_upscaler.save import load_zn_map_upscaler, save_zn_map_upscaler
+from terrain_higan.projects.zn_map_upscaler.save import (
+    load_zn_map_upscaler, save_zn_map_upscaler, save_zn_map_upscaler_checkpoint,
+)
 from terrain_higan.projects.zn_map_upscaler.stages import (
     MaterializedInputMapStage,
-    ScaleRealPatchesStage,
+    RefineReferencePatchesStage,
+    ZnUpscalerCheckpoint,
     ZnUpscalerLargeMapPreviewStage,
     ZnUpscalerLossTrendStage,
     ZnUpscalerStepData,
@@ -28,7 +42,7 @@ from terrain_higan.projects.zn_map_upscaler.stages import (
     ZnUpscalerTrainStage,
 )
 from terrain_higan.tensorboard_utils.tensorboard_helpers import VALID_RUN_MARKER_FILE
-from terrain_higan.training import PatchLoaderStage, TrainingLoop
+from terrain_higan.training import TrainingLoop
 
 
 def train_zn_map_upscaler(config: ZnUpscalerConfig) -> None:
@@ -47,43 +61,80 @@ def train_zn_map_upscaler(config: ZnUpscalerConfig) -> None:
 def _train_and_save(config: ZnUpscalerConfig) -> None:
     validate_profile_device(config)
     device = torch.device(config.device)
-    real_shard_dir = (
-            DEFAULT_ETOPO_BASE_DIR / f"z{config.real_z_level}"
-            / f"{config.patch_size}x{config.patch_size}"
-    )
-    if not any(real_shard_dir.glob("shard-*")):
-        raise FileNotFoundError(f"No real patch shards found in {real_shard_dir}")
-    if not config.patch_mean_pdf_path.is_file():
-        raise FileNotFoundError(config.patch_mean_pdf_path)
+    probes = RandomHyperplanes(patch_size=config.patch_size).to(device)
+    reference_config = {}
+    refiner = None
+    if config.super_scaler or config.critic_interpolation_loss_weight:
+        refiner_path = config.refiner_path.resolve(strict=True)
+        refiner = load_reference_refiner(refiner_path, device=device)
+        if refiner.z_level != config.dataset_z_level or refiner.patch_size != config.patch_size:
+            raise ValueError(f"Expected a z{config.dataset_z_level} refiner for {config.patch_size}x{config.patch_size} patches")
+        reference_config["refiner_path"] = refiner_path
+
+    patch_mean_pdf = None
+    if config.super_scaler:
+        reference_config["reference_source"] = "refiner"
+        references = reference_patch_batches(
+            config, sample_count=DEFAULT_SAMPLE_SIZE, device=device,
+            seed=NOISE_SEED + config.z_level + 100, refiner=refiner,
+        )
+        print(f"Generating patch calibration from z10 refiner outputs for z{config.z_level}", flush=True)
+        generate_patch_calibration(
+            config.z_level, stats_dir=config.analysis_dir, device=device, batch_size=config.patches_per_batch,
+            normalized_batches=(patches for patches, _ in references),
+        )
+    else:
+        base_dir = config.base_dir.resolve(strict=True)
+        pdf_path = config.patch_mean_pdf_path.resolve(strict=True)
+        _discover_shards(base_dir, config.dataset_z_level, config.patch_size)
+        patch_mean_pdf = load_patch_mean_pdf(pdf_path, device=device)
+        reference_config.update(reference_source="real", base_dir=base_dir, patch_mean_pdf_path=pdf_path)
+    if config.super_scaler:
+        calibration = load_patch_calibration(config.z_level, stats_dir=config.analysis_dir)
+    else:
+        try:
+            calibration = load_patch_calibration(config.z_level, stats_dir=config.analysis_dir)
+        except FileNotFoundError:
+            calibration = None
+        if calibration is None or calibration.residual_geometric_mean is None:
+            print(f"Generating patch calibration for z{config.z_level}", flush=True)
+            generate_patch_calibration(config.z_level, base_dir=config.base_dir, stats_dir=config.analysis_dir, device=device)
+            calibration = load_patch_calibration(config.z_level, stats_dir=config.analysis_dir)
+    structure_fit = calibration.asinh.structure
+    if calibration.patch_size != config.patch_size or structure_fit is None or calibration.asinh.residual is None:
+        raise ValueError(f"Expected calibrated {config.patch_size}x{config.patch_size} structure and residual fits for z{config.z_level}")
+    residual_geometric_mean = calibration.residual_geometric_mean
+    if residual_geometric_mean is None or not 0 < residual_geometric_mean < float("inf"):
+        raise ValueError(f"Expected a positive finite residual geometric mean for z{config.z_level}")
+    model = ZnUpscalerModel(
+        layer_specs=config.model_layer_specs,
+        calibration=UpscalerCalibration.from_patch_calibration(calibration),
+    ).to(device)
     analyze_training_input_maps(config, device)
-    patch_mean_pdf = load_patch_mean_pdf(config.patch_mean_pdf_path, device=device)
     input_map_patch_mean_pdf = load_patch_mean_pdf(
         config.input_map_patch_mean_pdf_path,
         device=device,
     )
-    model = ZnUpscalerModel(
-        z_level=config.stats_z_level,
-        layer_channels=config.model_layer_channels,
-    ).to(device)
-    critic = ZnUpscalerCritic(
-        z_level=config.stats_z_level,
-        layer_specs=config.critic_layer_specs,
-    ).to(device)
     _probe_model_save(model, config)
-    model_optimizer = torch.optim.AdamW(
-        model.parameters(),
-        lr=config.learning_rate,
-        betas=config.adam_betas,
-    )
-    critic_optimizer = torch.optim.AdamW(
-        critic.parameters(),
-        lr=config.learning_rate,
-        betas=config.adam_betas,
-    )
+    critic = ZnPatchCritic(config.critic_layer_specs).to(device)
+    model_optimizer = torch.optim.AdamW(model.parameters(), lr=config.learning_rate, betas=config.adam_betas)
+    critic_optimizer = torch.optim.AdamW(critic.parameters(), lr=config.learning_rate, betas=config.adam_betas)
+    if not config.profile_only:
+        config.model_run_dir.mkdir(parents=True, exist_ok=True)
+        training_config = asdict(config)
+        training_config.update(reference_config, patch_calibration=asdict(calibration))
+        (config.model_run_dir / "training_config.json").write_text(json.dumps(training_config, default=str, indent=2) + "\n")
+        if patch_mean_pdf is not None:
+            torch.save(patch_mean_pdf.cpu(), config.model_run_dir / "patch_mean_pdf.pt")
     writer = SummaryWriter(config.run_dir)
+
     (config.run_dir / VALID_RUN_MARKER_FILE).touch()
     input_map_stage = None
     try:
+        checkpoint_path = config.model_run_dir / "best_generator.safetensors"
+        checkpoint = None if config.profile_only else ZnUpscalerCheckpoint(
+            partial(save_zn_map_upscaler_checkpoint, model, checkpoint_path),
+        )
         loss_trend = ZnUpscalerLossTrendStage(
             config.loss_lookback_steps, minimum_steps=config.minimum_steps,
         )
@@ -100,44 +151,48 @@ def _train_and_save(config: ZnUpscalerConfig) -> None:
             inverse_pdf_weight_cap_stddevs=config.inverse_pdf_weight_cap_stddevs,
             device=device,
         )
-        stages = [
-            input_map_stage,
-            PatchLoaderStage(
-                z_level=config.real_z_level,
-                patch_size=config.patch_size,
-                patches_per_batch=config.input_maps_per_batch,
-                device=device,
-            ),
-        ]
+        stages = [input_map_stage]
         if config.super_scaler:
-            stages.append(ScaleRealPatchesStage(config.z_level))
+            stages.append(RefineReferencePatchesStage(refiner))
+        else:
+            stages.extend([
+                PatchLoaderStage(
+                    z_level=config.dataset_z_level, patch_size=config.patch_size,
+                    patches_per_batch=config.input_maps_per_batch, target_attr="candidate_patches",
+                    base_dir=base_dir, device=device,
+                ),
+                SelectRealPatchesStage(
+                    patch_mean_pdf=patch_mean_pdf, patches_per_batch=config.patches_per_batch,
+                    central_fraction=config.inverse_pdf_weight_central_fraction,
+                    cap_stddevs=config.inverse_pdf_weight_cap_stddevs,
+                ),
+            ])
         stages.extend([
             ZnUpscalerTrainStage(
                 model=model,
                 critic=critic,
-                z_level=config.stats_z_level,
                 model_optimizer=model_optimizer,
                 critic_optimizer=critic_optimizer,
-                patch_mean_pdf=patch_mean_pdf,
+                probes=probes,
                 patch_size=config.patch_size,
                 patches_per_batch=config.patches_per_batch,
-                residual_aggregate_loss_weight=config.generator_residual_aggregate_loss_weight,
-                residual_bounds_loss_weight=config.generator_residual_bounds_loss_weight,
-                residual_block_mean_loss_weight=(
-                    config.generator_residual_block_mean_loss_weight
-                    * config.level_config.residual_block_mean_loss_multiplier
-                ),
-                residual_limits=config.residual_limits,
-                inverse_pdf_weight_central_fraction=config.inverse_pdf_weight_central_fraction,
-                inverse_pdf_weight_cap_stddevs=config.inverse_pdf_weight_cap_stddevs,
+                hyperplane_loss_weight=config.generator_hyperplane_loss_weight,
+                critic_center_loss_weight=config.critic_center_loss_weight,
+                critic_l1_loss_weight=config.critic_l1_loss_weight,
+                critic_interpolation_loss_weight=config.critic_interpolation_loss_weight,
+                refiner=refiner,
+                parent_mean_loss_weight=config.generator_parent_mean_loss_weight,
+                structure_fit=structure_fit,
+                residual_geometric_mean=residual_geometric_mean,
+                checkpoint=checkpoint,
             ),
             loss_trend,
             ZnUpscalerTensorBoardStage(
                 writer,
-                z_level=config.stats_z_level,
                 log_every_steps=config.log_every_steps,
                 image_every_steps=config.image_every_steps,
                 critic_extreme_patch_count=config.critic_extreme_patch_count,
+                dct_patch_size=config.patch_size if config.super_scaler else None,
             ),
             ZnUpscalerLargeMapPreviewStage(
                 writer,
@@ -160,6 +215,19 @@ def _train_and_save(config: ZnUpscalerConfig) -> None:
         if config.profile_only:
             print("Profiling complete; skipping checkpoint export and output-map materialization")
             return
+        steps = loop.context.step_number
+        export_step, export_score = steps, None
+        if checkpoint is not None and checkpoint.selected_checkpoint is not None:
+            export_step, export_score = checkpoint.selected_checkpoint
+            model.load_state_dict(load_file(checkpoint_path))
+            print(f"Exporting generator checkpoint from step {export_step:,}: {checkpoint_path}")
+        training_state = {
+            "steps": steps,
+            "stopped_early": steps < config.num_steps,
+            "export_step": export_step,
+        }
+        training_state["export_parent_mean_mse"] = export_score
+        (config.model_run_dir / "training_state.json").write_text(json.dumps(training_state, indent=2) + "\n")
         model_path, pt2_path, onnx_path = save_zn_map_upscaler(model, config)
         print(f"Saved zn upscaler state dict: {model_path}")
         print(f"Exported zn upscaler PT2: {pt2_path}")
@@ -183,18 +251,14 @@ def _probe_model_save(model: ZnUpscalerModel, config: ZnUpscalerConfig) -> None:
         for probe_path in probe_paths:
             if not probe_path.is_file() or probe_path.stat().st_size == 0:
                 raise RuntimeError(f"Zn upscaler save probe did not write {probe_path}")
-        load_zn_map_upscaler(
-            probe_paths[0],
-            z_level=config.stats_z_level,
-            layer_channels=config.model_layer_channels,
-        )
+        load_zn_map_upscaler(probe_paths[0])
 
 
 def analyze_training_input_maps(config: ZnUpscalerConfig, device: torch.device) -> None:
     analysis = analyze_input_maps(
         z_level=config.z_level,
         maps_dir=config.maps_dir,
-        output_dir=config.analysis_dir,
+        output_dir=config.analysis_dir / f"z{config.z_level}",
         source_level_name=config.predecessor_level_name,
         output_level_name=config.level_name,
         patch_size=config.input_metric_patch_size,
@@ -228,7 +292,10 @@ def main(argv: list[str] | None = None) -> None:
     defaults = ZnUpscalerConfig()
     parser = argparse.ArgumentParser(description="Train one map-upscaler level")
     parser.add_argument("--device", default=defaults.device)
-    parser.add_argument("--num-steps", type=int, default=defaults.num_steps)
+    parser.add_argument(
+        "--num-steps", type=int, default=defaults.num_steps,
+        help=f"Training step cap (default {defaults.num_steps:,})",
+    )
     parser.add_argument(
         "--input-maps-per-batch", type=int, default=defaults.input_maps_per_batch,
         help="Candidate count for predecessor maps and real ETOPO patches",
@@ -242,8 +309,7 @@ def main(argv: list[str] | None = None) -> None:
         "--input-map-generation-batch-size", type=int, default=defaults.input_map_generation_batch_size,
         help="Inference batch size for materializing maps after training",
     )
-    parser.add_argument("--z-level", type=int, default=defaults.z_level)
-    parser.add_argument("--real-dataset-z-level", type=int)
+    parser.add_argument("--z-level", type=int, choices=range(1, len(Z_LEVEL_CONFIGS) + 1), default=defaults.z_level)
     parser.add_argument(
         "--critic-extreme-patch-count", type=int, default=16,
         help="Patches per highest/lowest real/fake critic-score image grid",
@@ -253,7 +319,7 @@ def main(argv: list[str] | None = None) -> None:
         help="Minimum training steps before loss trends can stop training",
     )
     parser.add_argument(
-        "--loss-lookback-steps", type=int, default=10_000,
+        "--loss-lookback-steps", type=int, default=defaults.loss_lookback_steps,
         help="Steps per loss-mean window for early stopping (requires two complete windows)",
     )
     parser.add_argument("--profile", action="store_true", help="Capture CPU/CUDA training activity")
@@ -264,7 +330,18 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--profile-memory", action="store_true", help="Record tensor allocations/deallocations")
     parser.add_argument("--profile-stacks", action="store_true", help="Record operator source call stacks")
     parser.add_argument("--profile-only", action="store_true", help="Stop after capture without saving trained models or rebuilding maps")
+    parser.add_argument("--base-dir", type=Path, default=defaults.base_dir)
+    parser.add_argument("--refiner-path", type=Path, help="Frozen SPR checkpoint for z11+ references and critic interpolation")
+    parser.add_argument("--patch-mean-pdf-path", type=Path)
+    parser.add_argument("--analysis-dir", type=Path, default=defaults.analysis_dir,
+                        help="Stats root containing zN/calibration.json")
+    parser.add_argument("--model-layer-specs", default=defaults.model_layer_specs)
+    for name in ("generator_hyperplane_loss_weight",
+                 "critic_center_loss_weight", "critic_l1_loss_weight",
+                 "critic_interpolation_loss_weight"):
+        parser.add_argument("--" + name.replace("_", "-"), type=float, default=getattr(defaults, name))
     args = parser.parse_args(argv)
+
     if torch.device(args.device).type != "cuda" or not torch.cuda.is_available():
         parser.error("Upscaler training requires CUDA; inference and map generation also support CPU")
     train_zn_map_upscaler(
@@ -276,7 +353,15 @@ def main(argv: list[str] | None = None) -> None:
             input_map_loading_workers=args.input_map_loading_workers,
             input_map_generation_batch_size=args.input_map_generation_batch_size,
             z_level=args.z_level,
-            real_dataset_z_level=args.real_dataset_z_level,
+            base_dir=args.base_dir,
+            refiner_path=args.refiner_path,
+            patch_mean_pdf_path=args.patch_mean_pdf_path,
+            analysis_dir=args.analysis_dir,
+            model_layer_specs=args.model_layer_specs,
+            generator_hyperplane_loss_weight=args.generator_hyperplane_loss_weight,
+            critic_center_loss_weight=args.critic_center_loss_weight,
+            critic_l1_loss_weight=args.critic_l1_loss_weight,
+            critic_interpolation_loss_weight=args.critic_interpolation_loss_weight,
             critic_extreme_patch_count=args.critic_extreme_patch_count,
             minimum_steps=args.minimum_steps,
             loss_lookback_steps=args.loss_lookback_steps,

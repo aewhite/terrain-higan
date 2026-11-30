@@ -49,10 +49,6 @@ def stage_project(stage: Path, weights_dir: Path, license_file: Path | None = No
         ROOT / "src/terrain_higan/inference", package / "inference",
         ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "weights"),
     )
-    models = package / "models"
-    models.mkdir()
-    for name in ("__init__.py", "builders.py", "upscaling.py"):
-        shutil.copy2(ROOT / "src/terrain_higan/models" / name, models / name)
     demos = package / "demos"
     demos.mkdir()
     shutil.copy2(ROOT / "src/terrain_higan/demos/__init__.py", demos / "__init__.py")
@@ -94,9 +90,8 @@ def inspect_wheel(wheel: Path) -> None:
                 raise ValueError(f"Wheel checksum mismatch: {record['path']}")
         for name in names:
             if name.startswith("terrain_higan/") and not (
-                name == "terrain_higan/__init__.py" or name == "terrain_higan/demos/__init__.py"
+                name in {"terrain_higan/__init__.py", "terrain_higan/demos/__init__.py"}
                 or name.startswith("terrain_higan/inference/")
-                or name in {"terrain_higan/models/__init__.py", "terrain_higan/models/builders.py", "terrain_higan/models/upscaling.py"}
                 or name.startswith("terrain_higan/demos/map_to_image/")
             ):
                 raise ValueError(f"Unexpected package file in wheel: {name}")

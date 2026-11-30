@@ -251,7 +251,11 @@ const vm = require("node:vm");
   renderer.zoom(1e-12);
   controller.update();
   const deepest = Math.max(...controller.patches.map((patch) => patch.depth));
-  assert.equal(deepest, 18, "mesh refinement reaches the camera before any fine-model replies");
+  assert.equal(
+    deepest,
+    globe.MAX_GLOBE_LEVEL - 2,
+    "mesh refinement reaches the camera before any fine-model replies",
+  );
   assert(deepest > overviewDepth);
   assert(controller.patches.every((patch) => patch.source.depth === 0));
   assert(
@@ -262,7 +266,7 @@ const vm = require("node:vm");
   controller.dispatch();
   assert.equal(
     controller.active.depth,
-    18,
+    globe.MAX_GLOBE_LEVEL - 2,
     "the nearest final tile takes priority over intermediate levels",
   );
   assert(
@@ -299,7 +303,7 @@ const vm = require("node:vm");
     {
       ...current,
       type: "tile",
-      level: 20,
+      level: globe.MAX_GLOBE_LEVEL,
       values: new Float32Array(68 * 68).fill(-1).buffer,
       vertexValues: new Float32Array(67 * 67).fill(-1).buffer,
     },
@@ -312,7 +316,7 @@ const vm = require("node:vm");
   );
   controller.update();
   const upgraded = renderer.patchTiles.get(current.key);
-  assert.equal(upgraded.source.depth, 18);
+  assert.equal(upgraded.source.depth, globe.MAX_GLOBE_LEVEL - 2);
   assert.equal(upgraded.mesh.userData.segments, 64);
   assert.equal(upgraded.mesh.material.map.image.width, 68);
   for (const [key, patch] of renderer.patchTiles)
@@ -332,6 +336,13 @@ const vm = require("node:vm");
   );
   assert(
     [...renderer.patchTiles.values()].every((patch) => !oldTextures.has(patch.mesh.material.map)),
+  );
+  const palettePatch = [...renderer.patchTiles.values()][0];
+  const expectedColors = api.colorizeRelief(palettePatch.source.values, null, "elevation");
+  assert.deepEqual(
+    palettePatch.mesh.material.map.image.data,
+    new Uint8Array(expectedColors.buffer),
+    "globe textures use the shared fixed elevation palette",
   );
   for (const [key, tile] of controller.tiles) {
     renderer.dispose(tile);

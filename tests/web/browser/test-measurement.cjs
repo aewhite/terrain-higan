@@ -163,7 +163,10 @@ const screenshots = path.join(rootDir, "runs/demo-measurement");
       );
       await deep.touchscreen.tap(20, 620);
       await deep.touchscreen.tap(21, 620);
-      assert.equal(await deep.locator("#distance").innerText(), `${0.5 * deviceScaleFactor} m`);
+      assert.equal(
+        await deep.locator("#distance").innerText(),
+        deviceScaleFactor === 1 ? "0.5 m" : "1 m",
+      );
       assert.deepEqual(errors, []);
       await deep.close();
     }

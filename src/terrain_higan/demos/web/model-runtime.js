@@ -78,6 +78,26 @@
       return bytes;
     }
 
+    async elevationNormalization() {
+      this.calibrationManifest ||= fetch("./assets/models/manifest.json", {
+        cache: "no-store",
+      }).then(async (response) => {
+        if (!response.ok) throw new Error(`Model manifest returned HTTP ${response.status}`);
+        const manifest = await response.json();
+        const bundle = this.options.get("bundle");
+        if (bundle && manifest.bundle !== bundle) {
+          this.emit({ type: "bundle-changed" });
+          throw new Error("Model bundle changed");
+        }
+        return manifest;
+      });
+      const manifest = await this.calibrationManifest;
+      const calibration = manifest.normalization?.z0;
+      if (!calibration || !Number.isFinite(calibration.mean) || !(calibration.std > 0))
+        throw new Error("Missing shared z0 elevation normalization");
+      return calibration;
+    }
+
     async modelHash(bytes, zoom) {
       this.emit({ type: "phase", phase: "verify", message: `Check ${modelName(zoom)}` });
       const digest = globalThis.crypto?.subtle
@@ -89,6 +109,8 @@
     }
 
     async sessionFor(zoom) {
+      if (!Number.isInteger(zoom) || zoom < 0 || zoom > TerrainHiGAN.MAX_ZOOM)
+        throw new RangeError(`Model zoom must be in 0..${TerrainHiGAN.MAX_ZOOM}`);
       if (this.sessions.has(zoom)) {
         const existing = this.sessions.get(zoom);
         this.sessions.delete(zoom);

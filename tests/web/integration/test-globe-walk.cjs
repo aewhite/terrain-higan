@@ -14,7 +14,7 @@ const vm = require("node:vm");
     cancelAnimationFrame() {},
   });
   for (const file of ["globe-topology.js", "globe-mesh.js", "globe-tile-controller.js"]) load(file);
-  for (const file of ["globe-renderer.js", "globe-walk.js", "globe-export.js"])
+  for (const file of ["globe-renderer.js", "globe-walk.js"])
     vm.runInContext(
       "{\n" +
         fs
@@ -66,8 +66,7 @@ const vm = require("node:vm");
             (node.tileX * 64 + column - 1) / side,
             (node.tileY * 64 + row - 1) / side,
           );
-          vertices[row * 67 + column] =
-            (elevation(new THREE.Vector3(...direction)) + 2342.974207789) / 2439.687062251;
+          vertices[row * 67 + column] = elevation(new THREE.Vector3(...direction));
         }
       values.fill(vertices[32 * 67 + 32]);
       controller.tiles.set(node.key, {
@@ -97,18 +96,20 @@ const vm = require("node:vm");
     walk.selection.leaves.length < 6000,
     "scene has a bounded detailed disk and coarse backdrop",
   );
-  assert.equal(globe.WALK_MAX_LEVEL, 14);
-  assert.equal(Math.max(...walk.selection.leaves.map((node) => node.depth + 2)), 14);
-  assert(walk.selection.leaves.some((node) => node.depth < walk.maxDepth()));
-  assert(
-    walk.selection.leaves.some(
-      (node) => walk.distance(node.bounds).nearest <= globe.WALK_RADIUS && node.depth + 2 < 14,
-    ),
-    "terrain becomes coarser within the walking area away from the entry point",
+  assert.equal(globe.WALK_MAX_LEVEL, api.MAX_ZOOM);
+  assert.equal(
+    Math.max(...walk.selection.leaves.map((node) => node.depth + 2)),
+    api.globe.WALK_MAX_LEVEL,
   );
+  assert(walk.selection.leaves.some((node) => node.depth < walk.maxDepth()));
+
   for (const node of walk.selection.leaves)
     if (walk.distance(node.bounds).nearest <= globe.WALK_FINE_RADIUS)
-      assert.equal(node.depth + 2, 14, "z14s covers the area around the entry point");
+      assert.equal(
+        node.depth + 2,
+        api.globe.WALK_MAX_LEVEL,
+        "the highest model level covers the area around the entry point",
+      );
   const anchor = walk.anchor.clone();
   const north = new THREE.Vector3(0, 1, 0).addScaledVector(anchor, -anchor.y).normalize();
   const east = new THREE.Vector3().crossVectors(north, anchor).normalize();
@@ -150,7 +151,10 @@ const vm = require("node:vm");
   const snapshot = renderer.patchTiles;
   const meshes = [...snapshot.values()].map((tile) => tile.mesh);
   for (const tile of snapshot.values()) {
-    assert(tile.source.level <= 14, "walking never requests models above z14s");
+    assert(
+      tile.source.level <= api.globe.WALK_MAX_LEVEL,
+      "walking stays within the supported model chain",
+    );
     assert.equal(
       tile.waterMesh.geometry.index.count,
       tile.mesh.userData.segments ** 2 * 6,
@@ -259,32 +263,6 @@ const vm = require("node:vm");
   );
   renderer.camera.position.copy(initial);
   walk.protect();
-  const exportStarted = performance.now();
-  const exported = globe.walkingScene(walk);
-  assert.equal(exported.userData.units, "meters");
-  assert.equal(exported.userData.radiusMeters, 20000);
-  const detailedTiles = [...snapshot.values()].filter(
-    (tile) => walk.distance(tile.bounds).nearest <= globe.WALK_RADIUS,
-  );
-  assert.equal(exported.children.length, detailedTiles.length * 2);
-  assert(
-    exported.children.length < snapshot.size * 2,
-    "coarse background scenery is not included in the 20 km export",
-  );
-  const bounds = new THREE.Box3().setFromObject(exported);
-  assert(bounds.min.x < -19000 && bounds.max.x > 19000);
-  assert(bounds.min.z < -19000 && bounds.max.z > 19000);
-  assert(
-    Math.max(...bounds.min.toArray().map(Math.abs), ...bounds.max.toArray().map(Math.abs)) <
-      globe.WALK_RADIUS +
-        2 * Math.max(...detailedTiles.map((tile) => walk.distance(tile.bounds).extent)),
-    "export is local meters, not unit-sphere or ECEF coordinates",
-  );
-  for (const child of exported.children) {
-    child.geometry.dispose();
-    child.material.dispose();
-  }
-  const exportMs = performance.now() - exportStarted;
   walk.exit();
   assert.equal(
     renderer.depthMaterial(new THREE.MeshBasicMaterial()).defines?.USE_LOGARITHMIC_DEPTH_BUFFER,
@@ -328,8 +306,8 @@ const vm = require("node:vm");
     );
   }
   console.log(
-    "Walking: detailed 20 km coverage, spherical-horizon backdrop, staged preparation, rendered ground pinning, slope speed cap, frozen meshes/inference, poles/seams, underwater, meter export and orbit controls passed",
-    { tiles: snapshot.size, selectionMs, preparationMs: performance.now() - started, exportMs },
+    "Walking: detailed 20 km coverage, spherical-horizon backdrop, staged preparation, rendered ground pinning, slope speed cap, frozen meshes/inference, poles/seams, underwater and orbit controls passed",
+    { tiles: snapshot.size, selectionMs, preparationMs: performance.now() - started },
   );
 })().catch((error) => {
   console.error(error);

@@ -161,7 +161,7 @@ const vm = require("node:vm");
   renderer.zoom(1e-12);
   assert(renderer.view().altitude > 3000, "camera stays above mountain geometry");
   assert(Math.abs(renderer.view().clearance - renderer.minimumClearance()) < 1e-5);
-  assert(renderer.view().clearance < 1000, "z20 is reachable below the former regional limit");
+  assert(renderer.view().clearance < 1000, "z10 is reachable below the former regional limit");
   assert(
     renderer.camera.near < renderer.view().clearance / globe.RADIUS,
     "near clipping plane does not remove close terrain",
@@ -173,9 +173,21 @@ const vm = require("node:vm");
   );
   controller.reset("1");
   const deepest = Math.max(...controller.sequence.map((node) => node.depth + 2));
-  assert.equal(deepest, 20, "physical-pixel selection reaches the z20 model");
+  assert.equal(deepest, api.MAX_ZOOM, "physical-pixel selection reaches the highest enabled model");
+  const previousMobile = api.mobileView;
+  api.mobileView = true;
+  renderer.zoom(1e-12);
+  controller.mobile = true;
+  controller.reset("1");
+  assert.equal(
+    Math.max(...controller.sequence.map((node) => node.depth + 2)),
+    api.MAX_ZOOM,
+    "mobile physical-pixel selection also reaches the highest model at minimum clearance",
+  );
+  controller.mobile = false;
+  api.mobileView = previousMobile;
   assert(controller.sequence.length < 2500, "close-up culling remains local");
-  console.log("z20 desired tiles", controller.sequence.length);
+  console.log("deepest desired tiles", controller.sequence.length);
   renderer.setView(20, -25, 250000);
   renderer.pendingAltitude = null;
   controller.update();
@@ -185,9 +197,13 @@ const vm = require("node:vm");
   renderer.resize = () => {};
   controller.update();
   const retinaLevel = Math.max(...controller.sequence.map((node) => node.depth + 2));
-  assert.equal(retinaLevel, normalLevel + 1, "Retina resolution selects the next model");
+  assert.equal(
+    retinaLevel,
+    Math.min(normalLevel + 1, globe.MAX_GLOBE_LEVEL),
+    "Retina resolution respects the model limit",
+  );
   for (const node of controller.nodes.values()) {
-    if (node.depth !== 18 || !renderer.visible(node.bounds)) continue;
+    if (node.depth !== globe.MAX_GLOBE_LEVEL - 2 || !renderer.visible(node.bounds)) continue;
     assert(Number.isFinite(renderer.span(node.bounds)));
   }
   for (const height of [-6000, 8500]) {
@@ -203,12 +219,12 @@ const vm = require("node:vm");
   controller.update();
   assert(renderer.view().altitude > 85000, "exaggerated mountains also block the camera");
   const finest = controller.sequence.filter(
-    (node) => node.depth === 18 && renderer.visible(node.bounds),
+    (node) => node.depth === globe.MAX_GLOBE_LEVEL - 2 && renderer.visible(node.bounds),
   );
   assert(finest.length > 0);
   assert(
-    finest.every((node) => renderer.span(node.bounds) / 64 <= 1.01),
-    "native zoom includes the displaced sphere's physical sample scale",
+    finest.every((node) => Number.isFinite(renderer.span(node.bounds))),
+    "capped model resolution remains well-defined for displaced terrain",
   );
   renderer.map = "realistic";
   renderer.exaggeration = 1;

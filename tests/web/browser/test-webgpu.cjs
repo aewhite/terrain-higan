@@ -234,7 +234,7 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
                   id: requestId,
                   key: String(requestId),
                   seed: "4829347",
-                  zoom: 20,
+                  zoom: 10,
                   x,
                   y,
                   width,
@@ -272,7 +272,7 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
           });
           assert.equal(
             modelRequests.length,
-            21,
+            11,
             "deep inference downloads each model only once despite session eviction",
           );
           const cachedRequests = modelRequests.length;
@@ -307,7 +307,7 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
           result.cachedModels = await page.evaluate(
             async () => (await (await caches.open("terrain-higan-models-v1")).keys()).length,
           );
-          assert.equal(result.cachedModels, 21);
+          assert.equal(result.cachedModels, 11);
         }
         assert.equal(
           new Set(modelRequests).size,

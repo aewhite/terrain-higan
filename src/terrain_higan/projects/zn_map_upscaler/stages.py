@@ -1,8 +1,9 @@
+from terrain_higan.dataset_stats import load_elevation_normalization
 import math
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from dataclasses import dataclass, field
-from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
@@ -10,20 +11,17 @@ import torch
 import torch.nn.functional as F
 from torch.utils.tensorboard import SummaryWriter
 
-from terrain_higan.etopo.analyze_patches import evaluate_patch_mean_pdf
+from terrain_higan.etopo.sampling import select_pdf_weighted_values
+from terrain_higan.etopo.dct_scaling import MAGNITUDE_FLOOR, dct_basis
 from terrain_higan.etopo.normalization import (
-    ELEVATION_STD_M,
-    SYNTHETIC_SOURCE_Z_LEVEL,
-    SYNTHETIC_STD_SCALES,
-    UPSCALE_STATS,
     apply_sin_cos_filters_at_frequencies,
     denormalize_elevation,
-    normalize_downscaled_patches,
-    normalize_residuals,
-    scale_patch_deviations,
 )
+from terrain_higan.inference.units import meters_per_pixel
 from terrain_higan.projects.z0_generator.config import GENERATOR_SHRINK
 from terrain_higan.projects.z0_generator.export import EXPORT_MINIMUM_INPUT_SIZE
+from terrain_higan.projects.stochastic_patch_refiner.models import PatchRefiner, frozen_refinement
+from terrain_higan.training.real_patches import random_crops, random_rotate_and_flip
 from terrain_higan.projects.zn_map_upscaler.config import (
     LARGE_MAP_PREVIEW_TARGET_SIZE,
     METRIC_CONTEXT_MARGIN,
@@ -32,29 +30,36 @@ from terrain_higan.projects.zn_map_upscaler.config import (
 from terrain_higan.projects.zn_map_upscaler.critic_previews import make_scored_patch_grid
 from terrain_higan.projects.zn_map_upscaler.geometry import center_crop
 from terrain_higan.projects.zn_map_upscaler.models import (
-    SIN_COS_FREQUENCIES,
     _CONVOLUTION_SHRINK,
-    ZnUpscalerCritic,
+    UNIT_FIT,
     ZnUpscalerModel,
+    ZnPatchCritic,
+    upscaler_sin_cos_frequencies,
 )
 from terrain_higan.projects.zn_map_upscaler.save import load_zn_map_upscaler
 from terrain_higan.projects.zn_map_upscaler.profiling import profile_range
 from terrain_higan.training import TrainingContext
-from terrain_higan.training.losses import residual_aggregate_loss
+from terrain_higan.training.patch_calibration import AsinhFit
+from terrain_higan.training.patch_hyperplanes import RandomHyperplanes, sorted_hyperplane_loss
+from terrain_higan.training.patch_losses import critic_loss_components, generator_adversarial_loss
+from terrain_higan.training.gradients import assign_gradients
+from terrain_higan.training.loss_trend import LossTrendStage
 from terrain_higan.visualization import make_logging_image_grid
 from terrain_higan.visualization.terrain import DEFAULT_MAX_ELEV_M, DEFAULT_MIN_ELEV_M
 
 NORMALIZED_PATCH_LIMIT = 5.0
+CHECKPOINT_START_STEP = 50_000
+CHECKPOINT_LOSS_FACTOR = 0.95
 
 
 @dataclass
 class ZnUpscalerStepData:
-    """Maps/patches use universal normalized elevations; residuals are differences,
+    """Maps/patches use shared z0-normalized elevations; residuals are differences,
     not meters. Training publishes detached diagnostics after both updates.
     """
 
+    candidate_patches: torch.Tensor = field(init=False)
     real_patches: torch.Tensor = field(init=False)
-    real_source_patches: torch.Tensor = field(init=False)
     input_map: torch.Tensor = field(init=False)
     denormalized_residuals: torch.Tensor = field(init=False)
     denormalized_residual_patches: torch.Tensor = field(init=False)
@@ -63,35 +68,27 @@ class ZnUpscalerStepData:
     real_scores: torch.Tensor = field(init=False)
     fake_scores: torch.Tensor = field(init=False)
     generator_adversarial_loss: torch.Tensor = field(init=False)
-    generator_residual_aggregate_loss: torch.Tensor = field(init=False)
-    generator_residual_bounds_loss: torch.Tensor = field(init=False)
-    generator_residual_block_mean_loss: torch.Tensor = field(init=False)
-    generator_residual_block_mean_loss_weighted: torch.Tensor = field(init=False)
-    real_residual_block_means: torch.Tensor = field(init=False)
+    generator_hyperplane_loss: torch.Tensor = field(init=False)
+    real_probe_scores: torch.Tensor = field(init=False)
+    generated_probe_scores: torch.Tensor = field(init=False)
+    real_normalized: torch.Tensor = field(init=False)
+    generated_normalized: torch.Tensor = field(init=False)
+    critic_adversarial_loss: torch.Tensor = field(init=False)
+    critic_center_loss: torch.Tensor = field(init=False)
+    critic_l1_loss: torch.Tensor = field(init=False)
+    critic_interpolation_loss: torch.Tensor = field(init=False)
+    raw_output: torch.Tensor = field(init=False)
+    log_pixel_step: torch.Tensor = field(init=False)
+    generator_parent_mean_mse: torch.Tensor = field(init=False)
+    generator_parent_mean_loss: torch.Tensor = field(init=False)
+    generator_parent_mean_contribution: torch.Tensor = field(init=False)
     generator_loss: torch.Tensor = field(init=False)
     critic_loss: torch.Tensor = field(init=False)
     input_metric_patches: torch.Tensor = field(init=False)
+    reference_input_patches: torch.Tensor = field(init=False)
     output_metric_rows: torch.Tensor = field(init=False)
     output_metric_columns: torch.Tensor = field(init=False)
-
-
-class ScaleRealPatchesStage:
-    """Build current-level targets and previous-level sources from normalized z10 patches."""
-
-    def __init__(self, z_level: int) -> None:
-        index = z_level - SYNTHETIC_SOURCE_Z_LEVEL - 1
-        self._scale = SYNTHETIC_STD_SCALES[index]
-        self._source_scale = 1.0 if index == 0 else SYNTHETIC_STD_SCALES[index - 1]
-
-    def run(self, context: TrainingContext[ZnUpscalerStepData]) -> None:
-        z10_patches = context.step_data.real_patches
-        context.step_data.real_source_patches = (
-            z10_patches if self._source_scale == 1.0
-            else scale_patch_deviations(z10_patches, self._source_scale)
-        )
-        context.step_data.real_patches = scale_patch_deviations(
-            z10_patches, self._scale
-        )
+    output_patch_offsets: tuple[torch.Tensor, torch.Tensor] | None = None
 
 
 class MaterializedInputMapStage:
@@ -112,6 +109,7 @@ class MaterializedInputMapStage:
             device: torch.device,
             loading_workers: int = 2,
     ) -> None:
+        self._z_level = z_level
         source_dir = maps_dir / (source_level_name or f"z{z_level - 1}")
         self._map_paths = tuple(sorted(source_dir.glob("maps_*.npy")))
         if not self._map_paths:
@@ -381,6 +379,20 @@ class ZnUpscalerLargeMapPreviewStage:
                 make_logging_image_grid(large_map, max_images=1, upscale_factor=1).cpu(),
                 context.step_number,
             )
+            self._writer.add_image(
+                "images/large_scale_output_slope",
+                _preview_slope(large_map, self._z_level).cpu(),
+                context.step_number,
+            )
+
+
+def _preview_slope(elevations: torch.Tensor, zoom: int) -> torch.Tensor:
+    """Render local slope angle linearly from black at 0° to white at 90°."""
+    center = elevations[..., :-1, :-1]
+    dx = elevations[..., :-1, 1:] - center
+    dy = elevations[..., 1:, :-1] - center
+    scale = load_elevation_normalization().std_m / meters_per_pixel(zoom)
+    return (torch.hypot(dx, dy) * scale).atan()[0] * (2 / math.pi)
 
 
 @torch.inference_mode()
@@ -420,218 +432,213 @@ def render_preview_tiled(
     return output
 
 
-def residual_bounds_loss(
-        denormalized_residuals: torch.Tensor,
-        residual_limits: tuple[float, float],
-        residual_divisor: float,
-) -> torch.Tensor:
-    """Average squared bound violations in zoom-normalized residual units."""
-    minimum, maximum = residual_limits
-    lower_violation = F.relu(minimum - denormalized_residuals) / residual_divisor
-    upper_violation = F.relu(denormalized_residuals - maximum) / residual_divisor
-    return (lower_violation.square() + upper_violation.square()).mean()
+def parent_mean_loss(output_window: torch.Tensor, parent_window: torch.Tensor) -> torch.Tensor:
+    """Compare all aligned 2×2 child blocks with their selected parent window."""
+    return F.mse_loss(F.avg_pool2d(output_window, 2, 2), parent_window.detach())
 
 
-def residual_block_mean_loss(
-        denormalized_residuals: torch.Tensor,
-        residual_divisor: float,
-) -> torch.Tensor:
-    """Penalize each map's mean linear residual, scaled for this zoom.
+class ZnUpscalerLossTrendStage(LossTrendStage):
+    """Compare completed loss windows for early stopping."""
 
-    The legacy block_mean name is retained for config and logging compatibility.
-    """
-    patch_means = denormalized_residuals.mean(dim=(2, 3))
-    return (patch_means / residual_divisor).square().mean()
+    def __init__(
+        self, lookback_steps: int = 10_000, *, minimum_steps: int = 50_000,
+    ) -> None:
+        losses = ("generator_hyperplane_loss", "generator_parent_mean_loss")
+        super().__init__(
+            lookback_steps, minimum_steps=minimum_steps,
+            minimize=losses,
+        )
+        self._best_means: tuple[float, ...] | None = None
+
+    def _comparison_window(self, means: tuple[float, ...]) -> tuple[float, ...] | None:
+        best = self._best_means
+        self._best_means = means if best is None else tuple(map(min, best, means))
+        return best
 
 
-class ZnUpscalerLossTrendStage:
-    """After minimum_steps, continue while either full-window loss mean improves."""
+class ZnUpscalerCheckpoint:
+    """Save the generator that produced a qualifying per-step score."""
 
-    def __init__(self, lookback_steps: int = 10_000, *, minimum_steps: int = 50_000) -> None:
-        if lookback_steps <= 0:
-            raise ValueError("lookback_steps must be positive")
-        if minimum_steps < 0:
-            raise ValueError("minimum_steps must be non-negative")
-        self._lookback_steps = lookback_steps
-        self._minimum_steps = minimum_steps
-        self._window_steps = 0
-        self._critic_sum = None
-        self._generator_sum = None
-        self._previous_means = None
-        self._should_continue = True
+    def __init__(self, save_checkpoint: Callable[[int, float], None]) -> None:
+        self._save_checkpoint = save_checkpoint
+        self.selected_checkpoint: tuple[int, float] | None = None
+
+    def consider(self, step: int, loss: torch.Tensor) -> None:
+        if step < CHECKPOINT_START_STEP:
+            return
+        if self.selected_checkpoint is not None and self.selected_checkpoint[1] == 0:
+            return
+        score = loss.detach().item()
+        if not math.isfinite(score):
+            return
+        if self.selected_checkpoint is not None:
+            _, saved_score = self.selected_checkpoint
+            if score > saved_score * CHECKPOINT_LOSS_FACTOR:
+                return
+        self._save_checkpoint(step, score)
+        self.selected_checkpoint = step, score
+        print(f"Step {step:,}: saved generator checkpoint with parent_mean_mse {score:.6g}")
+
+
+class RefineReferencePatchesStage:
+    """Create z11+ references from parent-aligned crops of the selected inputs."""
+
+    def __init__(self, refiner: PatchRefiner) -> None:
+        self.refiner = refiner.eval().requires_grad_(False)
 
     @torch.no_grad()
     def run(self, context: TrainingContext[ZnUpscalerStepData]) -> None:
-        step_data = context.step_data
-        if self._critic_sum is None:
-            self._critic_sum = step_data.critic_loss.new_zeros((), dtype=torch.float64)
-            self._generator_sum = step_data.generator_adversarial_loss.new_zeros(
-                (), dtype=torch.float64,
-            )
-        self._critic_sum.add_(step_data.critic_loss.detach())
-        self._generator_sum.add_(step_data.generator_adversarial_loss.detach())
-        self._window_steps += 1
-        if self._window_steps < self._lookback_steps:
-            return
-
-        critic_mean, generator_mean = (
-            torch.stack((self._critic_sum, self._generator_sum)) / self._window_steps
-        ).tolist()
-        if self._previous_means is not None and context.step_number >= self._minimum_steps:
-            previous_critic_mean, previous_generator_mean = self._previous_means
-            self._should_continue = (
-                critic_mean > previous_critic_mean
-                or generator_mean < previous_generator_mean
-            )
-        self._previous_means = critic_mean, generator_mean
-        self._critic_sum.zero_()
-        self._generator_sum.zero_()
-        self._window_steps = 0
-        print(
-            f"Step {context.step_number:,}: {self._lookback_steps:,}-step loss means: "
-            f"critic={critic_mean:.6g}, generator_adversarial={generator_mean:.6g}"
-        )
-        if not self._should_continue:
-            print("Stopping training: neither windowed loss is improving")
-
-    def should_continue(self, context: TrainingContext[ZnUpscalerStepData]) -> bool:
-        return self._should_continue
+        data = context.step_data
+        with profile_range("references/select_parent_patches"):
+            patches, rows, columns = random_crops(data.input_metric_patches, self.refiner.parent_size)
+            data.reference_input_patches = patches
+            data.output_patch_offsets = (2 * rows, 2 * columns)
+        with profile_range("references/refiner_forward"):
+            refined = frozen_refinement(self.refiner, patches)
+        with profile_range("references/augmentation"):
+            data.real_patches = random_rotate_and_flip(refined)
 
 
 class ZnUpscalerTrainStage:
     def __init__(
-            self,
-            *,
-            model: ZnUpscalerModel,
-            critic: ZnUpscalerCritic,
-            z_level: int,
-            model_optimizer: torch.optim.Optimizer,
-            critic_optimizer: torch.optim.Optimizer,
-            patch_mean_pdf: torch.Tensor,
-            patch_size: int,
-            patches_per_batch: int,
-            residual_aggregate_loss_weight: float,
-            residual_bounds_loss_weight: float,
-            residual_block_mean_loss_weight: float,
-            residual_limits: tuple[float, float],
-            inverse_pdf_weight_central_fraction: float,
-            inverse_pdf_weight_cap_stddevs: float,
+        self, *, model: ZnUpscalerModel, critic: ZnPatchCritic,
+        probes: RandomHyperplanes, model_optimizer: torch.optim.Optimizer,
+        critic_optimizer: torch.optim.Optimizer, patch_size: int, patches_per_batch: int,
+        hyperplane_loss_weight: float,
+        critic_center_loss_weight: float, critic_l1_loss_weight: float,
+        parent_mean_loss_weight: float,
+        critic_interpolation_loss_weight: float = 0.0,
+        refiner: PatchRefiner | None = None,
+        structure_fit: AsinhFit = UNIT_FIT,
+        residual_geometric_mean: float = 1.0,
+        checkpoint: ZnUpscalerCheckpoint | None = None,
     ) -> None:
-        self._model = model
-        self._critic = critic
+        self._model, self._critic = model, critic
         self._model_parameters = tuple(model.parameters())
         self._critic_parameters = tuple(critic.parameters())
-        self._z_level = z_level
-        self._model_optimizer = model_optimizer
-        self._critic_optimizer = critic_optimizer
-        self._patch_mean_pdf = patch_mean_pdf
-        self._patch_size = patch_size
-        self._patches_per_batch = patches_per_batch
-        self._residual_aggregate_loss_weight = residual_aggregate_loss_weight
-        self._residual_bounds_loss_weight = residual_bounds_loss_weight
-        self._residual_block_mean_loss_weight = residual_block_mean_loss_weight
-        self._residual_divisor = UPSCALE_STATS[z_level].residual_divisor
-        self._residual_minimum, self._residual_maximum = residual_limits
-        self._inverse_pdf_weight_central_fraction = inverse_pdf_weight_central_fraction
-        self._inverse_pdf_weight_cap_stddevs = inverse_pdf_weight_cap_stddevs
+        self._probes = probes
+        self._model_optimizer, self._critic_optimizer = model_optimizer, critic_optimizer
+        self._patch_size, self._patches_per_batch = patch_size, patches_per_batch
+        self._hyperplane_loss_weight = hyperplane_loss_weight
+        self._structure_fit = structure_fit
+        self._parent_mean_loss_weight = parent_mean_loss_weight
+        self._residual_scale_squared = residual_geometric_mean ** 2
+        self._checkpoint = checkpoint
+        self._critic_center_loss_weight, self._critic_l1_loss_weight = critic_center_loss_weight, critic_l1_loss_weight
+        if critic_interpolation_loss_weight and refiner is None:
+            raise ValueError("Critic interpolation requires a frozen patch refiner")
+        self._critic_interpolation_loss_weight = critic_interpolation_loss_weight
+        self._refiner = refiner
+
+    def _refiner_interpolation_loss(
+        self, generated_patches: torch.Tensor, generated_means: torch.Tensor, fake_scores: torch.Tensor,
+        refiner_noise: torch.Tensor,
+    ) -> torch.Tensor:
+        with torch.no_grad():
+            fake = generated_patches.detach()
+            refined = frozen_refinement(self._refiner, F.avg_pool2d(fake, 2), noise=refiner_noise)
+            refined_normalized = self._structure_fit.transform(refined - generated_means)
+            refined_scores = self._critic(refined_normalized, generated_means.flatten(1)).mean(dim=1)
+            baseline = fake_scores.mean(dim=1)
+            indices = (baseline < refined_scores).nonzero(as_tuple=True)[0]
+            if indices.numel() == 0:
+                return fake_scores.new_zeros(())
+            baseline = baseline[indices]
+            fraction = torch.rand_like(baseline)[:, None, None, None]
+            fake = fake[indices]
+            # The refiner shares the fake patch's 2x2 block means.
+            offset = fraction * (refined[indices] - fake)
+            means = generated_means[indices]
+            centered = fake - means
+            neighbors = torch.cat((centered + offset, centered - offset))
+            normalized = self._structure_fit.transform(neighbors)
+            mean_context = torch.cat((means, means)).flatten(1)
+        toward, away = self._critic(normalized, mean_context).mean(dim=1).chunk(2)
+        return 0.5 * (F.relu(baseline - toward) + F.relu(away - baseline)).mean()
 
     def run(self, context: TrainingContext[ZnUpscalerStepData]) -> None:
-        step_data = context.step_data
-        input_map = step_data.input_map
+        data = context.step_data
+        input_map = data.input_map
+        real_patches = data.real_patches.detach()
         with profile_range("train/noise"):
-            noise = torch.randn(
-                input_map.shape[0],
-                4,
-                input_map.shape[2],
-                input_map.shape[3],
-                dtype=input_map.dtype,
-                device=input_map.device,
-            )
+            noise = torch.randn(input_map.shape[0], 4, *input_map.shape[2:],
+                                dtype=input_map.dtype, device=input_map.device)
+        self._model_optimizer.zero_grad(set_to_none=True)
         with profile_range("train/generator_forward"):
-            output_maps = self._model(input_map, noise)
-            output_region_size = 2 * step_data.input_metric_patches.shape[-1]
+            training_maps = self._model(input_map, noise)
+            raw = training_maps[:, :1]
+            output_maps = training_maps[:, 1:]
+            output_region_size = 2 * data.input_metric_patches.shape[-1]
+            metric_outputs = center_crop(output_maps[:, :2], output_region_size)
         with profile_range("train/generated_patch_extraction"):
             row_offset = (output_maps.shape[-2] - output_region_size) // 2
             column_offset = (output_maps.shape[-1] - output_region_size) // 2
-            output_patches = sample_patches_from_regions(
-                output_maps,
-                rows=step_data.output_metric_rows + row_offset,
-                columns=step_data.output_metric_columns + column_offset,
-                region_size=output_region_size,
-                patch_size=self._patch_size,
-            )
-            residual_patches, generated_patches = output_patches.split(1, dim=1)
+            rows = data.output_metric_rows + row_offset
+            columns = data.output_metric_columns + column_offset
+            if data.output_patch_offsets is None:
+                output_patches, patch_rows, patch_columns = sample_patches_from_regions(
+                    output_maps, rows=rows, columns=columns,
+                    region_size=output_region_size, patch_size=self._patch_size,
+                )
+            else:
+                patch_rows = rows + data.output_patch_offsets[0]
+                patch_columns = columns + data.output_patch_offsets[1]
+                output_patches = _extract_patches(
+                    output_maps, torch.arange(output_maps.shape[0], device=output_maps.device),
+                    patch_rows, patch_columns, self._patch_size,
+                )
+            residual_patches, generated_patches = output_patches[:, :2].split(1, dim=1)
+            if generated_patches.shape[0] != self._patches_per_batch:
+                raise ValueError("Selected input count must match patches_per_batch")
+        if real_patches.shape != generated_patches.shape:
+            raise ValueError("Real and generated patch shapes/counts must match")
         with profile_range("train/generated_residual_losses"):
-            generated_normalized_residuals = normalize_residuals(
-                residual_patches,
-                self._z_level,
-            )
-            generator_residual_bounds_loss = residual_bounds_loss(
-                residual_patches,
-                (self._residual_minimum, self._residual_maximum),
-                self._residual_divisor,
-            )
-            generator_residual_block_mean_loss = residual_block_mean_loss(
-                output_maps[:, :1], self._residual_divisor,
-            )
-            generator_residual_block_mean_loss_weighted = (
-                self._residual_block_mean_loss_weight * generator_residual_block_mean_loss
-            )
-        with profile_range("train/real_pdf_selection"):
-            candidate_real_patches = step_data.real_patches
-            real_indices = select_pdf_weighted_patches(
-                candidate_real_patches,
-                self._patch_mean_pdf,
-                sample_count=self._patches_per_batch,
-                central_fraction=self._inverse_pdf_weight_central_fraction,
-                cap_stddevs=self._inverse_pdf_weight_cap_stddevs,
-            )
-            real_patches = candidate_real_patches[real_indices]
-        with profile_range("train/real_residual_preparation"):
-            source_real_patches = (
-                step_data.real_source_patches[real_indices]
-                if self._z_level > SYNTHETIC_SOURCE_Z_LEVEL else real_patches
-            )
-            real_downsampled_patches = F.avg_pool2d(source_real_patches, kernel_size=2)
-            real_residuals = real_patches - F.interpolate(
-                real_downsampled_patches, scale_factor=2, mode="nearest",
-            )
-            real_normalized_residuals = normalize_residuals(real_residuals, self._z_level)
-            if self._z_level > SYNTHETIC_SOURCE_Z_LEVEL:
-                step_data.real_residual_block_means = F.avg_pool2d(real_residuals, 2, 2).detach()
+            parent_output = metric_outputs[:, 1:]
+            parent_mse = parent_mean_loss(parent_output, data.input_metric_patches)
+            parent_mean = parent_mse / self._residual_scale_squared
+            parent_contribution = self._parent_mean_loss_weight * parent_mean
+        with profile_range("train/patch_normalization"):
+            real_means = real_patches.mean(dim=(-2, -1), keepdim=True)
+            generated_means = generated_patches.mean(dim=(-2, -1), keepdim=True)
+            real_normalized = self._structure_fit.transform(real_patches - real_means)
+            normalized = self._structure_fit.transform(generated_patches - generated_means)
         with profile_range("train/critic_forward"):
-            joint_patches = torch.cat((real_patches, generated_patches), dim=0)
-            real_scores, fake_scores = torch.split(
-                self._critic(joint_patches),
-                (real_patches.shape[0], generated_patches.shape[0]),
-            )
-
-        with profile_range("train/aggregate_and_adversarial_losses"):
-            generator_adversarial_loss = F.elu(-fake_scores).mean()
-            generator_residual_aggregate_loss = residual_aggregate_loss(
-                generated_normalized_residuals,
-                real_normalized_residuals,
-            )
-            generator_loss = (
-                    generator_adversarial_loss
-                    + self._residual_aggregate_loss_weight * generator_residual_aggregate_loss
-                    + self._residual_bounds_loss_weight * generator_residual_bounds_loss
-                    + generator_residual_block_mean_loss_weighted
-            )
-            generated_critic_loss = F.elu(fake_scores).mean()
-            real_critic_loss = F.elu(-real_scores).mean()
-            critic_loss = generated_critic_loss + real_critic_loss
-
-        # Both gradients come from the same forward pass, before either update.
+            self._critic_optimizer.zero_grad(set_to_none=True)
+            real_scores, fake_scores = self._critic(
+                torch.cat((real_normalized, normalized)),
+                torch.cat((real_means.flatten(1), generated_means.flatten(1))),
+            ).chunk(2)
+            critic_adversarial, center, l1 = critic_loss_components(real_scores, fake_scores)
+            critic_loss = (critic_adversarial + self._critic_center_loss_weight * center
+                           + self._critic_l1_loss_weight * l1)
+        with profile_range("train/generator_adversarial"):
+            adversarial = generator_adversarial_loss(fake_scores)
+        with profile_range("train/hyperplanes"):
+            self._probes.refresh()
+            generated_probes = self._probes(normalized)
+            real_probes = self._probes(real_normalized).detach()
+            hyperplane = sorted_hyperplane_loss(generated_probes, real_probes)
+            generator_loss = (adversarial + self._hyperplane_loss_weight * hyperplane
+                              + parent_contribution)
+        if self._checkpoint is not None:
+            self._checkpoint.consider(context.step_number, parent_mse)
+        interpolation = critic_loss.new_zeros(())
+        if self._critic_interpolation_loss_weight:
+            with profile_range("train/critic_interpolation"):
+                noise_rows = patch_rows + (2 * noise.shape[-2] - output_maps.shape[-2]) // 2
+                noise_columns = patch_columns + (2 * noise.shape[-1] - output_maps.shape[-1]) // 2
+                refiner_noise = _extract_refiner_noise(noise, noise_rows, noise_columns, self._patch_size)
+                interpolation = self._refiner_interpolation_loss(
+                    generated_patches, generated_means, fake_scores, refiner_noise,
+                )
+                critic_loss = critic_loss + self._critic_interpolation_loss_weight * interpolation
         with profile_range("train/generator_gradients"):
-            model_gradients = torch.autograd.grad(
-                generator_loss, self._model_parameters, retain_graph=True,
-            )
+            model_gradients = torch.autograd.grad(generator_loss, self._model_parameters, retain_graph=True)
         with profile_range("train/critic_gradients"):
             critic_gradients = torch.autograd.grad(critic_loss, self._critic_parameters)
         with profile_range("train/assign_gradients"):
-            _assign_gradients(self._model_parameters, model_gradients)
-            _assign_gradients(self._critic_parameters, critic_gradients)
+            assign_gradients(self._model_parameters, model_gradients)
+            assign_gradients(self._critic_parameters, critic_gradients)
         with profile_range("train/generator_optimizer"):
             self._model_optimizer.step()
             self._model_optimizer.zero_grad(set_to_none=True)
@@ -639,22 +646,24 @@ class ZnUpscalerTrainStage:
             self._critic_optimizer.step()
             self._critic_optimizer.zero_grad(set_to_none=True)
 
-        logging_maps = center_crop(output_maps.detach(), output_region_size)
-        denormalized_residuals, output_map = logging_maps.split(1, dim=1)
-        step_data.denormalized_residuals = denormalized_residuals
-        step_data.denormalized_residual_patches = residual_patches.detach()
-        step_data.output_map = output_map
-        step_data.real_patches = real_patches.detach()
-        step_data.generated_patches = generated_patches.detach()
-        step_data.real_scores = real_scores.detach()
-        step_data.fake_scores = fake_scores.detach()
-        step_data.generator_adversarial_loss = generator_adversarial_loss.detach()
-        step_data.generator_residual_aggregate_loss = generator_residual_aggregate_loss.detach()
-        step_data.generator_residual_bounds_loss = generator_residual_bounds_loss.detach()
-        step_data.generator_residual_block_mean_loss = generator_residual_block_mean_loss.detach()
-        step_data.generator_residual_block_mean_loss_weighted = generator_residual_block_mean_loss_weighted.detach()
-        step_data.generator_loss = generator_loss.detach()
-        step_data.critic_loss = critic_loss.detach()
+        data.denormalized_residuals, data.output_map = metric_outputs.detach().split(1, dim=1)
+        data.log_pixel_step = self._model.log_pixel_step.detach().clone()
+        for name, value in (
+            ("denormalized_residual_patches", residual_patches), ("real_patches", real_patches),
+            ("generated_patches", generated_patches),
+            ("real_normalized", real_normalized), ("generated_normalized", normalized),
+            ("real_probe_scores", real_probes), ("generated_probe_scores", generated_probes),
+            ("real_scores", real_scores), ("fake_scores", fake_scores),
+            ("generator_adversarial_loss", adversarial), ("generator_hyperplane_loss", hyperplane),
+            ("raw_output", raw),
+            ("generator_parent_mean_mse", parent_mse),
+            ("generator_parent_mean_loss", parent_mean),
+            ("generator_parent_mean_contribution", parent_contribution),
+            ("generator_loss", generator_loss), ("critic_loss", critic_loss),
+            ("critic_adversarial_loss", critic_adversarial), ("critic_center_loss", center), ("critic_l1_loss", l1),
+            ("critic_interpolation_loss", interpolation),
+        ):
+            setattr(data, name, value.detach())
 
 
 class ZnUpscalerTensorBoardStage:
@@ -662,21 +671,23 @@ class ZnUpscalerTensorBoardStage:
             self,
             writer: SummaryWriter,
             *,
-            z_level: int,
             log_every_steps: int,
             image_every_steps: int,
             critic_extreme_patch_count: int = 16,
+            dct_patch_size: int | None = None,
     ) -> None:
         self._writer = writer
-        self._z_level = z_level
         self._log_every_steps = log_every_steps
         self._image_every_steps = image_every_steps
         self._critic_extreme_patch_count = critic_extreme_patch_count
+        self._dct_basis = torch.from_numpy(dct_basis(dct_patch_size)) if dct_patch_size is not None else None
 
     def run(self, context: TrainingContext[ZnUpscalerStepData]) -> None:
         if context.step_number % self._log_every_steps == 0:
             with profile_range("logging/scalars"):
                 self._log_scalars(context.step_data, context.step_number)
+                if self._dct_basis is not None:
+                    self._log_dct(context.step_data, context.step_number)
             with profile_range("logging/histograms"):
                 self._log_histograms(context.step_data, context.step_number)
 
@@ -689,16 +700,20 @@ class ZnUpscalerTensorBoardStage:
         losses = (
             ("loss/generator", step_data.generator_loss),
             ("loss/generator_adversarial", step_data.generator_adversarial_loss),
-            ("loss/generator_residual_aggregate", step_data.generator_residual_aggregate_loss),
-            ("loss/generator_residual_bounds", step_data.generator_residual_bounds_loss),
-            ("loss/generator_residual_block_mean", step_data.generator_residual_block_mean_loss),
-            ("loss/generator_residual_block_mean_weighted", step_data.generator_residual_block_mean_loss_weighted),
+            ("loss/generator_hyperplane", step_data.generator_hyperplane_loss),
+            ("loss/generator_parent_mean_mse", step_data.generator_parent_mean_mse),
+            ("loss/generator_parent_mean", step_data.generator_parent_mean_loss),
+            ("loss/generator_parent_mean_weighted", step_data.generator_parent_mean_contribution),
             ("loss/critic", step_data.critic_loss),
+            ("loss/critic_adversarial", step_data.critic_adversarial_loss),
+            ("loss/critic_center", step_data.critic_center_loss),
+            ("loss/critic_l1", step_data.critic_l1_loss),
+            ("loss/critic_interpolation", step_data.critic_interpolation_loss),
         )
         for tag, loss in losses:
             self._writer.add_scalar(tag, loss.item(), step_number)
 
-        block_means_meters = F.avg_pool2d(step_data.denormalized_residuals, 2, 2) * ELEVATION_STD_M
+        block_means_meters = F.avg_pool2d(step_data.denormalized_residuals, 2, 2) * load_elevation_normalization().std_m
         parent_height, parent_width = (size // 2 for size in step_data.output_map.shape[-2:])
         row_start = (step_data.input_metric_patches.shape[-2] - parent_height) // 2
         column_start = (step_data.input_metric_patches.shape[-1] - parent_width) // 2
@@ -707,8 +722,12 @@ class ZnUpscalerTensorBoardStage:
         ]
         output_parent_drift_meters = (
             F.avg_pool2d(step_data.output_map, 2, 2) - parent_map
-        ) * ELEVATION_STD_M
+        ) * load_elevation_normalization().std_m
         diagnostics = (
+            ("normalization/raw_mean", step_data.raw_output.mean()),
+            ("normalization/raw_std", step_data.raw_output.std(correction=0)),
+            ("normalization/real_mean", step_data.real_normalized.mean()),
+            ("normalization/real_std", step_data.real_normalized.std(correction=0)),
             ("residuals/block_mean_meters_mean", block_means_meters.mean()),
             ("residuals/block_mean_meters_rms", block_means_meters.square().mean().sqrt()),
             ("consistency/output_parent_drift_meters_mean", output_parent_drift_meters.mean()),
@@ -716,24 +735,35 @@ class ZnUpscalerTensorBoardStage:
         )
         for tag, value in diagnostics:
             self._writer.add_scalar(tag, value.item(), step_number)
-        if self._z_level > SYNTHETIC_SOURCE_Z_LEVEL:
-            real_scaled_block_means = (
-                step_data.real_residual_block_means / UPSCALE_STATS[self._z_level].residual_divisor
-            )
-            self._writer.add_scalar(
-                "residuals/real_block_mean_scaled_rms",
-                real_scaled_block_means.square().mean().sqrt().item(),
-                step_number,
-            )
+
+    @torch.no_grad()
+    def _log_dct(self, data: ZnUpscalerStepData, step: int) -> None:
+        patches = torch.cat((data.real_patches, data.generated_patches)).double().squeeze(1)
+        basis = self._dct_basis.to(device=patches.device)
+        centered = patches - patches.mean(dim=(-2, -1), keepdim=True)
+        coefficients = (basis @ centered @ basis.T).flatten(1)[:, 1:]
+        logs = coefficients.abs().clamp_min(MAGNITUDE_FLOOR).log()
+        batch_means = logs.reshape(2, len(data.real_patches), -1).mean(dim=1).tolist()
+        for population, values in zip(("real", "generated"), batch_means):
+            for index, value in enumerate(values, start=1):
+                row, column = divmod(index, len(basis))
+                self._writer.add_scalar(f"dct/{population}/r{row}_c{column}", value, step)
 
     def _log_histograms(self, step_data: ZnUpscalerStepData, step_number: int) -> None:
         histograms = (
             ("residuals/denormalized", step_data.denormalized_residuals),
+            ("elevations/real", step_data.real_patches),
+            ("elevations/generated", step_data.generated_patches),
+            ("elevations/real_means", step_data.real_patches.mean(dim=(2, 3))),
+            ("elevations/generated_means", step_data.generated_patches.mean(dim=(2, 3))),
             ("scores/critic_real", step_data.real_scores),
             ("scores/critic_fake", step_data.fake_scores),
         )
         for tag, values in histograms:
             self._writer.add_histogram(tag, values, step_number)
+        for index in range(step_data.real_probe_scores.shape[1]):
+            self._writer.add_histogram(f"probes/{index}/real", step_data.real_probe_scores[:, index], step_number)
+            self._writer.add_histogram(f"probes/{index}/generated", step_data.generated_probe_scores[:, index], step_number)
 
     def _log_images(self, step_data: ZnUpscalerStepData, step_number: int) -> None:
         self._log_critic_extremes(step_data, step_number)
@@ -752,7 +782,10 @@ class ZnUpscalerTensorBoardStage:
                 step_number,
             )
 
-        output_map_high_pass, output_map_low_pass = calculate_sincos_filters(step_data.output_map[:16])
+        frequencies = upscaler_sin_cos_frequencies(step_data.log_pixel_step)
+        output_map_high_pass, output_map_low_pass = calculate_sincos_filters(
+            step_data.output_map[:16], frequencies,
+        )
         output_features = (
             ("images/output_map_high_pass_features", output_map_high_pass),
             ("images/output_map_low_pass_features", output_map_low_pass),
@@ -764,7 +797,10 @@ class ZnUpscalerTensorBoardStage:
                 step_number,
             )
 
-        input_map_high_pass, input_map_low_pass = calculate_sincos_filters(step_data.input_map[:16])
+        input_map_high_pass, input_map_low_pass = calculate_sincos_filters(
+            step_data.input_map[:16],
+            frequencies,
+        )
         input_features = (
             ("images/input_map_high_pass_features", input_map_high_pass),
             ("images/input_map_low_pass_features", input_map_low_pass),
@@ -782,14 +818,14 @@ class ZnUpscalerTensorBoardStage:
             step_number,
         )
         normalized_images = (
-            ("images/real_patches_normalized", step_data.real_patches),
-            ("images/generated_patches_normalized", step_data.generated_patches),
+            ("images/real_patches_normalized", step_data.real_patches, step_data.real_normalized),
+            ("images/generated_patches_normalized", step_data.generated_patches, step_data.generated_normalized),
         )
-        for tag, patches in normalized_images:
+        for tag, patches, normalized_patches in normalized_images:
             self._writer.add_image(
                 tag,
                 _make_normalized_patch_logging_image_grid(
-                    patches, self._z_level, max_images=64, upscale_factor=24,
+                    patches, normalized_patches, max_images=64, upscale_factor=24,
                 ).cpu(),
                 step_number,
             )
@@ -814,8 +850,9 @@ class ZnUpscalerTensorBoardStage:
 
 def calculate_sincos_filters(
         normalized_height: torch.Tensor,
+        frequencies: tuple[torch.Tensor, torch.Tensor],
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    features = apply_sin_cos_filters_at_frequencies(normalized_height, SIN_COS_FREQUENCIES)
+    features = apply_sin_cos_filters_at_frequencies(normalized_height, frequencies)
     height = _display_height(normalized_height)
     high_pass = torch.cat(
         (height, (features[:, 2:3] + 1.0) / 2.0, (features[:, 3:4] + 1.0) / 2.0),
@@ -858,7 +895,7 @@ def sample_patches_from_regions(
         columns: torch.Tensor,
         region_size: int,
         patch_size: int,
-) -> torch.Tensor:
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     if rows.shape != (maps.shape[0],) or columns.shape != (maps.shape[0],):
         raise ValueError("rows and columns must provide one output-space coordinate per map")
     valid_offsets = region_size - patch_size + 1
@@ -869,69 +906,8 @@ def sample_patches_from_regions(
     output_rows = rows + torch.randint(valid_offsets, rows.shape, device=maps.device)
     output_columns = columns + torch.randint(valid_offsets, columns.shape, device=maps.device)
     batch_indices = torch.arange(maps.shape[0], device=maps.device)
-    return _extract_patches(maps, batch_indices, output_rows, output_columns, patch_size)
-
-
-def select_pdf_weighted_patches(
-        candidate_patches: torch.Tensor,
-        patch_mean_pdf: torch.Tensor,
-        *,
-        sample_count: int,
-        central_fraction: float,
-        cap_stddevs: float,
-) -> torch.Tensor:
-    with torch.no_grad():
-        patch_means = candidate_patches.mean(dim=(1, 2, 3))
-    return select_pdf_weighted_values(
-        patch_means,
-        patch_mean_pdf,
-        sample_count=sample_count,
-        central_fraction=central_fraction,
-        cap_stddevs=cap_stddevs,
-    )
-
-
-@lru_cache(maxsize=32)
-def _pdf_quantile_probabilities(
-        central_fraction: float,
-        device: torch.device,
-        dtype: torch.dtype,
-) -> torch.Tensor:
-    tail_fraction = (1.0 - central_fraction) / 2.0
-    return torch.tensor((tail_fraction, 1.0 - tail_fraction), device=device, dtype=dtype)
-
-
-def select_pdf_weighted_values(
-        candidate_values: torch.Tensor,
-        patch_mean_pdf: torch.Tensor,
-        *,
-        sample_count: int,
-        central_fraction: float,
-        cap_stddevs: float,
-) -> torch.Tensor:
-    if sample_count > candidate_values.numel():
-        raise ValueError(
-            f"sample_count {sample_count} exceeds candidate count {candidate_values.numel()}"
-        )
-    with torch.no_grad():
-        pdf_values = evaluate_patch_mean_pdf(patch_mean_pdf, candidate_values)
-        inverse_pdf_weights = pdf_values.clamp_min(torch.finfo(pdf_values.dtype).eps).reciprocal()
-        quantile_bounds = torch.quantile(
-            inverse_pdf_weights,
-            _pdf_quantile_probabilities(
-                central_fraction, inverse_pdf_weights.device, inverse_pdf_weights.dtype,
-            ),
-        )
-        central_weights = inverse_pdf_weights[
-            (inverse_pdf_weights >= quantile_bounds[0])
-            & (inverse_pdf_weights <= quantile_bounds[1])
-            ]
-        inverse_pdf_weight_cap = central_weights.mean() + cap_stddevs * central_weights.std(
-            correction=0
-        )
-        inverse_pdf_weights = inverse_pdf_weights.clamp_max(inverse_pdf_weight_cap)
-        indices = torch.multinomial(inverse_pdf_weights, sample_count, replacement=False)
-    return indices
+    patches = _extract_patches(maps, batch_indices, output_rows, output_columns, patch_size)
+    return patches, output_rows, output_columns
 
 
 def _extract_patches(
@@ -953,15 +929,40 @@ def _extract_patches(
     ]
 
 
+def _extract_refiner_noise(
+        noise: torch.Tensor, rows: torch.Tensor, columns: torch.Tensor, patch_size: int,
+) -> torch.Tensor:
+    """Pack the patch's 2x2 noise and its surrounding samples into 3x3 groups."""
+    parent_size = patch_size // 2
+    window_size = 3 * parent_size
+    start = (window_size - patch_size) // 2
+    end = start + patch_size
+    # Unpack before cropping so odd patch offsets retain the correct pixel phase.
+    window = _extract_patches(
+        F.pixel_shuffle(noise, 2), torch.arange(noise.shape[0], device=noise.device),
+        rows - start, columns - start, window_size,
+    ).clamp(-5.0, 5.0)
+    core = F.pixel_unshuffle(window[..., start:end, start:end], 2)
+    border = torch.cat((
+        window[..., :start, :].flatten(1),
+        window[..., start:end, :start].flatten(1),
+        window[..., start:end, end:].flatten(1),
+        window[..., end:, :].flatten(1),
+    ), dim=1).reshape(noise.shape[0], 5, parent_size, parent_size)
+    nw, ne, sw, se = core.unbind(dim=1)
+    n, w, center, e, s = border.unbind(dim=1)
+    return torch.stack((nw, n, ne, w, center, e, sw, s, se), dim=1)
+
+
 def _make_normalized_patch_logging_image_grid(
         patches: torch.Tensor,
-        z_level: int,
+        normalized_patches: torch.Tensor,
         *,
         max_images: int,
         upscale_factor: int,
 ) -> torch.Tensor:
     patches = patches[:max_images].detach()
-    normalized_patches, _ = normalize_downscaled_patches(patches, z_level)
+    normalized_patches = normalized_patches[:max_images].detach()
     height = _display_height(patches)
     normalized_values = torch.clamp(
         (normalized_patches + NORMALIZED_PATCH_LIMIT) / (2.0 * NORMALIZED_PATCH_LIMIT),
@@ -979,14 +980,6 @@ def _display_height(normalized_height: torch.Tensor) -> torch.Tensor:
         0.0,
         1.0,
     )
-
-
-def _assign_gradients(
-        parameters: tuple[torch.nn.Parameter, ...],
-        gradients: tuple[torch.Tensor, ...],
-) -> None:
-    for parameter, gradient in zip(parameters, gradients):
-        parameter.grad = gradient
 
 
 def _make_logging_rgb_image_grid(

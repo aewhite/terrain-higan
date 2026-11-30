@@ -1,5 +1,9 @@
 # Terrain HiGAN Web Demo
 
+The web demo supports z0–z20, including z11s through z20s. Weight syncing
+reads all 21 models from their `latest` directories. The map, globe, and walking
+views can reach z20; walking keeps distant terrain progressively coarser.
+
 ## GitHub Pages
 
 The workflow in [deploy-pages.yml](../../../../.github/workflows/deploy-pages.yml)
@@ -17,9 +21,20 @@ dependencies, and staged site remain generated artifacts outside Git.
 
 To publish new weights, create another release archive with the same directory
 layout, then update `ONNX_WEIGHTS_TAG` and `ONNX_WEIGHTS_SHA256` in the workflow.
-The archive contains `z0_generator/latest/generator.onnx`,
-`zn_map_upscaler/z1/latest/upscaler.onnx` through `z10`, and
-`zn_map_upscaler/z11s/latest/upscaler.onnx` through `z20s`.
+The archive needs `z0_generator/latest/generator.onnx` and its `metadata.json`,
+plus `zn_map_upscaler/z1/latest/upscaler.onnx` through `z10`,
+`zn_map_upscaler/z11s/latest/upscaler.onnx` through `z20s/latest/upscaler.onnx`, and each level's `dataset_stats.json`.
+
+## 2D map relief
+
+The map starts in **Elevation**, with green lowlands, brown highlands, pale
+peaks, and blue depth tints. **Terrain** uses muted land and ocean colors.
+Both palettes blend broad landforms with finer slopes and use 6× vertical
+exaggeration for lighting at the current sample spacing. Elevation follows the
+[Terrain Diffusion relief renderer](https://github.com/xandergos/terrain-diffusion/blob/master/terrain_diffusion/inference/relief_map.py)
+and the published figure's row orientation. The Elevation palette uses a fixed
+range from sea level to 9,000 m on land and a fixed depth scale at sea.
+Elevation readouts use the original heights.
 
 ## Globe viewer
 
@@ -33,7 +48,7 @@ Run `npm ci` and `npm run sync-models` in this directory after updating. Install
 also copies pinned Three.js browser assets and their licenses into the
 ignored runtime directory. Rendering requires WebGL2. Inference uses the
 WebGPU-first provider policy at every level, with WASM as the fallback.
-The globe supports the full z0–z20 hierarchy.
+The globe supports the complete z0–z20 hierarchy.
 
 - Pinch with two fingers to zoom and pan on touch screens. Lifting one finger
   resumes rotation; pinching does not place distance measurements.
@@ -42,7 +57,7 @@ The globe supports the full z0–z20 hierarchy.
   and refines it in place. The progress bar stays visible until full detail is ready.
 - Drag to carry the grabbed surface location with the pointer. Movement naturally
   slows as ground resolution increases. Wheel zoom follows the pointer; `+` and
-  `-` zoom at the center. Zoom stops at native z20 resolution, with clearance
+  `-` zoom at the center. Terrain detail reaches z20, with camera clearance
   above the displayed terrain, water, or seabed. The minimum clearance depends on
   physical viewport resolution and local S2 sample spacing; the maximum
   altitude is five Earth radii.
@@ -72,12 +87,11 @@ with the planar model’s 524 km. S2 cells vary in area and local sample spacing
 The projection follows [Google S2’s coordinate transforms](https://github.com/google/s2geometry/blob/master/src/s2/s2coords.h),
 with the axes rotated to the renderer’s Y-up convention.
 
-Globe lighting uses a local sun 45° above the tangent plane, from the upper left
-relative to the view. Latitude and camera altitude do not change that local
-elevation. Terrain heights and normals are not smoothed for lighting.
-The flat viewer also computes hillshade directly from unblurred elevation samples.
-Its height gradients use each zoom level's sample spacing in meters, so the same
-physical slope receives the same lighting across zoom levels (512 m spacing at z10).
+Globe lighting uses a local sun 45° above the tangent plane. In orbit,
+**Elevation** uses upper-right light and shades the terrain slopes at 6× their
+true scale. It shares the 2D map's fixed elevation palette. The relief control
+sets the geometry scale separately. Other palettes use
+upper-left light, and walking shades the terrain at its displayed scale.
 
 Model levels are independent of mesh subdivision. Canonical center samples have
 cross-face halos, globe-specific Philox noise, and a fixed four-sample overlap
@@ -123,7 +137,7 @@ model tiles do not allocate meshes, and unchanged frames do not render again.
 Preview patches choose 4–64 subdivisions using camera distance, spherical curvature,
 source-height curvature, and actual S2 chart interpolation error, targeting a
 quarter-physical-pixel geometric error. Native patches use at least 16 subdivisions
-through z8, 32 through z14, and 64 through z20; nonlinear chart regions can refine
+through z8 and 32 for z9 and above; nonlinear chart regions can refine
 above those minima. Subdivisions always cover the camera-refined spatial footprint rather than
 the coarse source's original area. Mesh construction caches halo points and shares static
 UV/index layouts. Height lookups use face/depth indexes rather than sorting
@@ -134,7 +148,9 @@ follow the coarser edge in 3D rather than independently projecting onto the sphe
 skirts provide secondary coverage. Metric-correct normals avoid artificial shading
 seams on flat terrain. Refinement is screen-driven and limited to
 z20. Refinement measures projected model-sample spacing in physical screen pixels,
-including device pixel ratio, and refines only when samples exceed 1.5 pixels.
+including device pixel ratio, and refines when samples exceed 1.5 pixels on desktop
+or two pixels on mobile. The mobile camera clearance follows that spacing so z20
+remains reachable.
 This tolerates near-pixel detail instead of forcing another model level when a
 sample is just over one pixel, which would halve its spacing again.
 The former 48-branch refinement cap is removed. Native center samples feed color
@@ -172,7 +188,7 @@ Numerical checks cover all face boundaries and corners, noise aliases, actual
 z0–z20 inference, native sample preservation, seed differences, and regeneration
 after cache clearing. Navigation tests cover pixel-based LOD, Retina selection,
 pole precision, grab direction, altitude sensitivity, and terrain clearance. Browser
-checks cover navigation, z20 zoom, pixel resolution, stable status, palettes, distance measurement, URL
+checks cover navigation, capped z20 detail, pixel resolution, stable status, palettes, distance measurement, URL
 reloads, Retina/polar views, and explicit inference failures. Reports and screenshots
 go under `runs/globe-viewer/`. Software-rendered timing is not a desktop GPU frame
 rate measurement.
@@ -208,7 +224,7 @@ The viewer is intentionally viewport-first: it schedules only the `256 x 256` mo
 tiles intersecting the screen, at one model sample per physical screen pixel
 (the canvas includes the display's device pixel ratio). Tiles are
 requested center-first and drawn immediately as they arrive. A coordinator worker
-owns a shared 128 MiB LRU of complete, grid-aligned `64 x 64` normalized elevation
+owns a shared 128 MiB LRU of complete, grid-aligned `64 x 64` meter-space elevation
 blocks at every generated level. Each missing block has one pending promise;
 overlapping requests await that producer instead of duplicating inference.
 Blocks are published only after inference completes and are never mutated.
@@ -249,27 +265,23 @@ transformation is checked against the pinned ONNX Runtime package.
 
 The worker loads the WebGPU ONNX bundle when that API is available, otherwise the
 smaller CPU bundle. ONNX’s WebGPU build also loads a WASM support module for
-runtime bookkeeping. See the [ONNX Runtime WebGPU guide](https://onnxruntime.ai/docs/tutorials/web/ep-webgpu.html). Models come from `assets/models/`: z0 through z10 and z11s
-through z20s. A model that cannot initialize on WebGPU falls back to WASM. The
+runtime bookkeeping. See the [ONNX Runtime WebGPU guide](https://onnxruntime.ai/docs/tutorials/web/ep-webgpu.html). Models come from `assets/models/`: z0 through z20. A model that cannot initialize on WebGPU falls back to WASM. The
 Compute tooltip reports the actual provider or fallback reason. Switching from
 WASM parents to WebGPU can change the generated world for an existing seed;
 results are reproducible within the chosen backend, not identical across providers.
 
-z11 through z20 use their corresponding checkpoints, trained on z10 patches with
-each patch's deviations scaled around its preserved mean. Each export embeds its
-own measured residual scale, residual bounds, and elevation bounds from
-`terrain_higan.etopo.normalization.UPSCALE_STATS`; the browser supplies only `input_map`
-and `noise` and renders the returned normalized elevation directly.
-Super-level residual statistics compare the current-level transformed z10 target
-with the pooled, nearest-upscaled previous-level transform (untransformed z10
-for z11). All z1 through z20 generators construct each 2x2 child block directly
-from its parent's horizontal and vertical slopes, preserving the parent's mean.
-Slopes use central differences inside the image and one-sided differences at its
-edges. They include the delta from nearest interpolation in the
-total residual before balancing and clipping. Outputs add that clipped total
-residual to the nearest-upscaled parent.
-The network's terrain and sine/cosine input features use the nearest-upscaled
-parent; the slope-based map serves as the base for its learned corrections.
+Z11 through z20 use their corresponding z11s through z20s checkpoints.
+Current super-level training references come from the frozen z10 stochastic
+patch refiner applied to selected 5×5 predecessor-map crops.
+Each export embeds its
+own measured residual scale and stats-derived fixed bounds, initialized from the level's
+`data/stats/zN/stats.json`. ONNX receives `input_map` and `noise` in the model's
+declared units; the worker converts its z0-normalized output into meters
+before caching, rendering, or walking.
+Super-level residual statistics compare each generated reference with its
+nearest-upscaled 5x5 parent. New z1 through z20 exports use bilinear parent
+upsampling and add the learned residual directly. Responsive clipping applies
+fixed dataset-derived residual and pixel bounds.
 
 Zoom changes reuse cached model tiles, with one filtered draw for fractional scales.
 Small pans crop the existing native-pixel mosaic instead of rebuilding it, and
@@ -335,7 +347,7 @@ The runtime assets are intentionally separate rather than embedded in one HTML
 file. `npm ci` copies the pinned ONNX Runtime browser files into `assets/runtime/`.
 The ONNX checkpoints under `assets/models/` are generated local artifacts and are
 ignored by Git. `scripts/sync_latest_weights.sh` updates `.local/weights/` and
-automatically installs z0 through z10 and z11s through z20s into the demo,
+automatically installs z0 through z20 into the demo,
 refreshing its bundle manifest. An optional weights destination is also used as
 the source for the demo update. The Node dependencies must be installed first
 with `npm ci` here. To refresh the demo independently, run `npm run sync-models`;
@@ -447,12 +459,11 @@ distances at device pixel ratios 1 and 2, meter/kilometer units, anchored endpoi
 navigation, clearing, and seed changes. Its screenshots go under `runs/demo-measurement/`.
 Set `CHROME_PATH` or `DEMO_URL` to override the local Chrome path or server URL.
 The worker test checks canonical block reuse, history-independent output, and the
-z10 and z11s through z20s residual formula and each level's measured scale and
-bounds using the bundled ONNX models, plus z20 routing.
+z1–z20 residual formulas and each level's measured scale and stats-derived fixed bounds using the bundled ONNX models, plus z20 routing.
 On a WebGPU-capable Mac, `MAX_ZOOM=20 node diagnose-backends.cjs` compares raw
 elevations from headed Chrome's WebGPU and WASM workers at each zoom level.
 `MODE=warm WARM_ZOOM=0 WARM_SIZE=32 WORLD_X=-293988345 WORLD_Y=31759354 node diagnose-backends.cjs`
-checks that a z20 tile is identical after warming the cache in a separate worker.
+checks that a z10 tile is identical after warming the cache in a separate worker.
 
 ## Source Boundaries
 
@@ -487,10 +498,11 @@ elevation rendering and contours use one-pixel halos. These are assembled from
 the same canonical blocks and do not change raw terrain. Cache identity includes
 seed, zoom, and block coordinates; the bundle is fixed for the coordinator's lifetime.
 
-`npm test` and `test:unit` need no model files and check pure functions, cache ownership,
-request lifecycles, and bundle source coverage. `test:models` checks the current
-ONNX models with the Node CPU runtime; this is not a WebGPU test. `test:all` runs
-every group. The Playwright
+`npm test` checks pure functions, cache ownership, request lifecycles, and
+bundle source coverage without model files. `npm run test:functional` adds
+walking integration checks and CPU ONNX model checks. Use `npm run test:browser`
+for browser workflows, `npm run test:performance` for repeated globe renderer
+measurements, and `npm run test:all` to run every group. The Playwright
 suite checks the real WASM worker, previews, errors, cancellation/navigation,
 desktop/mobile canvases, and bundle reloads. Screenshots go under
 `runs/demo-inference-refactor/`. The headed diagnostic checks actual WebGPU
@@ -503,3 +515,10 @@ to fail instead of skipping its numerical checks when no GPU adapter is availabl
 
 Code/model bundle updates show a Reload notice instead of automatically resetting
 the viewer. Reload when convenient to use the new bundle.
+
+Model syncing verifies that every export uses the same z0 elevation calibration
+and includes it in the bundle manifest. All ONNX input and output elevations use
+shared z0-normalized units. At the worker boundary, cached meters are normalized
+with that one mean/std before inference and outputs are converted back to meters.
+Terrain caches, worker replies, renderers, and walking physics use meters.
+Regenerate stats, retrain, re-export, and sync after changing z0 calibration.

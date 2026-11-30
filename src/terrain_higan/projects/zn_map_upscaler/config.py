@@ -1,9 +1,17 @@
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+import math
 
-from terrain_higan.etopo.normalization import SYNTHETIC_SOURCE_Z_LEVEL, UPSCALE_STATS
+from terrain_higan.constants import DEFAULT_HYPERPLANE_LOSS_WEIGHT
+from terrain_higan.etopo.dataloader import DEFAULT_ETOPO_BASE_DIR
 from terrain_higan.models.zn_training_constants import PATCH_SIZES
+CRITIC_LAYER_SPECS_BY_PATCH_SIZE = {
+    4: "c32/k3 c128/k2 c64/k1 c16/k1 c4/k1 c1/k1",
+    6: "c32/k3 c128/k2/s2 c64/k2 c16/k1 c4/k1 c1/k1",
+    8: "c32/k3 c128/k2/s2 c64/k3 c16/k1 c4/k1 c1/k1",
+    10: "c32/k3 c128/k2/s2 c256/k3 c64/k2 c16/k1 c4/k1 c1/k1",
+}
 from terrain_higan.paths import DEFAULT_DATA_DIR, DEFAULT_MODELS_DIR, DEFAULT_RUNS_DIR
 
 METRIC_CONTEXT_MARGIN = 4
@@ -24,53 +32,25 @@ class ZnUpscalerLevelConfig:
     """Settings that identify one z(n-1) to zn transition."""
 
     z_level: int
-    critic_layer_specs: str
     super_scaler: bool = False
-    real_dataset_z_level: int | None = None
-    model_layer_channels: tuple[int, ...] = (256, 256, 32, 16)
-    residual_block_mean_loss_multiplier: float = 1.0
 
     @property
     def level_name(self) -> str:
         return f"z{self.z_level}{'s' if self.super_scaler else ''}"
 
     @property
-    def real_z_level(self) -> int:
-        return self.real_dataset_z_level if self.real_dataset_z_level is not None else self.z_level
-
-    @property
     def patch_size(self) -> int:
         return PATCH_SIZES[self.z_level]
 
 
-Z_LEVEL_CONFIGS = (
-        [
-            ZnUpscalerLevelConfig(1, critic_layer_specs="128/3 64/2 16/1", residual_block_mean_loss_multiplier=1.00),
-            ZnUpscalerLevelConfig(2, critic_layer_specs="128/3 64/2 16/1", residual_block_mean_loss_multiplier=1.00),
-            ZnUpscalerLevelConfig(3, critic_layer_specs="128/3 128/3 32/2 16/1", residual_block_mean_loss_multiplier=1.00),
-            ZnUpscalerLevelConfig(4, critic_layer_specs="128/3 128/3 32/2 16/1", residual_block_mean_loss_multiplier=1.0),
-            ZnUpscalerLevelConfig(5, critic_layer_specs="128/4 128/3 64/3 16/1"),
-            ZnUpscalerLevelConfig(6, critic_layer_specs="128/4 128/3 64/3 16/1"),
-            ZnUpscalerLevelConfig(7, critic_layer_specs="128/5 128/4 64/3 16/1"),
-            ZnUpscalerLevelConfig(8, critic_layer_specs="128/5 128/4 64/3 16/1"),
-            ZnUpscalerLevelConfig(9, critic_layer_specs="128/5 128/4 64/3 16/1"),
-            ZnUpscalerLevelConfig(10, critic_layer_specs="128/5 128/4 64/3 16/1"),
-        ] + [
-            ZnUpscalerLevelConfig(
-                z_level,
-                super_scaler=True,
-                real_dataset_z_level=SYNTHETIC_SOURCE_Z_LEVEL,
-                critic_layer_specs="128/5 128/4 64/3 16/1",
-            )
-            for z_level in range(11, 21)
-        ]
-)
+Z_LEVEL_CONFIGS = [ZnUpscalerLevelConfig(z_level, super_scaler=z_level > 10) for z_level in range(1, 21)]
 
 
 @dataclass(frozen=True)
 class ZnUpscalerConfig:
+    """Per-run model architecture, loss weights, optimization, and data settings."""
+
     z_level: int = 1
-    real_dataset_z_level: int | None = None
     device: str = "cuda"
     num_steps: int = 250_000
     minimum_steps: int = 60_000
@@ -83,12 +63,18 @@ class ZnUpscalerConfig:
     profile_memory: bool = False
     profile_stacks: bool = False
     profile_only: bool = False
+    # Model, optimizer, and loss settings are configured together for each run.
+    model_layer_specs: str = "c128/k5 c128/k3/d2 c64/k5 c32/k3 c16/k1 c4/k1 c1/k1"
     learning_rate: float = 1e-4
     adam_betas: tuple[float, float] = (0.0, 0.9)
-    generator_residual_aggregate_loss_weight: float = 1.0
-    generator_residual_bounds_loss_weight: float = 1.00
-    # Legacy name: this weight now applies to whole-map residual means.
-    generator_residual_block_mean_loss_weight: float = 0.1
+    generator_hyperplane_loss_weight: float = DEFAULT_HYPERPLANE_LOSS_WEIGHT
+    generator_parent_mean_loss_weight: float = 0.10
+    critic_center_loss_weight: float = 1.0
+    critic_l1_loss_weight: float = 0.01
+    critic_interpolation_loss_weight: float = 1.0
+    base_dir: Path = DEFAULT_ETOPO_BASE_DIR
+    refiner_path: Path | None = None
+    patch_mean_pdf_path: Path | None = None
     inverse_pdf_weight_central_fraction: float = 0.95
     inverse_pdf_weight_cap_stddevs: float = 5.0
     log_every_steps: int = 100
@@ -97,8 +83,8 @@ class ZnUpscalerConfig:
     run_dir: Path = field(init=False)
     model_dir: Path = DEFAULT_MODELS_DIR / "zn_map_upscaler"
     maps_dir: Path = DEFAULT_DATA_DIR / "maps"
-    analysis_dir: Path = DEFAULT_DATA_DIR / "analysis"
-    # Candidate count for both predecessor maps and real ETOPO patches.
+    analysis_dir: Path = DEFAULT_DATA_DIR / "stats"
+    # Candidate count for predecessor maps.
     input_maps_per_batch: int = 8_192 * 2
     # Selected patches per population, shared by generator and critic training.
     patches_per_batch: int = 512
@@ -111,6 +97,18 @@ class ZnUpscalerConfig:
     z0_minimum_noise_size: int = Z0_MINIMUM_NOISE_SIZE
 
     def __post_init__(self) -> None:
+        if not 1 <= self.z_level <= len(Z_LEVEL_CONFIGS):
+            raise ValueError(f"z_level must be in 1..{len(Z_LEVEL_CONFIGS)}, got {self.z_level}")
+        if self.refiner_path is None:
+            object.__setattr__(self, "refiner_path", self.model_dir.parent
+                               / "stochastic_patch_refiner" / f"z{self.dataset_z_level}" / "latest/generator.pt")
+        if min(self.generator_hyperplane_loss_weight, self.generator_parent_mean_loss_weight,
+               self.critic_center_loss_weight, self.critic_l1_loss_weight) < 0:
+            raise ValueError("Loss weights must be nonnegative")
+        if not math.isfinite(self.critic_interpolation_loss_weight) or self.critic_interpolation_loss_weight < 0:
+            raise ValueError("critic_interpolation_loss_weight must be nonnegative and finite")
+        if self.patch_mean_pdf_path is None:
+            object.__setattr__(self, "patch_mean_pdf_path", self.analysis_dir / f"z{self.z_level}" / "patch_mean_pdf.pt")
         if self.input_map_loading_workers <= 0:
             raise ValueError("input_map_loading_workers must be positive")
         if self.critic_extreme_patch_count <= 0:
@@ -128,19 +126,8 @@ class ZnUpscalerConfig:
                 raise ValueError("profile wait/warmup steps must be non-negative and active steps positive")
             if self.num_steps < self.profile_total_steps:
                 raise ValueError("num_steps must cover the complete profiling window")
-        if not 1 <= self.z_level <= len(Z_LEVEL_CONFIGS):
-            raise ValueError(f"z_level must be in 1..{len(Z_LEVEL_CONFIGS)}, got {self.z_level}")
-        if self.real_dataset_z_level is not None:
-            if self.real_dataset_z_level not in range(1, SYNTHETIC_SOURCE_Z_LEVEL + 1):
-                raise ValueError(
-                    f"real_dataset_z_level must be an existing ETOPO level in 1..{SYNTHETIC_SOURCE_Z_LEVEL}"
-                )
-            if not self.super_scaler and self.real_dataset_z_level != self.z_level:
-                raise ValueError("real_dataset_z_level override requires super_scaler")
-            if self.super_scaler and self.real_dataset_z_level != SYNTHETIC_SOURCE_Z_LEVEL:
-                raise ValueError(f"super scaler real_dataset_z_level must be {SYNTHETIC_SOURCE_Z_LEVEL}")
         if self.patch_size % 2:
-            raise ValueError("real dataset patch size must be even")
+            raise ValueError("target patch size must be even")
         if (
                 self.input_maps_per_batch <= 0
                 or self.input_map_total_samples <= 0
@@ -170,21 +157,15 @@ class ZnUpscalerConfig:
 
     @property
     def patch_size(self) -> int:
-        return PATCH_SIZES[self.real_z_level]
-
-    @property
-    def real_z_level(self) -> int:
-        if self.real_dataset_z_level is not None:
-            return self.real_dataset_z_level
-        return self.level_config.real_z_level
+        return PATCH_SIZES[self.z_level]
 
     @property
     def super_scaler(self) -> bool:
         return self.level_config.super_scaler
 
     @property
-    def stats_z_level(self) -> int:
-        return self.z_level
+    def dataset_z_level(self) -> int:
+        return min(self.z_level, 10)
 
     @property
     def level_name(self) -> str:
@@ -207,19 +188,8 @@ class ZnUpscalerConfig:
         return self.patch_size // 2 + 1
 
     @property
-    def residual_limits(self) -> tuple[float, float]:
-        stats = UPSCALE_STATS[self.stats_z_level]
-        return stats.dataset_minimum_raw_residual, stats.dataset_maximum_raw_residual
-
-    @property
-    def model_layer_channels(self) -> tuple[int, ...]:
-        return self.level_config.model_layer_channels
-
-    @property
     def critic_layer_specs(self) -> str:
-        if self.super_scaler:
-            return Z_LEVEL_CONFIGS[self.real_z_level - 1].critic_layer_specs
-        return self.level_config.critic_layer_specs
+        return CRITIC_LAYER_SPECS_BY_PATCH_SIZE[self.patch_size]
 
     @property
     def model_run_dir(self) -> Path:
@@ -238,12 +208,8 @@ class ZnUpscalerConfig:
         return self.model_run_dir / ONNX_FILENAME
 
     @property
-    def patch_mean_pdf_path(self) -> Path:
-        return self.analysis_dir / f"z{self.real_z_level}_patch_mean_pdf.pt"
-
-    @property
     def input_map_patch_mean_pdf_path(self) -> Path:
-        return self.analysis_dir / f"{self.level_name}_input_map_patch_mean_pdf.pt"
+        return self.analysis_dir / f"z{self.z_level}" / f"{self.level_name}_input_map_patch_mean_pdf.pt"
 
     @property
     def predecessor_model_paths(self) -> tuple[Path, ...]:

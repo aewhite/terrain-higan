@@ -147,11 +147,10 @@
                 <span>Height above ground</span><strong id="walk-ground">--</strong
                 ><span>Mouse steering</span><strong id="walk-mouse">Bound</strong>
               </div>
-              <button id="export-scene" type="button" disabled>Export terrain GLB</button>
               <p>
                 WASD / arrows move · release keys to stop · mouse looks and steers · click the view
                 to free/bind mouse · wheel changes speed · Space pauses · 2 m eye height · 50 m/s
-                max · z14s near entry · 20 km walking area · elevation-aware spherical horizon
+                max · z20 near entry · 20 km walking area · elevation-aware spherical horizon
               </p>
             </div>
           </details>
@@ -233,7 +232,7 @@
       </table>
       <p class="globe-help">
         An Earth-sized generated planet. Enter Walk below 20 km above sea level. The complete scene
-        is prepared in all directions before movement begins, with z14s detail near the entry point
+        is prepared in all directions before movement begins, with z20s detail near the entry point
         and progressively coarser terrain across the 20 km walking area and distant scenery.
         Visibility uses spherical Earth geometry, including both your elevation above sea level and
         each terrain feature's elevation, without atmospheric refraction. The camera stays 2 m above
@@ -242,10 +241,9 @@
         steers; click the view to free or bind mouse steering. Looking up/down does not change
         height. Wheel and +/− change speed. Space pauses or resumes controls; Escape pauses.
         Movement stops 20 km from the starting spot. Exit and re-enter to prepare another area.
-        Export terrain GLB downloads the detailed 20 km area in local meter coordinates, including
-        complete boundary tiles but excluding the distant backdrop. Exiting walk restores orbit
-        clearance above water or terrain. Distances follow great circles and ignore terrain height.
-        Elevation reports the generated seabed beneath water. Statistics sample the visible surface.
+        Exiting walk restores orbit clearance above water or terrain. Distances follow great circles
+        and ignore terrain height. Elevation reports the generated seabed beneath water. Statistics
+        sample the visible surface.
       </p>
     </dialog>
     <script>
@@ -276,7 +274,6 @@
         await import("./globe-renderer.js?bundle=" + bundle);
         await import("./globe-walk.js?bundle=" + bundle);
         await import("./walk-minimap.js?bundle=" + bundle);
-        await import("./globe-export.js?bundle=" + bundle);
         await import("./globe-app.js?bundle=" + bundle);
       })().catch((error) => {
         const progress = document.getElementById("render-progress");

@@ -14,21 +14,29 @@ async function main() {
   const [group = "unit", ...selectedNames] = positionals;
   const { defaultWeightsDir, resolvePath } = demoRequire("./project-paths.cjs");
   const weightsDir = resolvePath(values["weights-dir"] || defaultWeightsDir);
-  const groups = group === "all" ? ["unit", "integration", "models", "browser"] : [group];
+  const functional = ["unit", "integration", "models"];
+  const groups =
+    group === "all"
+      ? [...functional, "browser", "performance"]
+      : group === "functional"
+        ? functional
+        : [group];
   for (const name of groups)
-    if (!["unit", "integration", "models", "browser"].includes(name))
+    if (![...functional, "browser", "performance"].includes(name))
       throw new Error(`Unknown test group: ${name}`);
   const files = groups
     .flatMap((name) =>
-      fs
-        .readdirSync(path.join(__dirname, name))
-        .filter((file) => file.startsWith("test-") && file.endsWith(".cjs"))
-        .sort()
-        .map((file) => path.join(__dirname, name, file)),
+      name === "performance"
+        ? [{ file: path.join(__dirname, "unit", "test-globe-renderer.cjs"), benchmark: true }]
+        : fs
+            .readdirSync(path.join(__dirname, name))
+            .filter((file) => file.startsWith("test-") && file.endsWith(".cjs"))
+            .sort()
+            .map((file) => ({ file: path.join(__dirname, name, file), benchmark: false })),
     )
-    .filter((file) => !selectedNames.length || selectedNames.includes(path.basename(file)));
+    .filter(({ file }) => !selectedNames.length || selectedNames.includes(path.basename(file)));
   for (const name of selectedNames)
-    if (!files.some((file) => path.basename(file) === name))
+    if (!files.some(({ file }) => path.basename(file) === name))
       throw new Error(`No ${group} test named ${name}`);
   if (groups.includes("models") || groups.includes("browser"))
     demoRequire("./sync-models.cjs").checkModels(weightsDir);
@@ -59,11 +67,13 @@ async function main() {
       env.DEMO_URL = `http://127.0.0.1:${port}/src/terrain_higan/demos/web/`;
     }
     const failures = [];
-    for (const file of files) {
-      console.log(`\nRunning ${path.relative(__dirname, file)}`);
-      const result = spawnSync(process.execPath, [file], { cwd: demoDir, env, stdio: "inherit" });
+    for (const { file, benchmark } of files) {
+      const name = path.relative(__dirname, file) + (benchmark ? " --benchmark" : "");
+      console.log(`\nRunning ${name}`);
+      const args = benchmark ? [file, "--benchmark"] : [file];
+      const result = spawnSync(process.execPath, args, { cwd: demoDir, env, stdio: "inherit" });
       if (result.error) throw result.error;
-      if (result.status !== 0) failures.push(path.relative(__dirname, file));
+      if (result.status !== 0) failures.push(name);
     }
     console.log(`\n${files.length - failures.length}/${files.length} web test scripts passed`);
     if (failures.length) {

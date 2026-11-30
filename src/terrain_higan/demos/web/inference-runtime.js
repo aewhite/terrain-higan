@@ -115,6 +115,7 @@
         throw new Error(
           `Inference provider changed for ${model.name}; reload to rebuild terrain consistently`,
         );
+      const calibration = await this.runtime.elevationNormalization();
       const feeds = Object.fromEntries(
         Object.entries(inputs).map(([name, input]) => {
           if (jobs.length === 1) return [name, this.runtime.tensor(input.data, input.dims)];
@@ -125,9 +126,22 @@
           return [name, this.runtime.tensor(values, [jobs.length, ...input.dims.slice(1)])];
         }),
       );
+      // Region and globe caches store meters; ONNX tensors use the shared z0-normalized units.
+      if (feeds.input_map) {
+        const input = feeds.input_map;
+        feeds.input_map = this.runtime.tensor(
+          Float32Array.from(input.data, (value) => (value - calibration.mean) / calibration.std),
+          input.dims,
+        );
+      }
       this.metrics.maxParallelRuns = 1;
+
       const output = await this.runtime.run(loaded, feeds);
+      const elevation = output.elevation_normalized;
+      for (let index = 0; index < elevation.data.length; index++)
+        elevation.data[index] = elevation.data[index] * calibration.std + calibration.mean;
       this.metrics.inferenceBlocks += jobs.length;
+
       this.metrics.maxBatchSize = Math.max(this.metrics.maxBatchSize, jobs.length);
       if (jobs.length > 1) this.metrics.batchedRuns++;
       // Leave GPU time for drawing when the page reports slow frames. WASM
@@ -136,16 +150,16 @@
         await new Promise((resolve) => setTimeout(resolve, this.delayMs));
       this.providers.set(model.name, loaded.provider);
       if (jobs.length === 1) return [{ ...output, model: model.name, provider: loaded.provider }];
-      const elevation = output.elevation_normalized;
-      if (elevation.dims[0] !== jobs.length)
+      const meterElevation = output.elevation_normalized;
+      if (meterElevation.dims[0] !== jobs.length)
         throw new Error("Batched model returned an unexpected batch dimension");
-      const count = elevation.data.length / jobs.length;
+      const count = meterElevation.data.length / jobs.length;
       return jobs.map((_, index) => ({
         model: model.name,
         provider: loaded.provider,
         elevation_normalized: {
-          dims: [1, ...elevation.dims.slice(1)],
-          data: elevation.data.slice(index * count, (index + 1) * count),
+          dims: [1, ...meterElevation.dims.slice(1)],
+          data: meterElevation.data.slice(index * count, (index + 1) * count),
         },
       }));
     }

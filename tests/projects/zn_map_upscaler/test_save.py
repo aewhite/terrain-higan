@@ -1,60 +1,74 @@
-from pathlib import Path
-from tempfile import TemporaryDirectory
-import unittest
+"""Upscaler checkpoints carry the complete architecture and calibrated frequency."""
 
+import json
+
+import pytest
 import torch
 from safetensors.torch import save_file
 
+from tests.fixtures.upscaler_calibration import TEST_UPSCALER_CALIBRATION
+
 from terrain_higan.projects.zn_map_upscaler.models import ZnUpscalerModel
-from terrain_higan.projects.zn_map_upscaler.save import load_zn_map_upscaler
+from terrain_higan.projects.zn_map_upscaler.save import load_zn_map_upscaler, upscaler_layers
 
 
-def _model() -> ZnUpscalerModel:
-    return ZnUpscalerModel(z_level=1, layer_channels=(8, 8, 4, 2)).eval()
+def test_current_checkpoint_round_trip(tmp_path):
+    from terrain_higan.inference.weights import load_upscaler
 
+    model = ZnUpscalerModel(
+        layer_specs="c8/k5 c4/k3/d2 c3/k5 c1/k3",
+        calibration=TEST_UPSCALER_CALIBRATION,
+    ).eval()
+    with torch.no_grad():
+        model.log_pixel_step.fill_(-3.0)
+    path = tmp_path / "renamed.safetensors"
+    metadata = {
+        "layers": json.dumps(upscaler_layers(model)),
+    }
+    save_file(model.state_dict(), path, metadata=metadata)
 
-def _assert_matches_saved_model(
-    loaded_model: ZnUpscalerModel,
-    model: ZnUpscalerModel,
-) -> None:
-    assert loaded_model.training is False
-    assert loaded_model.state_dict().keys() == model.state_dict().keys()
+    loaded = load_zn_map_upscaler(path)
+    assert not loaded.training
+    assert upscaler_layers(loaded) == upscaler_layers(model)
+    torch.testing.assert_close(loaded.log_pixel_step, model.log_pixel_step)
     for name, tensor in model.state_dict().items():
-        assert torch.equal(loaded_model.state_dict()[name], tensor)
+        torch.testing.assert_close(loaded.state_dict()[name], tensor, rtol=0, atol=0)
+    parents = torch.randn(2, 1, 13, 15) * 0.01
+    noise = torch.randn(2, 4, 13, 15)
+    torch.testing.assert_close(loaded(parents, noise), model(parents, noise), rtol=0, atol=0)
+    inference = load_upscaler(path)
+    torch.testing.assert_close(inference(parents, noise), model(parents, noise),
+                               rtol=0, atol=1e-6)
 
 
-class UpscalerCheckpointTest(unittest.TestCase):
-    def test_current_topology_in_pt_format(self) -> None:
-        with TemporaryDirectory() as directory:
-            model = _model()
-            model_path = Path(directory) / "z1/latest/upscaler.safetensors"
-            model_path.parent.mkdir(parents=True)
-            torch.save(model.state_dict(), model_path.with_suffix(".pt"))
+def test_checkpoint_requires_model_metadata(tmp_path):
+    from terrain_higan.inference.weights import load_upscaler
 
-            loaded_model = load_zn_map_upscaler(model_path)
+    model = ZnUpscalerModel(layer_specs="c8/k5 c4/k3/d2 c2/k5 c1/k3", calibration=TEST_UPSCALER_CALIBRATION)
+    path = tmp_path / "upscaler.safetensors"
+    save_file(model.state_dict(), path, metadata={})
+    with pytest.raises(KeyError, match="layers"):
+        load_zn_map_upscaler(path)
+    with pytest.raises(ValueError, match="Re-export the checkpoint"):
+        load_upscaler(path)
 
-            _assert_matches_saved_model(loaded_model, model)
 
-    def test_current_safetensors_round_trip(self) -> None:
-        with TemporaryDirectory() as directory:
-            model = _model()
-            model_path = Path(directory) / "z1/latest/upscaler.safetensors"
-            model_path.parent.mkdir(parents=True)
-            save_file(model.state_dict(), model_path)
+def test_checkpoint_uses_shared_z0_units_without_dataset_files(tmp_path, monkeypatch):
+    from terrain_higan import dataset_stats
+    from terrain_higan.inference.weights import load_upscaler
 
-            loaded_model = load_zn_map_upscaler(model_path)
-
-            _assert_matches_saved_model(loaded_model, model)
-            parents = torch.randn(2, 1, 13, 15) * 0.01
-            noise = torch.randn(2, 4, 13, 15)
-            torch.testing.assert_close(loaded_model(parents, noise), model(parents, noise), rtol=0, atol=0)
-
-    def test_obsolete_topology_is_rejected(self) -> None:
-        with TemporaryDirectory() as directory:
-            state_dict = _model().state_dict()
-            state_dict["_network.0.4.weight"] = state_dict.pop("_network.0.5.weight")
-            state_dict["_network.0.6.weight"] = state_dict.pop("_network.0.7.weight")
-            model_path = Path(directory) / "upscaler.safetensors"
-            save_file(state_dict, model_path)
-            with self.assertRaisesRegex(ValueError, "current upscaler layer spec"):
-                load_zn_map_upscaler(model_path, z_level=1)
+    monkeypatch.setattr(dataset_stats, "DEFAULT_STATS_DIR", tmp_path / "no-dataset")
+    dataset_stats.load_dataset_stats.cache_clear()
+    model = ZnUpscalerModel(layer_specs="c8/k5 c4/k3/d2 c2/k5 c1/k3", calibration=TEST_UPSCALER_CALIBRATION).eval()
+    for parameter in model._network.parameters():
+        parameter.data.zero_()
+    parent = torch.full((1, 1, 13, 13), 1.0)  # Same z0-normalized units at every level.
+    noise = torch.zeros(1, 4, 13, 13)
+    path = tmp_path / "upscaler.safetensors"
+    save_file(model.state_dict(), path, metadata={
+        "layers": json.dumps(upscaler_layers(model)),
+    })
+    loaded = load_zn_map_upscaler(path)
+    inference = load_upscaler(path)
+    torch.testing.assert_close(loaded(parent, noise), torch.ones(1, 1, 10, 10), rtol=0, atol=0)
+    torch.testing.assert_close(inference(parent, noise), loaded(parent, noise))

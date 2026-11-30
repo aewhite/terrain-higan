@@ -1,8 +1,32 @@
+import numpy as np
 import torch
 import pytest
 
+from terrain_higan import constants
+from terrain_higan.dataset_stats import load_elevation_normalization
+from terrain_higan.etopo import normalization
 from terrain_higan.inference.noise import normal_field, upscaler_noise
+from terrain_higan.inference import units
 from terrain_higan.inference.units import meters_per_pixel
+
+
+def test_training_and_inference_share_elevation_calibration() -> None:
+    assert normalization.TERRAIN_STATS is constants.TERRAIN_STATS
+    training_calibration = load_elevation_normalization()
+    inference_calibration = units.ElevationNormalization(training_calibration.mean_m, training_calibration.std_m)
+    for values in (
+        -1234.5,
+        np.array([-10000., 0., 8000.], dtype=np.float64),
+        torch.tensor([-10000., 0., 8000.], dtype=torch.float64),
+    ):
+        training_values = normalization.normalize_elevation(values)
+        inference_values = units.normalize_elevation(values, inference_calibration)
+        if isinstance(values, torch.Tensor):
+            torch.testing.assert_close(inference_values, training_values, rtol=0, atol=0)
+            torch.testing.assert_close(units.denormalize_elevation(inference_values, inference_calibration), values, rtol=0, atol=1e-10)
+        else:
+            np.testing.assert_allclose(inference_values, training_values, rtol=0, atol=0)
+            np.testing.assert_allclose(units.denormalize_elevation(inference_values, inference_calibration), values, rtol=0, atol=1e-10)
 
 
 def test_meters_per_pixel_supports_the_full_requested_range() -> None:

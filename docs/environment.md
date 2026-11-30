@@ -22,7 +22,7 @@ work from any working directory after an editable install:
 | Weight-sync source argument | `data/models/` under the checkout                                        |
 
 Datasets are under `<data>/datasets/etopo2022/15s/`, generated training maps under
-`<data>/maps/`, and PDF/statistics analysis under `<data>/analysis/`. Model files
+`<data>/maps/`, training calibration under `<data>/stats/zN/`, and research reports under `<data>/analysis/`. Model files
 use the `z0_generator/latest/` and `zn_map_upscaler/zN/latest/` layouts.
 Raw data, weights, logs, generated browser assets, and local overrides are ignored
 by Git. Supply the raw ETOPO VRT and its referenced rasters before preprocessing;
@@ -63,11 +63,14 @@ it in source syncs. Restart Python processes after editing settings.
 
 ## Data and training
 
+Offline reports and evaluation commands are listed in the [research guide](research.md).
+
 ```sh
 python -m terrain_higan.etopo.process_etopo --workers 2 --prefetch-factor 2
-python -m terrain_higan.etopo.analyze_patches --device cpu --batch-size 256
+python -m terrain_higan.etopo.generate_dataset_stats 0
+python -m terrain_higan.etopo.generate_dataset_stats 1
 python -m terrain_higan.projects.z0_generator.train --device cuda:0
-python -m terrain_higan.projects.zn_map_upscaler.train --z-level 1 --device cuda:0
+python -m terrain_higan.projects.zn_map_upscaler.train --z-level 1 --device cuda:0 --critic-interpolation-loss-weight 0
 ```
 
 Preprocessing accepts `--vrt`, `--base-dir`, `--runs-dir`, `--device`, `--workers`,
@@ -82,16 +85,29 @@ Dataset maintenance scripts accept `--base-dir` and share the same dataset root.
 
 The training shard reader requires exactly one DataLoader worker and uses CUDA
 prefetching.
-Z0 exposes `--generated-size` to control generated-field/batch memory and
-`--num-steps`. Upscaler training exposes `--input-maps-per-batch`, `--patches-per-batch`,
+Z0 uses capped inverse-PDF selection from ETOPO shards. It requires the
+generated z0 stats and mean PDF under `<data>/stats/z0/`.
+See the [z0 training README](../src/terrain_higan/projects/z0_generator/README.md)
+for source-artifact overrides. Z0 exposes `--generated-size`,
+`--generated-images-per-batch`, and `--patches-per-batch` to control field memory
+and crop density, plus `--num-steps`. Defaults use four fields with 256 crops
+each and 1,024 reference patches; each population must have at least 1,024 patches.
+Upscaler training exposes `--input-maps-per-batch`, `--patches-per-batch`,
 `--input-map-loading-workers`, `--input-map-generation-batch-size`, `--num-steps`,
 and profiling options. Map batch counts must satisfy config
-divisibility constraints. `--input-maps-per-batch` controls both predecessor-map
-and real-patch candidate counts (default 16,384). `--patches-per-batch` selects
-512 examples from each population for generator and critic training and must
+divisibility constraints. `--input-maps-per-batch` controls predecessor-map candidate counts (default 16,384). `--patches-per-batch` selects
+512 input maps by default and produces one generated patch per map; it must
 not exceed the candidate count. Defaults are two loading workers and separate
 post-training map-generation batches of 512; smaller GPUs may require smaller values.
-Analysis and map generation also expose batch-size and device options.
+At z1–z10, training selects references from ETOPO shards using the matching
+zN patch-mean PDF. The default critic interpolation loss uses a matching
+stochastic refiner checkpoint. Set `--critic-interpolation-loss-weight 0` in a
+single-level run to train without that loss, as in the example above.
+At z11–z20, training uses unblurred references from the frozen z10 refiner for
+calibration and training.
+See the [upscaler README](../src/terrain_higan/projects/zn_map_upscaler/README.md)
+for artifact overrides and objectives. Analysis and map generation also expose
+batch-size and device options.
 
 ## Weights and standalone inference
 
@@ -177,3 +193,58 @@ existing server; otherwise the browser test runner starts a loopback server on
 exports; run `npm run sync-models` first. Diagnostics default to the local demo
 URL and write screenshots under `runs/diagnostics/` beneath the checkout. Pass
 `--runs-dir` to choose another diagnostics output root.
+
+## Dataset training calibration
+
+Build z0 and physical-level calibration for training and for analyses that use
+fitted dataset statistics:
+
+```sh
+python -m terrain_higan.etopo.generate_dataset_stats 0
+```
+
+The Python entry point is
+`terrain_higan.etopo.generate_dataset_stats.generate_dataset_stats(z)`.
+It replaces `<data>/stats/zN/stats.json` and `patch_mean_pdf.pt` in one call.
+Stats generation uses CUDA when available,
+population moments and bounds, divisor fitting, and PDF construction. It uses
+float64 tensors for calibration. Select a device with `--device cuda:0` or
+`--device cpu`, or pass `device="cuda:0"` to the Python entry point.
+Shard reads and uniform sample selection remain on the CPU. DCT transforms run
+in batches; the two sampled calibration populations stay on the selected device
+(about 3.2 GB total for two million 10×10 patches), with divisor temporaries
+processed in chunks.
+The data root follows `DATA_DIR` in the local override file. Physical levels
+read their configured patch shards. To analyze z11–z20, first materialize the
+predecessor maps and train the stochastic patch refiner at z10. The stats command
+samples 5×5 parent crops and uses the frozen refiner to generate references.
+Use `--maps-dir` or `--refiner-path` to override those inputs.
+
+Stats format version 3 adds full-scan patch-deviation bounds for responsive
+clipping. Regenerate all stats and retrain/re-export models when migrating from
+learned soft clipping. Bounds are fixed during training.
+
+Counts, pixel-weighted population mean/std, pixel bounds, patch-deviation bounds, and residual bounds
+use every patch, including the final partial batch. Divisors and the smoothed
+patch-mean PDF use a deterministic uniform sample of up to 2,000,000 patches.
+Divisors calibrate the population standard deviation of asinh-transformed values
+to one. Z0 residuals are deviations from each patch mean; other levels measure
+residuals against the nearest-upsampled pooled target. For z11–z20, the frozen z10 stochastic patch refiner produces 10×10 targets.
+Residual analysis compares each target with its nearest-upsampled 5×5 parent.
+
+All levels use z0's elevation mean/std for normalization. Per-level files retain
+their observed meter-space mean/std as dataset summaries; their bounds, divisors,
+and PDFs are computed in shared z0-normalized units. Upscalers accept and emit
+these same units, so predecessor maps and conditioning means pass through without
+inter-level conversion. If z0 stats are missing, `generate_dataset_stats(z)` builds z0 first from its
+shards. Existing stats must use the current format; regenerate them explicitly
+when changing calibration or model bounds.
+
+After changing z0 calibration, regenerate all level stats, rebuild predecessor map
+pools, retrain, and re-export the chain. This rebuild is also required when moving
+from per-level normalization to shared z0 normalization. Normalization APIs need only the values:
+`normalize_elevation(values)` and `denormalize_elevation(values)`. Exports capture
+the shared calibration for inference; weight bundles must use the same z0
+normalization throughout. Static hyperplane files are no longer used: training
+samples and calibrates projections from each real batch. `analyze_patches` remains
+a separate research/reporting workflow.

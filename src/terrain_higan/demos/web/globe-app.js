@@ -5,7 +5,6 @@
     GlobeTileController,
     GlobeWalk,
     WalkMinimap,
-    downloadWalkingScene,
     WALK_CEILING,
     WALK_MAX_SPEED,
     RADIUS,
@@ -37,8 +36,7 @@
     statsTimer = 0,
     urlTimer = 0,
     hudUpdated = 0,
-    hudStatus = "",
-    exporting = false;
+    hudStatus = "";
   let pointer = null,
     pointerDown = null,
     measurementStart = null,
@@ -237,8 +235,6 @@
     element("walk-speed").value = walk.requestedSpeed;
     element("pause-walk").textContent = walk.paused ? "Resume" : "Pause";
     element("pause-walk").disabled = !walk.prepared;
-    element("export-scene").disabled = !walk.prepared || exporting;
-    element("export-scene").textContent = exporting ? "Exporting…" : "Export terrain GLB";
     document.body.classList.toggle("walk-active", walk.active);
     Object.assign(canvas.dataset, {
       walk: walk.active,
@@ -378,20 +374,6 @@
       Math.min(WALK_MAX_SPEED, Number(element("walk-speed").value)),
     );
     queueView();
-  });
-  element("export-scene").addEventListener("click", async () => {
-    walk.pause();
-    exporting = true;
-    queueView();
-    try {
-      await downloadWalkingScene(walk);
-    } catch (error) {
-      element("export-scene").title = error.message;
-      showStatus("Export failed", "failed", error.message);
-    } finally {
-      exporting = false;
-      queueView();
-    }
   });
   const startWorker = () => {
     initialGlobeReady = false;

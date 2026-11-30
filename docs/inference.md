@@ -16,7 +16,7 @@ meters = denormalize_elevation(normalized)
 
 Coordinates are integer pixel coordinates in an unbounded planar field. `x` increases to the right and `y` increases downward. A request always returns a CPU float32 tensor shaped `(batch, 1, height, width)` with normalized elevations. Use `denormalize_elevation()` for meters.
 
-The horizontal resolution is 512 meters per pixel at z10, one meter per pixel at z19, and 0.5 meters per pixel at z20. z11 through z20 use their corresponding super-level checkpoints, matching the web demo. Super-level inference uses the z10 residual scale and clipping statistics used during training.
+The horizontal resolution is 512 meters per pixel at z10, one meter per pixel at z19, and 0.5 meters per pixel at z20. z11 through z20 use their corresponding super-level checkpoints, matching the web demo. Each zoom uses its own residual scale and clipping statistics from `terrain_higan.constants`, the same calibration table used by training.
 
 Release wheels load and verify their bundled default weights. In a source checkout, defaults are discovered from `.local/weights` under the project root. Pass `weights_dir=` to `TerrainWorld.from_default_weights()` or `--weights-dir` to the image CLI to choose another directory; relative arguments use the calling working directory. Use `TerrainWorld.from_weights()` to supply checkpoint paths individually. Tile results are cache-backed and read-only by convention; call `.clone()` before modifying one.
 

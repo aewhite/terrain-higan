@@ -1,21 +1,63 @@
 from __future__ import annotations
 
 import copy
+import json
+from dataclasses import asdict
 from pathlib import Path
 from uuid import uuid4
 
 import torch
+from torch import nn
+from safetensors import safe_open
 from safetensors.torch import load_file, save_file
 
+from terrain_higan.dataset_stats import ElevationNormalization, load_elevation_normalization
 from terrain_higan.projects.zn_map_upscaler.config import (
     MODEL_FILENAME,
     ONNX_FILENAME,
     PT2_FILENAME,
-    Z_LEVEL_CONFIGS,
     ZnUpscalerConfig,
 )
-from terrain_higan.models.upscaling import upscaler_convolution_weights
-from terrain_higan.projects.zn_map_upscaler.models import ZnUpscalerModel
+from terrain_higan.projects.zn_map_upscaler.models import FineGridUpscalerNetwork, UpscalerCalibration, ZnUpscalerModel
+from terrain_higan.training.latest import update_latest_symlink
+from terrain_higan.training.patch_calibration import ValueRange
+
+
+def upscaler_layers(model: ZnUpscalerModel) -> list[dict]:
+    """Describe the instantiated layers using PyTorch layer names and arguments."""
+    layers = []
+    for layer in model._network:
+        layer_type = type(layer)
+        if layer_type is nn.Conv2d:
+            attributes = ("in_channels", "out_channels", "kernel_size", "stride", "padding",
+                          "dilation", "groups", "padding_mode")
+            options = {name: getattr(layer, name) for name in attributes}
+            options["bias"] = layer.bias is not None
+        elif layer_type is nn.LeakyReLU:
+            options = {"negative_slope": layer.negative_slope, "inplace": layer.inplace}
+        else:
+            raise ValueError(f"Cannot export upscaler layer {layer_type.__name__}")
+        layers.append({"type": layer_type.__name__, "options": options})
+    return layers
+
+
+def _write_upscaler_checkpoint(model: ZnUpscalerModel, path: Path, **metadata: str) -> None:
+    state_dict = {name: tensor.cpu() for name, tensor in model.state_dict().items()}
+    save_file(state_dict, path, metadata={
+        "layers": json.dumps(upscaler_layers(model)),
+        **metadata,
+    })
+
+
+def save_zn_map_upscaler_checkpoint(
+    model: ZnUpscalerModel, path: Path, step: int, score: float,
+) -> None:
+    temporary_path = _temporary_path(path)
+    try:
+        _write_upscaler_checkpoint(model, temporary_path, step=str(step), parent_mean_mse=str(score))
+        temporary_path.replace(path)
+    finally:
+        _remove_if_exists(temporary_path)
 
 
 def save_zn_map_upscaler(
@@ -24,19 +66,22 @@ def save_zn_map_upscaler(
         *,
         output_dir: Path | None = None,
         update_latest: bool = True,
+        elevation_normalization: ElevationNormalization | None = None,
 ) -> tuple[Path, Path, Path]:
     if output_dir is None:
         output_dir = config.model_run_dir
     elif update_latest:
         raise ValueError("update_latest requires the configured model_run_dir")
 
+    # The web bundle consumes the shared elevation calibration from the sidecar.
+    if elevation_normalization is None:
+        elevation_normalization = load_elevation_normalization()
     output_dir.mkdir(parents=True, exist_ok=True)
     model_path = output_dir / MODEL_FILENAME
     pt2_path = output_dir / PT2_FILENAME
     onnx_path = output_dir / ONNX_FILENAME
-    temporary_model_path = _temporary_path(model_path)
-    temporary_pt2_path = _temporary_path(pt2_path)
-    temporary_onnx_path = _temporary_path(onnx_path)
+    paths = (model_path, pt2_path, onnx_path)
+    temporary = {path: _temporary_path(path) for path in paths}
     try:
         export_model = copy.deepcopy(model).to("cpu").eval()
         example_input_map = torch.randn(2, 1, 32, 32, dtype=torch.float32)
@@ -50,9 +95,7 @@ def save_zn_map_upscaler(
         }
         with torch.inference_mode():
             exported_program = torch.export.export(
-                export_model,
-                (example_input_map, example_noise),
-                dynamic_shapes=dynamic_shapes,
+                export_model, (example_input_map, example_noise), dynamic_shapes=dynamic_shapes,
             )
             onnx_program = torch.onnx.export(
                 exported_program,
@@ -64,74 +107,40 @@ def save_zn_map_upscaler(
             )
         if onnx_program is None:
             raise RuntimeError("ONNX export did not produce a program")
-        save_file(export_model.state_dict(), temporary_model_path)
-        torch.export.save(exported_program, temporary_pt2_path)
-        onnx_program.save(temporary_onnx_path)
-        temporary_model_path.replace(model_path)
-        temporary_pt2_path.replace(pt2_path)
-        temporary_onnx_path.replace(onnx_path)
+        _write_upscaler_checkpoint(export_model, temporary[model_path])
+        torch.export.save(exported_program, temporary[pt2_path])
+        onnx_program.save(temporary[onnx_path])
+        (output_dir / "dataset_stats.json").write_text(json.dumps({
+            "format_version": 5, "normalization": asdict(elevation_normalization),
+        }, indent=2) + "\n")
+        for path, temporary_path in temporary.items():
+            temporary_path.replace(path)
     finally:
-        for path in (temporary_model_path, temporary_pt2_path, temporary_onnx_path):
+        for path in temporary.values():
             _remove_if_exists(path)
 
     if update_latest:
-        _update_latest_symlink(config.model_dir / config.level_name, output_dir)
+        update_latest_symlink(config.model_dir / config.level_name, output_dir)
     return model_path, pt2_path, onnx_path
 
 
-def load_zn_map_upscaler(
-        model_path: Path,
-        *,
-        z_level: int | None = None,
-        layer_channels: tuple[int, ...] | None = None,
-) -> ZnUpscalerModel:
-    resolved_model_path = _resolve_model_path(model_path)
-    if resolved_model_path.suffix == ".safetensors":
-        state_dict = load_file(resolved_model_path, device="cpu")
-    else:
-        state_dict = torch.load(resolved_model_path, map_location="cpu", weights_only=True)
-    if z_level is None:
-        z_level = _stats_z_level_from_model_path(model_path)
-    if layer_channels is None:
-        layer_channels = _layer_channels_from_state_dict(state_dict)
-    model = ZnUpscalerModel(z_level=z_level, layer_channels=layer_channels)
+def load_zn_map_upscaler(model_path: Path) -> ZnUpscalerModel:
+    state_dict = load_file(model_path, device="cpu")
+    with safe_open(model_path, framework="pt", device="cpu") as checkpoint:
+        metadata = checkpoint.metadata()
+    layers = json.loads(metadata["layers"])
+    layer_types = {"Conv2d": nn.Conv2d, "LeakyReLU": nn.LeakyReLU}
+    network = FineGridUpscalerNetwork(*(layer_types[layer["type"]](**layer["options"]) for layer in layers))
+    calibration = UpscalerCalibration(
+        residual_vs=state_dict["output_response.vs"].item(),
+        residual_vh=state_dict["output_response.vh"].item(),
+        log_pixel_step=state_dict["log_pixel_step"].item(),
+        residual=ValueRange(state_dict["residual_clipper.min_x"].item(), state_dict["residual_clipper.max_x"].item()),
+        elevation=ValueRange(state_dict["global_clipper.min_x"].item(), state_dict["global_clipper.max_x"].item()),
+    )
+    model = ZnUpscalerModel(network, calibration=calibration)
     model.load_state_dict(state_dict)
     return model.eval()
-
-
-def _resolve_model_path(model_path: Path) -> Path:
-    if model_path.is_file() or model_path.suffix != ".safetensors":
-        return model_path
-
-    legacy_model_path = model_path.with_suffix(".pt")
-    if legacy_model_path.is_file():
-        return legacy_model_path
-    return model_path
-
-
-def _stats_z_level_from_model_path(model_path: Path) -> int:
-    label = model_path.parent.parent.name
-    for level in Z_LEVEL_CONFIGS:
-        if level.level_name == label:
-            return level.z_level
-    raise ValueError(
-        f"Cannot infer stats z level from {model_path}; pass z_level when loading this artifact"
-    )
-
-
-def _layer_channels_from_state_dict(state_dict: dict[str, torch.Tensor]) -> tuple[int, ...]:
-    return tuple(weight.shape[0] for weight in upscaler_convolution_weights(state_dict))
-
-
-def _update_latest_symlink(model_dir: Path, model_run_dir: Path) -> None:
-    latest_path = model_dir / "latest"
-    temporary_latest_path = _temporary_path(latest_path)
-    relative_target = model_run_dir.relative_to(model_dir)
-    try:
-        temporary_latest_path.symlink_to(relative_target, target_is_directory=True)
-        temporary_latest_path.replace(latest_path)
-    finally:
-        _remove_if_exists(temporary_latest_path)
 
 
 def _temporary_path(path: Path) -> Path:

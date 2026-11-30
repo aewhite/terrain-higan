@@ -44,8 +44,13 @@ const { performance } = require("node:perf_hooks");
     () => {},
     () => {},
   );
+  const benchmark = process.argv.includes("--benchmark");
   const timings = {};
   const time = (name, callback, count = 1) => {
+    if (!benchmark) {
+      for (let iteration = 0; iteration < Math.min(count, 2); iteration++) callback(iteration);
+      return;
+    }
     const start = performance.now();
     for (let iteration = 0; iteration < count; iteration++) callback(iteration);
     timings[name] = Number(((performance.now() - start) / count).toFixed(3));
@@ -110,7 +115,10 @@ const { performance } = require("node:perf_hooks");
     },
     30,
   );
-  assert.equal(Math.max(...controller.sequence.map((node) => node.depth)), 18);
+  assert.equal(
+    Math.max(...controller.sequence.map((node) => node.depth)),
+    globe.MAX_GLOBE_LEVEL - 2,
+  );
   const selectedDirection = renderer.camera.position.clone().normalize().toArray();
   assertCoverage();
   assert(controller.sequence.every((node) => node.depth === 0 || renderer.visible(node.bounds)));
@@ -230,19 +238,16 @@ const { performance } = require("node:perf_hooks");
   renderer.prepareView(tiles, 1235);
   assert.notEqual(renderer.terrainTiles, prepared, "tile changes invalidate the height index");
   const direction = selectedDirection;
-  assert.notEqual(
-    renderer.sample(direction, tiles),
-    null,
-    "sampling benchmark hits selected terrain",
-  );
-  time(
-    "sample1000Ms",
-    () => {
-      for (let count = 0; count < 1000; count++) renderer.sample(direction, tiles);
-    },
-    10,
-  );
-  console.log(JSON.stringify({ desiredTiles: tiles.length, timings }, null, 2));
+  assert.notEqual(renderer.sample(direction, tiles), null, "sample point hits selected terrain");
+  if (benchmark)
+    time(
+      "sample1000Ms",
+      () => {
+        for (let count = 0; count < 1000; count++) renderer.sample(direction, tiles);
+      },
+      10,
+    );
+  if (benchmark) console.log(JSON.stringify({ desiredTiles: tiles.length, timings }, null, 2));
 })().catch((error) => {
   console.error(error);
   process.exitCode = 1;

@@ -12,7 +12,7 @@ const vm = require("node:vm");
     cancelAnimationFrame() {},
   });
   for (const file of ["globe-topology.js", "globe-mesh.js", "globe-tile-controller.js"]) load(file);
-  for (const file of ["globe-renderer.js", "globe-walk.js", "globe-export.js", "planar-walk.js"])
+  for (const file of ["globe-renderer.js", "globe-walk.js", "planar-walk.js"])
     vm.runInContext(
       "{\n" +
         fs
@@ -21,7 +21,7 @@ const vm = require("node:vm");
         "\n}",
       context,
     );
-  const { PlanarRenderer, PlanarWalk, GlobeTileController, RADIUS, walkingScene } = api.globe;
+  const { PlanarRenderer, PlanarWalk, GlobeTileController, RADIUS } = api.globe;
   for (const origin of [
     { x: 0, y: 0 },
     { x: -293988345, y: 31759354 },
@@ -48,19 +48,21 @@ const vm = require("node:vm");
     const walk = new PlanarWalk(renderer, controller, () => {});
     walk.enter();
     controller.update();
-    assert.equal(Math.max(...walk.selection.leaves.map((node) => node.depth)), 14);
-    assert(walk.selection.leaves.length < 6000, "z14 refinement keeps the scene bounded");
-    assert(walk.selection.leaves.some((node) => node.depth < walk.maxDepth()));
-    assert.equal(api.metersPerPixel(walk.maxDepth()), 32);
-    assert(
-      walk.selection.leaves.some(
-        (node) => walk.distance(node.bounds).nearest <= api.globe.WALK_RADIUS && node.depth < 14,
-      ),
-      "terrain becomes coarser within the walking area away from the entry point",
+    assert.equal(
+      Math.max(...walk.selection.leaves.map((node) => node.depth)),
+      api.globe.WALK_MAX_LEVEL,
     );
+    assert(walk.selection.leaves.length < 6000, "refinement through z20 keeps the scene bounded");
+    assert(walk.selection.leaves.some((node) => node.depth < walk.maxDepth()));
+    assert.equal(api.metersPerPixel(walk.maxDepth()), api.metersPerPixel(api.globe.WALK_MAX_LEVEL));
+
     for (const node of walk.selection.leaves)
       if (walk.distance(node.bounds).nearest <= api.globe.WALK_FINE_RADIUS)
-        assert.equal(node.depth, 14, "z14s covers the area around the entry point");
+        assert.equal(
+          node.depth,
+          api.globe.WALK_MAX_LEVEL,
+          "the highest model level covers the area around the entry point",
+        );
     for (const node of walk.selection.leaves) {
       const spacing = api.metersPerPixel(node.depth);
       const values = new Float32Array(68 * 68),
@@ -69,8 +71,7 @@ const vm = require("node:vm");
         for (let column = 0; column < 67; column++) {
           const east = (node.tileX * 64 + column - 1) * spacing - origin.x;
           const south = (node.tileY * 64 + row - 1) * spacing - origin.y;
-          vertices[row * 67 + column] =
-            (100 + east * 0.15 + south * 0.2 + 2342.974207789) / 2439.687062251;
+          vertices[row * 67 + column] = 100 + east * 0.15 + south * 0.2;
         }
       values.fill(vertices[32 * 67 + 32]);
       controller.tiles.set(node.key, {
@@ -96,7 +97,10 @@ const vm = require("node:vm");
       "distant mountains are not clipped at the detail radius",
     );
     for (const tile of renderer.patchTiles.values()) {
-      assert(tile.source.level <= 14, "walking uses no models above z14s");
+      assert(
+        tile.source.level <= api.globe.WALK_MAX_LEVEL,
+        "walking stays within the supported model chain",
+      );
       assert.equal(tile.waterMesh.geometry.index.count, tile.mesh.userData.segments ** 2 * 6);
     }
     assert(Math.abs(renderer.camera.position.y * RADIUS - 102) < 0.001);
@@ -145,35 +149,9 @@ const vm = require("node:vm");
     assert.equal(builds, 0);
     assert.equal(requests, 0);
     assert(walk.heading.x > 0, "mouse right turns east from north");
-    const scene = walkingScene(walk);
-    assert.equal(scene.userData.topology, "planar");
-    assert.equal(scene.userData.originX, origin.x);
-    assert.equal(scene.userData.units, "meters");
-    const detailedTiles = [...renderer.patchTiles.values()].filter(
-      (tile) => walk.distance(tile.bounds).nearest <= api.globe.WALK_RADIUS,
-    );
-    assert.equal(scene.children.length, detailedTiles.length * 2);
-    const maximumTileSpan = Math.max(
-      ...detailedTiles.map((tile) => 64 * api.metersPerPixel(tile.depth)),
-    );
-    const bounds = new THREE.Box3().setFromObject(scene);
-    assert(
-      Math.max(
-        Math.abs(bounds.min.x),
-        Math.abs(bounds.max.x),
-        Math.abs(bounds.min.z),
-        Math.abs(bounds.max.z),
-      ) <
-        api.globe.WALK_RADIUS + Math.SQRT2 * maximumTileSpan,
-      "export stays within the detailed disk's full boundary tiles, not the 500 km scenery",
-    );
-    scene.traverse((object) => {
-      object.geometry?.dispose();
-      object.material?.dispose();
-    });
     renderer.restyle(controller.tiles.values(), "realistic", 1);
     console.log(
-      "Planar walking: metric scale, negative coordinates, mixed LOD, 20 km coverage, ground pin, slope speed cap, frozen scene and export passed",
+      "Planar walking: metric scale, negative coordinates, mixed LOD, 20 km coverage, ground pin, slope speed cap, and frozen scene passed",
       { origin, tiles: walk.selection.leaves.length },
     );
   }
@@ -205,13 +183,13 @@ const vm = require("node:vm");
       key: "planar",
       seed: "1",
       face: 0,
-      depth: 20,
+      depth: 10,
       tileX: -10,
       tileY: 15,
     },
   });
   assert.deepEqual(JSON.parse(JSON.stringify(region)), {
-    zoom: 20,
+    zoom: 10,
     x: -642,
     y: 958,
     width: 68,

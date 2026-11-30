@@ -99,6 +99,9 @@ const { loadModules } = require("../support/test-support.cjs");
     constructor() {
       this.metrics = {};
     }
+    async elevationNormalization() {
+      return { mean: 0, std: 1 };
+    }
     sessionFor(zoom) {
       return { zoom, provider: { name: "webgpu" } };
     }
@@ -107,7 +110,7 @@ const { loadModules } = require("../support/test-support.cjs");
     }
     async run(model) {
       ran.push(model.zoom);
-      return {};
+      return { elevation_normalized: { data: new Float32Array(1), dims: [1, 1, 1, 1] } };
     }
   };
   let release, reached;

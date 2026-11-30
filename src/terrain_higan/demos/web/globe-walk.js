@@ -15,7 +15,7 @@ const WALK_CEILING = 20000;
 const WALK_RADIUS = 20000;
 const WALK_VIEW_RADIUS = 500000;
 const WALK_FINE_RADIUS = 128;
-const WALK_MAX_LEVEL = 14;
+const WALK_MAX_LEVEL = TerrainHiGAN.MAX_ZOOM;
 const EYE_HEIGHT = 2;
 const WALK_MAX_SPEED = 50;
 const MOVEMENT_KEYS = new Set([
@@ -635,21 +635,6 @@ class GlobeWalk {
       (coordinate.east * 2 ** tile.depth - tile.tileX) * 64,
       (coordinate.north * 2 ** tile.depth - tile.tileY) * 64,
     );
-  }
-
-  exportFrame() {
-    const frame = this.mapFrame();
-    const height = this.groundAt(this.anchor);
-    frame.origin.multiplyScalar(1 + height / RADIUS);
-    return {
-      ...frame,
-      metadata: {
-        topology: TerrainHiGAN.globe.GLOBE_VERSION,
-        latitude: THREE.MathUtils.radToDeg(Math.asin(frame.up.y)),
-        longitude: THREE.MathUtils.radToDeg(Math.atan2(-frame.up.z, frame.up.x)),
-        originAltitudeMeters: height,
-      },
-    };
   }
 
   tick(seconds) {

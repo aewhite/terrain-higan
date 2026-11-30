@@ -1,10 +1,10 @@
 import * as THREE from "three";
 
 const {
+  RELIEF_VERTICAL_EXAGGERATION,
   elevationMeters,
   writeRealisticColor,
-  terrainColor,
-  oceanColor,
+  colorizeRelief,
   contourBaseColor,
   contourInterval,
 } = TerrainHiGAN;
@@ -12,7 +12,6 @@ const {
   RADIUS,
   MIN_ALTITUDE,
   MAX_ALTITUDE,
-  MAX_GLOBE_LEVEL,
   faceVector,
   vectorFace,
   canonicalPixel,
@@ -188,7 +187,8 @@ class GlobeRenderer {
 
   minimumClearance() {
     const coordinate = vectorFace(this.camera.position.toArray());
-    const step = 1 / (16 * 2 ** MAX_GLOBE_LEVEL);
+    // Keep camera clearance independent of the temporarily limited model resolution.
+    const step = 1 / (16 * 2 ** 20);
     const center = new THREE.Vector3(
       ...faceVector(coordinate.face, coordinate.east, coordinate.north),
     );
@@ -208,10 +208,13 @@ class GlobeRenderer {
         center.distanceTo(new THREE.Vector3(...east)),
         center.distanceTo(new THREE.Vector3(...north)),
       );
+    // Mobile LOD accepts two physical pixels per model sample. Let the camera
+    // reach that spacing at z20 instead of stopping at z19's one-pixel spacing.
+    const samplePixels = TerrainHiGAN.mobileView ? 2 : 1;
     return Math.max(
       MIN_ALTITUDE,
       (spacing * this.sphere.radius * this.canvas.height * 1.01) /
-        (2 * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2))),
+        (2 * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2)) * samplePixels),
     );
   }
 
@@ -592,21 +595,17 @@ class GlobeRenderer {
   }
 
   colors(tile) {
+    if (this.map === "elevation") {
+      const pixels = colorizeRelief(tile.values, null, this.map);
+      return new Uint8Array(pixels.buffer);
+    }
     const pixels = new Uint8Array(68 * 68 * 4);
     for (let row = 0; row < 68; row++)
       for (let column = 0; column < 68; column++) {
         const index = row * 68 + column;
         const height = elevationMeters(tile.values[index]);
         if (this.map === "realistic") writeRealisticColor(height, pixels, index * 4);
-        else if (this.map === "elevation") {
-          if (height < 0) oceanColor(height, pixels, index * 4);
-          else
-            terrainColor(
-              0.25 + 0.75 * Math.min(1, Math.max(0, height) / 9000) ** 0.7,
-              pixels,
-              index * 4,
-            );
-        } else {
+        else {
           const interval = contourInterval(tile.level);
           const right = elevationMeters(tile.values[row * 68 + Math.min(67, column + 1)]);
           const below = elevationMeters(tile.values[Math.min(67, row + 1) * 68 + column]);
@@ -758,8 +757,12 @@ class GlobeRenderer {
       northLength = north.lengthSq(),
       cross = east.dot(north);
     const determinant = eastLength * northLength - cross * cross;
-    const deltaEast = eastHigh - eastLow,
-      deltaNorth = northHigh - northLow;
+    const slopeScale =
+      this.map === "elevation" && !this.walk?.active
+        ? RELIEF_VERTICAL_EXAGGERATION / this.exaggeration
+        : 1;
+    const deltaEast = (eastHigh - eastLow) * slopeScale,
+      deltaNorth = (northHigh - northLow) * slopeScale;
     return target
       .copy(radial)
       .addScaledVector(
@@ -865,7 +868,9 @@ class GlobeRenderer {
           positions[vertex * 3] = shared[0] - center.x;
           positions[vertex * 3 + 1] = shared[1] - center.y;
           positions[vertex * 3 + 2] = shared[2] - center.z;
-          normal.fromArray(shared, 3).normalize();
+          // Use the stitched slope at orbital tile edges. Radial normals shade
+          // a narrow band as flat terrain, which is visible at high relief.
+          normal.fromArray(shared, this.walk?.active ? 0 : 3).normalize();
         } else {
           positions[vertex * 3] = point.x - center.x;
           positions[vertex * 3 + 1] = point.y - center.y;
@@ -1247,7 +1252,7 @@ class GlobeRenderer {
       .copy(radial)
       .multiplyScalar(Math.SQRT1_2)
       .addScaledVector(tangentUp, 0.5)
-      .addScaledVector(right, -0.5);
+      .addScaledVector(right, this.map === "elevation" ? 0.5 : -0.5);
     this.updateStars();
     this.renderer.render(this.scene, this.camera);
   }

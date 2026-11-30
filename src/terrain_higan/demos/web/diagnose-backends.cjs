@@ -199,7 +199,7 @@ const warmSize = Number(process.env.WARM_SIZE ?? 256);
               sum = 0,
               ocean = 0;
             for (const value of values) {
-              const meters = value * 2439.687062251 - 2342.974207789;
+              const meters = value;
               min = Math.min(min, meters);
               max = Math.max(max, meters);
               sum += meters;
@@ -212,7 +212,7 @@ const warmSize = Number(process.env.WARM_SIZE ?? 256);
                 differenceMax = 0,
                 differingPixels = 0;
               for (let index = 0; index < values.length; index++) {
-                const difference = Math.abs(values[index] - reference[index]) * 2439.687062251;
+                const difference = Math.abs(values[index] - reference[index]);
                 differenceSum += difference;
                 differenceMax = Math.max(differenceMax, difference);
                 if (difference) differingPixels++;
@@ -249,7 +249,7 @@ const warmSize = Number(process.env.WARM_SIZE ?? 256);
             const meters = (values) =>
               Array.from({ length: height }, (_, row) =>
                 Array.from({ length: width }, (_, column) =>
-                  Math.round(values[row * width + column] * 2439.687062251 - 2342.974207789),
+                  Math.round(values[row * width + column]),
                 ),
               );
             console.log(
@@ -286,8 +286,8 @@ const warmSize = Number(process.env.WARM_SIZE ?? 256);
                 zoom,
                 gpu: gpu.backend(),
                 cpu: cpu.backend(),
-                meanAbsMeters: (sum / gpuValues.length) * 2439.687062251,
-                maxAbsMeters: max * 2439.687062251,
+                meanAbsMeters: sum / gpuValues.length,
+                maxAbsMeters: max,
                 gpuMean: gpuMean / gpuValues.length,
                 cpuMean: cpuMean / cpuValues.length,
               }),

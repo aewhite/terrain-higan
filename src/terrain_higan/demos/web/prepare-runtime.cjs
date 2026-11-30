@@ -42,8 +42,4 @@ fs.copyFileSync(
   path.join(destinationDir, "OrbitControls.js"),
 );
 fs.copyFileSync(path.join(threeDir, "LICENSE"), path.join(destinationDir, "three-LICENSE"));
-fs.copyFileSync(
-  path.join(threeDir, "examples/jsm/exporters/GLTFExporter.js"),
-  path.join(destinationDir, "GLTFExporter.js"),
-);
 console.log(`Copied ONNX Runtime browser assets from ${sourceDir}`);

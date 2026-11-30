@@ -9,11 +9,9 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from terrain_higan.etopo.analyze_patches import (
-    analyze_patch_means,
-    save_patch_mean_chart,
-    save_patch_mean_pdf,
-)
+from terrain_higan.etopo.distributions import analyze_patch_means
+from terrain_higan.etopo.patch_mean_pdf import save_patch_mean_pdf
+from terrain_higan.visualization.distributions import save_patch_mean_chart
 from terrain_higan.models.zn_training_constants import PATCH_SIZES
 from terrain_higan.paths import DEFAULT_DATA_DIR
 from terrain_higan.projects.zn_map_upscaler.config import ZnUpscalerConfig
@@ -133,7 +131,6 @@ def _sample_patch_means(
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--z-level", type=int, required=True)
-    parser.add_argument("--real-dataset-z-level", type=int)
     parser.add_argument("--maps-dir", type=Path, default=DEFAULT_MAPS_DIR)
     parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT_DIR)
     parser.add_argument("--patches-per-map", type=int, default=DEFAULT_PATCHES_PER_MAP)
@@ -142,7 +139,6 @@ def main() -> None:
     args = parser.parse_args()
     config = ZnUpscalerConfig(
         z_level=args.z_level,
-        real_dataset_z_level=args.real_dataset_z_level,
     )
     analysis = analyze_input_maps(
         z_level=args.z_level,

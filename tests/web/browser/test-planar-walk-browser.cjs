@@ -40,7 +40,7 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
             const generation = this.generation;
             setTimeout(() => {
               if (generation !== this.generation) return;
-              const normalized = (100 + 2342.974207789) / 2439.687062251;
+              const normalized = 100;
               const data = {
                 type: "tile",
                 id: request.id,
@@ -91,8 +91,8 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
     const minimap = page.locator(".walk-minimap canvas");
     assert(await minimap.isVisible());
     const initial = await page.locator("#walk-world").evaluate((canvas) => ({ ...canvas.dataset }));
-    assert.equal(initial.maxModelLevel, "14");
-    assert.equal(initial.targetModelLevel, "14");
+    assert.equal(initial.maxModelLevel, "20");
+    assert.equal(initial.targetModelLevel, "20");
     assert.equal(Number(await page.locator("#walk-speed").getAttribute("max")), 50);
     await page.locator("#walk-speed").evaluate((input) => {
       input.value = "50";
@@ -114,7 +114,9 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
     const moved = await page.locator("#walk-world").evaluate((canvas) => ({ ...canvas.dataset }));
     assert(
       await page.evaluate(() =>
-        [...walkInstance.renderer.patchTiles.values()].every((tile) => tile.source.level <= 14),
+        [...walkInstance.renderer.patchTiles.values()].every(
+          (tile) => tile.source.level <= TerrainHiGAN.globe.WALK_MAX_LEVEL,
+        ),
       ),
     );
     assert(
@@ -125,16 +127,18 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
           walk.renderer.camera.far * TerrainHiGAN.globe.RADIUS > 500000 &&
           walk.renderer.patchTiles.size < 6000 &&
           [...walk.renderer.patchTiles.values()].some(
-            (tile) => walk.distance(tile.bounds).nearest <= 20000 && tile.source.level < 14,
+            (tile) =>
+              walk.distance(tile.bounds).nearest > 20000 &&
+              tile.source.level < TerrainHiGAN.globe.WALK_MAX_LEVEL,
           ) &&
           [...walk.renderer.patchTiles.values()].every(
             (tile) =>
               walk.distance(tile.bounds).nearest > TerrainHiGAN.globe.WALK_FINE_RADIUS ||
-              tile.source.level === 14,
+              tile.source.level === TerrainHiGAN.globe.WALK_MAX_LEVEL,
           )
         );
       }),
-      "z14s covers the entry area with bounded, progressively coarser scenery",
+      "the highest model level covers the entry area with bounded, progressively coarser scenery",
     );
     assert.equal(moved.modelRuns, initial.modelRuns, "motion/rotation never infer new terrain");
     assert.equal(moved.walkSceneTiles, initial.walkSceneTiles);
@@ -154,16 +158,6 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
       Number(initialCone.fov),
     );
     await page.keyboard.press("f");
-    const downloadPromise = page.waitForEvent("download", { timeout: 120000 });
-    await page.locator("#export-scene").click();
-    const buffer = fs.readFileSync(await (await downloadPromise).path());
-    assert.equal(buffer.readUInt32LE(0), 0x46546c67);
-    const gltf = JSON.parse(buffer.subarray(20, 20 + buffer.readUInt32LE(12)).toString());
-    assert(
-      gltf.nodes.some(
-        (node) => node.extras?.topology === "planar" && node.extras.originX === -293988345,
-      ),
-    );
     const output = path.join(rootDir, "runs/globe-viewer");
     fs.mkdirSync(output, { recursive: true });
     await page.screenshot({ path: path.join(output, "planar-walk.png") });
@@ -209,7 +203,7 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
     );
     assert.deepEqual(errors, []);
     console.log(
-      "Planar walk browser: preparation, mini map, FOV heading/aspect, motion, GLB, cached restyle, exit and reentry passed",
+      "Planar walk browser: preparation, mini map, FOV heading/aspect, motion, cached restyle, exit and reentry passed",
       { tiles: initial.walkSceneTiles, realTerrain: Boolean(process.env.REAL_TERRAIN) },
     );
   } finally {

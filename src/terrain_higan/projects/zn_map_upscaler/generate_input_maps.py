@@ -11,7 +11,8 @@ import torch
 from tqdm import tqdm
 
 from terrain_higan.paths import DEFAULT_DATA_DIR, DEFAULT_MODELS_DIR
-from terrain_higan.models.upscaling import UPSCALER_SHRINK
+from terrain_higan.training.map_batches import MapBatchSource
+from terrain_higan.constants import UPSCALER_SHRINK
 from terrain_higan.projects.z0_generator.config import GENERATOR_SHRINK
 from terrain_higan.projects.zn_map_upscaler.config import MODEL_FILENAME, Z_LEVEL_CONFIGS
 from terrain_higan.projects.zn_map_upscaler.geometry import center_crop
@@ -23,50 +24,6 @@ DEFAULT_TOTAL_SAMPLES = 1_048_576
 DEFAULT_MAP_SIZE = 32
 DEFAULT_MAPS_DIR = DEFAULT_DATA_DIR / "maps"
 Z_LEVELS = range(0, 21)
-
-
-class MapBatchSource:
-    """Sequentially read B1HW samples from generated NumPy batch files."""
-
-    def __init__(self, directory: Path, *, map_size: int, start_sample: int = 0) -> None:
-        self._paths = sorted(directory.glob("maps_*.npy"))
-        if not self._paths:
-            raise FileNotFoundError(f"No generated map batches found in {directory}")
-
-        self._batches = [np.load(path, mmap_mode="r") for path in self._paths]
-        for path, batch in zip(self._paths, self._batches):
-            if batch.ndim != 4 or batch.shape[1:] != (1, map_size, map_size):
-                raise ValueError(
-                    f"Expected B1{map_size}x{map_size} maps in {path}, got {batch.shape}"
-                )
-        self._sample_count = sum(batch.shape[0] for batch in self._batches)
-        if self._sample_count == 0:
-            raise ValueError(f"Generated map batches in {directory} contain no samples")
-        self._batch_index = 0
-        self._offset = 0
-        self._advance(start_sample % self._sample_count)
-
-    def take(self, count: int) -> np.ndarray:
-        parts: list[np.ndarray] = []
-        remaining = count
-        while remaining:
-            batch = self._batches[self._batch_index]
-            take_count = min(remaining, batch.shape[0] - self._offset)
-            parts.append(batch[self._offset:self._offset + take_count])
-            self._advance(take_count)
-            remaining -= take_count
-        return np.concatenate(parts, axis=0)
-
-    def _advance(self, count: int) -> None:
-        while count:
-            batch = self._batches[self._batch_index]
-            available = batch.shape[0] - self._offset
-            step = min(count, available)
-            self._offset += step
-            count -= step
-            if self._offset == batch.shape[0]:
-                self._batch_index = (self._batch_index + 1) % len(self._batches)
-                self._offset = 0
 
 
 def parse_arguments() -> argparse.Namespace:
@@ -120,7 +77,7 @@ def generate_maps(
         mode,
         device,
     )
-    existing_samples = _prepare_output_dir(output_dir, mode, map_size)
+    existing_samples = _prepare_output_dir(output_dir, mode, map_size) if mode == "append" else 0
     if existing_samples >= total_samples:
         return existing_samples
 
@@ -134,6 +91,8 @@ def generate_maps(
         model = load_zn_map_upscaler(model_path).to(device).eval()
         source = MapBatchSource(source_dir, map_size=map_size, start_sample=existing_samples)
 
+    if mode == "rebuild":
+        _prepare_output_dir(output_dir, mode, map_size)
     output_dir.mkdir(parents=True, exist_ok=True)
     remaining_samples = total_samples - existing_samples
     batch_number = _next_batch_number(output_dir)

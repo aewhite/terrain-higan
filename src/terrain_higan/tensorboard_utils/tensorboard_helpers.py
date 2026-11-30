@@ -17,10 +17,7 @@ VALID_RUN_MARKER_FILE = ".tensorboard_valid"
 TRAINING_COMPLETE_MARKER_FILE = ".tensorboard_training_complete"
 
 # Maximum number of TensorBoard run directories to keep (newest first)
-MAX_RUN_DIRECTORIES = 50
-
-# Never prune a run that has been written to within this period.
-MIN_RUN_AGE_SECONDS = 7 * 24 * 60 * 60
+MAX_RUN_DIRECTORIES = 25
 
 
 def _log_run_decision(phase: str, run_dir_path: str, action: str, **evidence: object) -> None:
@@ -29,13 +26,6 @@ def _log_run_decision(phase: str, run_dir_path: str, action: str, **evidence: ob
         f"TensorBoard run decision phase={phase} path={run_dir_path} "
         f"action={action} {evidence_text}"
     )
-
-
-def _latest_run_mtime(run_dir_path: str) -> float:
-    latest_mtime = os.path.getmtime(run_dir_path)
-    for child in os.scandir(run_dir_path):
-        latest_mtime = max(latest_mtime, child.stat().st_mtime)
-    return latest_mtime
 
 
 def is_port_in_use(port: int) -> bool:
@@ -155,106 +145,27 @@ def cleanup_invalid_run_directories(log_dir: str) -> None:
 
 
 def prune_old_run_directories(log_dir: str) -> None:
-    """Prune excess run directories only after they are old enough.
-
-    The newest MAX_RUN_DIRECTORIES are retained by timestamp. Excess runs are
-    retained too when the run directory or one of its direct files was modified
-    within MIN_RUN_AGE_SECONDS.
-    """
-    if not os.path.exists(log_dir):
+    """Keep the newest timestamped TensorBoard runs across the log directory."""
+    directory = Path(log_dir)
+    if not directory.is_dir():
         return
 
-    # Pattern for directory names: <name>_<YYYYMMDD>_<HHMMSS>[_<microseconds>]
-    run_dir_pattern = re.compile(r'^.+_(\d{8})_(\d{6})(?:_(\d{6}))?$')
+    run_pattern = re.compile(r"(?:.+_)?(\d{8})_(\d{6})(?:_(\d{6}))?")
+    runs = {event.parent for event in directory.rglob("events.out.tfevents.*") if event.is_file()}
+    timestamps = []
+    for path in runs:
+        match = run_pattern.fullmatch(path.name)
+        if match:
+            date, clock, microseconds = match.groups()
+            timestamps.append((date, clock, microseconds or "000000", path))
 
-    runs_with_ts: list[tuple[str, str, str, str]] = []
-    for entry in os.scandir(log_dir):
-        if not entry.is_dir():
-            continue
-
-        m = run_dir_pattern.match(entry.name)
-        if not m:
-            _log_run_decision(
-                "age_pruning",
-                entry.path,
-                "retain",
-                timestamp_pattern_matches=False,
-                valid_marker=os.path.exists(os.path.join(entry.path, VALID_RUN_MARKER_FILE)),
-                reason="name_does_not_match_run_pattern",
-            )
-            continue
-
-        date_part, time_part, microseconds_part = m.groups()
-        runs_with_ts.append(
-            (entry.path, date_part, time_part, microseconds_part or "000000")
-        )
-
-    # Sort newest first by date then time (both zero-padded numeric strings)
-    runs_with_ts.sort(key=lambda x: (x[1], x[2], x[3]), reverse=True)
-
-    # Keep the newest runs, then remove only excess runs old enough to be stale.
-    cutoff_time = time.time() - MIN_RUN_AGE_SECONDS
-    for rank, (run_dir_path, date_part, time_part, microseconds_part) in enumerate(
-        runs_with_ts,
-        start=1,
-    ):
-        has_valid_marker = os.path.exists(os.path.join(run_dir_path, VALID_RUN_MARKER_FILE))
-        timestamp = f"{date_part}_{time_part}_{microseconds_part}"
-        if rank <= MAX_RUN_DIRECTORIES:
-            _log_run_decision(
-                "age_pruning",
-                run_dir_path,
-                "retain",
-                timestamp_pattern_matches=True,
-                timestamp=timestamp,
-                rank=rank,
-                valid_marker=has_valid_marker,
-                reason="within_newest_run_limit",
-            )
-            continue
-
-        latest_mtime = _latest_run_mtime(run_dir_path)
-        age_seconds = max(0.0, time.time() - latest_mtime)
-        if latest_mtime >= cutoff_time:
-            _log_run_decision(
-                "age_pruning",
-                run_dir_path,
-                "retain",
-                timestamp_pattern_matches=True,
-                timestamp=timestamp,
-                rank=rank,
-                valid_marker=has_valid_marker,
-                latest_modified=time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(latest_mtime)),
-                age_seconds=f"{age_seconds:.1f}",
-                minimum_age_seconds=MIN_RUN_AGE_SECONDS,
-                reason="recent_activity",
-            )
-            continue
-
-        _log_run_decision(
-            "age_pruning",
-            run_dir_path,
-            "delete",
-            timestamp_pattern_matches=True,
-            timestamp=timestamp,
-            rank=rank,
-            valid_marker=has_valid_marker,
-            latest_modified=time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(latest_mtime)),
-            age_seconds=f"{age_seconds:.1f}",
-            minimum_age_seconds=MIN_RUN_AGE_SECONDS,
-            reason="outside_newest_run_limit_and_stale",
-        )
+    timestamps.sort(reverse=True)
+    for *_, path in timestamps[MAX_RUN_DIRECTORIES:]:
+        _log_run_decision("retention", str(path), "delete", reason="outside_newest_run_limit")
         try:
-            shutil.rmtree(run_dir_path)
-            print(
-                f"TensorBoard run deleted phase=age_pruning path={run_dir_path} "
-                "reason=outside_newest_run_limit_and_stale"
-            )
-        except Exception as e:
-            print(
-                f"TensorBoard run deletion_failed phase=age_pruning path={run_dir_path} "
-                f"error={e}"
-            )
+            shutil.rmtree(path)
+        except OSError as error:
+            print(f"TensorBoard run deletion_failed phase=retention path={path} error={error}")
 
 
 def start_tensorboard_detached(
@@ -282,7 +193,7 @@ def start_tensorboard_detached(
 
     # Clean up invalid run directories on startup
     cleanup_invalid_run_directories(log_dir)
-    # Then prune excess timestamped directories once they are old enough.
+    # Then apply the timestamped run limit.
     prune_old_run_directories(log_dir)
 
     if is_tensorboard_running(port):

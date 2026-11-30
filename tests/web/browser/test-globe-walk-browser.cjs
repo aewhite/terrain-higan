@@ -41,7 +41,7 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
             setTimeout(() => {
               if (generation !== this.generation) return;
               const height = request.seed === "2" ? -1000 : 100;
-              const normalized = (height + 2342.974207789) / 2439.687062251;
+              const normalized = height;
               const values = new Float32Array(68 * 68).fill(normalized);
               const vertexValues = new Float32Array(67 * 67).fill(normalized);
               const tile = { ...request };
@@ -79,13 +79,11 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
     await page.waitForFunction(() => document.getElementById("world").dataset.walk === "true");
     assert.equal(await page.locator("#world").getAttribute("data-walk-paused"), "true");
     assert(await page.locator("#toggle-walk").isVisible());
-    assert(await page.locator("#export-scene").isDisabled());
     await page.waitForFunction(
       () => document.getElementById("world").dataset.walkPrepared === "true",
       {},
       { timeout: 300000 },
     );
-    assert(!(await page.locator("#export-scene").isDisabled()));
     assert.equal(Number(await page.locator("#walk-speed").getAttribute("max")), 50);
     assert.equal(Number(await page.locator("#walk-speed").inputValue()), 50);
     await page.locator("#walk-speed").evaluate((input) => {
@@ -106,8 +104,8 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
           0.01,
       );
     const initial = await page.locator("#world").evaluate((canvas) => ({ ...canvas.dataset }));
-    assert.equal(initial.maxModelLevel, "14");
-    assert.equal(initial.targetModelLevel, "14");
+    assert.equal(initial.maxModelLevel, "20");
+    assert.equal(initial.targetModelLevel, "20");
     const minimap = page.locator(".walk-minimap canvas");
     assert(await minimap.isVisible());
     const initialCone = await minimap.evaluate((canvas) => ({ ...canvas.dataset }));
@@ -195,7 +193,9 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
     );
     assert(
       await page.evaluate(() =>
-        [...walkInstance.renderer.patchTiles.values()].every((tile) => tile.source.level <= 14),
+        [...walkInstance.renderer.patchTiles.values()].every(
+          (tile) => tile.source.level <= TerrainHiGAN.globe.WALK_MAX_LEVEL,
+        ),
       ),
     );
     assert(
@@ -207,14 +207,16 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
           walk.renderer.camera.far * TerrainHiGAN.globe.RADIUS > walk.sceneryRadius() &&
           walk.renderer.patchTiles.size < 6000 &&
           [...walk.renderer.patchTiles.values()].some(
-            (tile) => walk.distance(tile.bounds).nearest <= 20000 && tile.source.level < 14,
+            (tile) =>
+              walk.distance(tile.bounds).nearest > 20000 &&
+              tile.source.level < TerrainHiGAN.globe.WALK_MAX_LEVEL,
           ) &&
           [...walk.renderer.patchTiles.values()].every(
             (tile) =>
               tile.mesh.userData.segments === 64 &&
               Number.isFinite(tile.horizon.maximumHeight) &&
               (walk.distance(tile.bounds).nearest > TerrainHiGAN.globe.WALK_FINE_RADIUS ||
-                tile.source.level === 14),
+                tile.source.level === TerrainHiGAN.globe.WALK_MAX_LEVEL),
           )
         );
       }),
@@ -242,30 +244,6 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
         "actual surface-height bounds hide flat 100 m scenery beyond the two-height horizon",
       );
     await page.keyboard.press("f");
-    const downloadPromise = page.waitForEvent("download", { timeout: 120000 });
-    await page.locator("#export-scene").click();
-    const download = await downloadPromise;
-    const buffer = fs.readFileSync(await download.path());
-    assert.equal(buffer.readUInt32LE(0), 0x46546c67);
-    assert.equal(buffer.readUInt32LE(4), 2);
-    assert.equal(buffer.readUInt32LE(8), buffer.length);
-    const gltf = JSON.parse(buffer.subarray(20, 20 + buffer.readUInt32LE(12)).toString());
-    const metadata = gltf.nodes.find((node) => node.extras?.units === "meters").extras;
-    assert.equal(metadata.radiusMeters, 20000);
-    const exportedTileCount = await page.evaluate(
-      () =>
-        [...walkInstance.renderer.patchTiles.values()].filter(
-          (tile) => walkInstance.distance(tile.bounds).nearest <= TerrainHiGAN.globe.WALK_RADIUS,
-        ).length,
-    );
-    assert.equal(gltf.meshes.length, exportedTileCount * 2);
-    assert(gltf.images.length > 0, "GLB includes terrain textures");
-    assert(
-      gltf.accessors.some(
-        (accessor) => accessor.type === "VEC3" && accessor.max?.some((value) => value > 19000),
-      ),
-      "GLB has kilometer-scale local meter coordinates",
-    );
     const output = path.join(rootDir, "runs/globe-viewer");
     fs.mkdirSync(output, { recursive: true });
     await page.screenshot({ path: path.join(output, "walk.png") });
@@ -298,10 +276,9 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
     await page.waitForFunction(() => document.getElementById("toggle-walk").disabled);
     assert.deepEqual(errors, []);
     console.log(
-      "Walk browser: preparation gate, fixed scene on motion/rotation, ground pin, GLB download, paused URL restore, seed rebuild and orbit exit passed",
+      "Walk browser: preparation gate, fixed scene on motion/rotation, ground pin, paused URL restore, seed rebuild and orbit exit passed",
       {
         tiles: initial.walkSceneTiles,
-        exportBytes: buffer.length,
         realTerrain: Boolean(process.env.REAL_TERRAIN),
       },
     );

@@ -1,4 +1,5 @@
 from __future__ import annotations
+from dataclasses import asdict
 
 import copy
 import json
@@ -9,16 +10,17 @@ import torch
 import torch.nn as nn
 from safetensors.torch import save_file
 
-from terrain_higan.etopo.normalization import ELEVATION_MEAN_M, ELEVATION_STD_M
 from terrain_higan.projects.z0_generator.config import (
     GENERATOR_METADATA_FILENAME,
     GENERATOR_ONNX_FILENAME,
     GENERATOR_PT2_FILENAME,
     GENERATOR_SHRINK,
+    GENERATOR_LAYER_SPECS,
     GENERATOR_STATE_DICT_FILENAME,
     Z0GeneratorConfig,
 )
 from terrain_higan.projects.z0_generator.models import Z0Generator
+from terrain_higan.training.latest import update_latest_symlink
 
 
 class Z0GeneratorExportModule(nn.Module):
@@ -59,10 +61,12 @@ def export_z0_generator(
     try:
         export_generator = copy.deepcopy(generator).to("cpu").eval()
         exported_program, onnx_program = _build_exported_programs(export_generator, config)
-        save_file(export_generator.state_dict(), temporary_state_dict_path)
+        save_file(export_generator.state_dict(), temporary_state_dict_path,
+                  metadata={"stats": json.dumps(asdict(generator.stats)),
+                            "normalization": json.dumps(asdict(generator.normalization))})
         torch.export.save(exported_program, temporary_pt2_path)
         onnx_program.save(temporary_onnx_path)
-        _write_metadata(temporary_metadata_path, config, onnx_program)
+        _write_metadata(temporary_metadata_path, config, onnx_program, generator)
 
         temporary_state_dict_path.replace(state_dict_path)
         temporary_pt2_path.replace(pt2_path)
@@ -78,7 +82,7 @@ def export_z0_generator(
             _remove_if_exists(temporary_path)
 
     if update_latest:
-        _update_latest_symlink(config.model_dir, output_dir)
+        update_latest_symlink(config.model_dir, output_dir)
 
     return state_dict_path, pt2_path, onnx_path, metadata_path
 
@@ -118,14 +122,21 @@ def _write_metadata(
         path: Path,
         config: Z0GeneratorConfig,
         onnx_program: torch.onnx.ONNXProgram,
+        generator: Z0Generator,
 ) -> None:
     opset_versions = {
         opset.domain or "ai.onnx": opset.version
         for opset in onnx_program.model_proto.opset_import
     }
     metadata = {
-        "format_version": 2,
+        "format_version": 3,
         "model_type": "z0_generator",
+        "architecture": {
+            "type": "input_concatenation_v1",
+            "layer_specs": GENERATOR_LAYER_SPECS,
+            "receptive_field": 17,
+            "hidden_activation": "leaky_relu",
+        },
         "artifacts": {
             "state_dict": GENERATOR_STATE_DICT_FILENAME,
             "pt2": GENERATOR_PT2_FILENAME,
@@ -145,9 +156,16 @@ def _write_metadata(
             "shape": ["batch", 1, "height - generator_shrink", "width - generator_shrink"],
             "units": "normalized",
         },
+        "dataset_stats": asdict(generator.stats),
         "elevation_normalization": {
-            "mean_m": ELEVATION_MEAN_M,
-            "std_m": ELEVATION_STD_M,
+            "mean_m": generator.normalization.mean_m,
+            "std_m": generator.normalization.std_m,
+        },
+        "reference_source": {
+            "type": "etopo_shards",
+            "base_dir": str(config.base_dir),
+            "z_level": config.z_level,
+            "patch_mean_pdf": str(config.patch_mean_pdf_path),
         },
         "generator_shrink": GENERATOR_SHRINK,
         "torch_version": torch.__version__,
@@ -155,17 +173,6 @@ def _write_metadata(
         "export_example_noise_shape": [2, 1, config.noise_size, config.noise_size],
     }
     path.write_text(json.dumps(metadata, indent=2) + "\n")
-
-
-def _update_latest_symlink(model_dir: Path, model_run_dir: Path) -> None:
-    latest_path = model_dir / "latest"
-    temporary_latest_path = _temporary_path(latest_path)
-    relative_target = model_run_dir.relative_to(model_dir)
-    try:
-        temporary_latest_path.symlink_to(relative_target, target_is_directory=True)
-        temporary_latest_path.replace(latest_path)
-    finally:
-        _remove_if_exists(temporary_latest_path)
 
 
 def _temporary_path(path: Path) -> Path:

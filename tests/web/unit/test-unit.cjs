@@ -10,6 +10,7 @@ const plain = (value) => JSON.parse(JSON.stringify(value));
 
 (async () => {
   const { api, context, load } = loadModules();
+  api.ModelRuntime.prototype.elevationNormalization = async () => ({ mean: 0, std: 1 });
   const timestamp = 1792354800123;
   const seeded = loadModules({ Date: { now: () => timestamp } }).api;
   for (const value of [undefined, null, "", "   "])
@@ -26,6 +27,7 @@ const plain = (value) => JSON.parse(JSON.stringify(value));
     fixtures.philox.output,
   );
   assert.deepEqual(Array.from(api.coordinateWords(-1)), [4294967295, 4294967295]);
+  api.validateRegion({ zoom: 20, x: 0, y: 0, width: 1, height: 1 });
   assert.throws(() => api.validateRegion({ zoom: 21, x: 0, y: 0, width: 1, height: 1 }), /0..20/);
   assert.throws(
     () => api.validateRegion({ zoom: 0, x: Infinity, y: 0, width: 1, height: 1 }),
@@ -85,16 +87,26 @@ const plain = (value) => JSON.parse(JSON.stringify(value));
   assert.deepEqual(oceanSamples[6], [89, 172, 207]);
   for (let index = 1; index < oceanSamples.length; index++)
     assert(oceanSamples[index].every((value, channel) => value > oceanSamples[index - 1][channel]));
-  const normalized = (meters) => (meters + 2342.974207789) / 2439.687062251;
-  const relief = api.renderElevationRelief(
-    Float32Array.from([-10000, -1, 0, 9000].map(normalized)),
-    4,
-    1,
+  const normalized = (meters) => meters;
+  const relief = api.renderRegion(
+    { values: Float32Array.from([-10000, -1, 0, 9000]), width: 4, height: 1, zoom: 19 },
+    "elevation",
     0,
-    1,
   );
   assert.deepEqual(Array.from(relief.slice(0, 8)), [0, 25, 115, 255, 173, 224, 255, 255]);
   assert(relief[9] > relief[8] && relief[9] > relief[10]);
+  const swatches = Float32Array.from([-100, 0, 600, 9000]);
+  const fullLight = new Float32Array(swatches.length).fill(1);
+  const colors = api.colorizeRelief(swatches, fullLight, "elevation");
+  assert.deepEqual(Array.from(colors.slice(4, 8)), [1, 204, 102, 255]);
+  assert.deepEqual(Array.from(colors.slice(12)), [255, 255, 255, 255]);
+  swatches.set([500, 600, 800], 1);
+  const narrowColors = api.colorizeRelief(swatches, fullLight, "elevation");
+  assert.deepEqual(
+    narrowColors.slice(8, 12),
+    colors.slice(8, 12),
+    "the same height and hillshade give the same color across different elevation ranges",
+  );
   const east = api.computeHillshade(
     Float32Array.from({ length: 64 }, (_, i) => i % 8),
     8,
@@ -108,6 +120,23 @@ const plain = (value) => JSON.parse(JSON.stringify(value));
     1,
   );
   assert(east[36] > west[36]);
+  assert(
+    api.computeHillshade(
+      Float32Array.from({ length: 64 }, (_, i) => i % 8),
+      8,
+      8,
+      1,
+      "elevation",
+    )[36] <
+      api.computeHillshade(
+        Float32Array.from({ length: 64 }, (_, i) => 7 - (i % 8)),
+        8,
+        8,
+        1,
+        "elevation",
+      )[36],
+    "Elevation follows the published figure's light direction after the row flip",
+  );
   for (const sampleSpacingMeters of [0.5, 512, 524288]) {
     const spacedSlope = api.computeHillshade(
       Float32Array.from({ length: 64 }, (_, index) => (index % 8) * sampleSpacingMeters),
@@ -156,41 +185,46 @@ const plain = (value) => JSON.parse(JSON.stringify(value));
     [165, 126, 84, 255],
   );
   assert.deepEqual(plain(api.summarizeElevations(Float32Array.from([0, 1]))), {
-    min: -2342.974207789,
-    max: 96.712854462,
-    sum: -2246.261353327,
-    sumSquares: 5498881.51458268,
+    min: 0,
+    max: 1,
+    sum: 1,
+    sumSquares: 1,
     count: 2,
   });
   for (const map of ["realistic", "elevation", "contour"]) {
     const padding = api.renderingPadding(map);
-    assert.equal(padding, 1);
-    const flat = new Float32Array(81).fill(normalized(100));
+    const size = 2 * padding + 9;
+    const zoom = 10;
+    const flat = new Float32Array(size ** 2).fill(normalized(100));
     const peak = new Float32Array(flat);
-    peak[40] = normalized(1600);
-    for (const zoom of [0, 9, 13, 17, 20]) {
-      const baseline = api.renderRegion({ values: flat, width: 9, height: 9, zoom }, map, padding);
-      const rendered = api.renderRegion({ values: peak, width: 9, height: 9, zoom }, map, padding);
-      assert.notDeepEqual(rendered, baseline, `${map} preserves an isolated peak at z${zoom}`);
-      if (map === "contour") {
-        const centerPixel = (3 * 7 + 3) * 4;
-        assert.notDeepEqual(
-          rendered.slice(centerPixel, centerPixel + 4),
-          baseline.slice(centerPixel, centerPixel + 4),
-        );
-      }
-      for (let row = 0; row < 7; row++)
-        for (let column = 0; column < 7; column++) {
-          if (Math.abs(row - 3) + Math.abs(column - 3) <= 1) continue;
-          const pixel = (row * 7 + column) * 4;
-          assert.deepEqual(
-            rendered.slice(pixel, pixel + 4),
-            baseline.slice(pixel, pixel + 4),
-            `${map} does not spread an isolated peak into distant pixels at z${zoom}`,
-          );
-        }
+    const center = Math.floor(size / 2);
+    peak[center * size + center] = normalized(1600);
+    const render = (values, width = size) =>
+      api.renderRegion({ values, width, height: size, zoom }, map, padding);
+    const baseline = render(flat);
+    const rendered = render(peak);
+    assert.notDeepEqual(rendered, baseline, `${map} preserves an isolated peak`);
+    if (map === "contour") assert.deepEqual(rendered.slice(0, 4), baseline.slice(0, 4));
+    const split = 4;
+    const left = render(api.crop(peak, size, 0, 0, split + 2 * padding, size), split + 2 * padding);
+    const right = render(api.crop(peak, size, split, 0, size - split, size), size - split);
+    for (let row = 0; row < 9; row++) {
+      assert.deepEqual(
+        rendered.slice(row * 36, row * 36 + 16),
+        left.slice(row * 16, (row + 1) * 16),
+      );
+      assert.deepEqual(
+        rendered.slice(row * 36 + 16, (row + 1) * 36),
+        right.slice(row * 20, (row + 1) * 20),
+      );
     }
-    assert.equal(peak[40], Math.fround(normalized(1600)));
+    assert.deepEqual(
+      peak,
+      Float32Array.from(flat, (value, index) =>
+        index === center * size + center ? normalized(1600) : value,
+      ),
+      "rendering preserves the original elevations",
+    );
   }
   const cache = new api.RegionCache(8);
   cache.put("a", { values: new Float32Array(2) });
@@ -360,7 +394,7 @@ const plain = (value) => JSON.parse(JSON.stringify(value));
     );
   }
 
-  const { MessageChannel } = require("node:worker_threads");
+  const { MessageChannel, receiveMessageOnPort } = require("node:worker_threads");
   const ports = new MessageChannel();
   let retained, retainedBytes;
   const completed = {
@@ -394,17 +428,22 @@ const plain = (value) => JSON.parse(JSON.stringify(value));
       y: 0,
       width: 2,
       height: 2,
-      map: "realistic",
+      map: "elevation",
     },
   });
+  const reply = receiveMessageOnPort(ports.port2);
+  ports.port1.close();
+  ports.port2.close();
+  assert(reply, "the worker returns an Elevation tile");
+  const { pixels, elevations } = reply.message;
+  assert.equal(pixels.byteLength, 2 * 2 * 4, "the worker sends finished Elevation colors");
+  assert.deepEqual(new Float32Array(elevations), new Float32Array(4).fill(1));
   assert.equal(
     retained.byteLength,
     retainedBytes,
     "transferring page buffers must not detach cached elevation",
   );
   assert(retained.every((value) => value === 1));
-  ports.port1.close();
-  ports.port2.close();
 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wfc-bundle-"));
   try {
