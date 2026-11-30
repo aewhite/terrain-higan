@@ -13,7 +13,7 @@ from terrain_higan.dataset_stats import (
     DEFAULT_STATS_DIR, TerrainStats, ElevationNormalization, load_dataset_stats,
     load_elevation_normalization,
 )
-from terrain_higan.etopo.dataloader import DEFAULT_ETOPO_BASE_DIR, _discover_shards
+from terrain_higan.etopo.dataloader import DEFAULT_ETOPO_BASE_DIR, _discover_shards, iter_raw_patch_batches
 from terrain_higan.models.zn_training_constants import PATCH_SIZES
 from terrain_higan.paths import DEFAULT_DATA_DIR
 from terrain_higan.projects.zn_map_upscaler.config import ZnUpscalerConfig
@@ -53,10 +53,8 @@ def _pdf(means):
 
 
 def _physical_batches(paths, size):
-    for path in paths:
-        shard = np.memmap(path, dtype=np.float32, mode="r").reshape(-1, 1, size, size)
-        for start in range(0, len(shard), BATCH_SIZE):
-            yield torch.from_numpy(np.array(shard[start:start + BATCH_SIZE])), None
+    for batch in iter_raw_patch_batches(paths, size, BATCH_SIZE):
+        yield batch, None
 
 
 @torch.inference_mode()

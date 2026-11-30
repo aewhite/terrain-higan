@@ -2,18 +2,15 @@ import unittest
 
 import pytest
 import torch
-from torch.nn import functional as F
 
 from terrain_higan.visualization.grids import _make_grid
-from terrain_higan.models.upscaling import mean_preserving_bilinear, upscale_input_map_2x
+from terrain_higan.models.upscaling import upscale_input_map_2x
 
 
 @pytest.mark.parametrize("shape", [(1, 1, 1, 1), (2, 1, 3, 5), (2, 3, 12, 15)])
-def test_adjusted_bilinear_preserves_rectangular_parent_means_and_gradients(shape):
+def test_nearest_upscaling_preserves_values_and_gradients(shape):
     inputs = torch.randn(shape, dtype=torch.float64, requires_grad=True)
-    output = mean_preserving_bilinear(inputs)
-    torch.testing.assert_close(F.avg_pool2d(output, 2), inputs, atol=1e-12, rtol=1e-12)
-    torch.testing.assert_close(upscale_input_map_2x(inputs, "mean_preserving_bilinear"), output)
+    output = upscale_input_map_2x(inputs)
     torch.testing.assert_close(upscale_input_map_2x(inputs),
                                inputs.repeat_interleave(2, -2).repeat_interleave(2, -1))
     torch.testing.assert_close(upscale_input_map_2x(inputs, "nearest"),

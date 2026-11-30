@@ -15,6 +15,7 @@ from terrain_higan.projects.stochastic_patch_refiner.export import export_genera
 from terrain_higan.projects.stochastic_patch_refiner.models import PatchRefiner, PatchCritic
 from terrain_higan.training.patch_hyperplanes import RandomHyperplanes
 from terrain_higan.projects.stochastic_patch_refiner.stages import StepData, TrainStage, LogStage, CheckpointStage
+from terrain_higan.training.latest import update_latest_symlink
 from terrain_higan.training.patch_loader_stage import PatchLoaderStage
 from terrain_higan.training.patch_calibration import generate_patch_calibration, load_patch_calibration
 from terrain_higan.training.training_loop import TrainingLoop
@@ -69,10 +70,7 @@ def train_patch_refiner(config):
         TrainingLoop(stages, StepData, config.num_steps).run()
         # Periodic/final eager weights are durable even if PT2 validation fails.
         paths = export_generator(generator, config.model_run_dir, normalization=normalization)
-        temporary_latest = config.model_level_dir / ".latest.tmp"
-        temporary_latest.unlink(missing_ok=True)
-        temporary_latest.symlink_to(config.run_name, target_is_directory=True)
-        temporary_latest.replace(config.model_level_dir / "latest")
+        update_latest_symlink(config.model_level_dir, config.model_run_dir)
         print(f"Exported stochastic patch refiner to {config.model_run_dir}")
         return paths
     finally:

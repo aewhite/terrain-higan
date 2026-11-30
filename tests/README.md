@@ -9,7 +9,8 @@ ONNX exports. Shared Python/web contract fixtures live in `fixtures/`.
 tests/
   config/                        path overrides, services, and CLI configuration
   demos/                         image demo and palette behavior
-  etopo/                         analysis, normalization, reports
+  etopo/                         normalization, calibration, shared data helpers
+  research/                      offline reports and evaluation
   inference/                     geometry, noise, cache, models, and world generation
   models/                        shared upscaling and noise clipping
   packaging/                     standalone inference release staging

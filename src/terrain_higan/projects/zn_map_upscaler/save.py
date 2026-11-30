@@ -18,7 +18,9 @@ from terrain_higan.projects.zn_map_upscaler.config import (
     PT2_FILENAME,
     ZnUpscalerConfig,
 )
-from terrain_higan.projects.zn_map_upscaler.models import FineGridUpscalerNetwork, ZnUpscalerModel
+from terrain_higan.projects.zn_map_upscaler.models import FineGridUpscalerNetwork, UpscalerCalibration, ZnUpscalerModel
+from terrain_higan.training.latest import update_latest_symlink
+from terrain_higan.training.patch_calibration import ValueRange
 
 
 def upscaler_layers(model: ZnUpscalerModel) -> list[dict]:
@@ -43,17 +45,16 @@ def _write_upscaler_checkpoint(model: ZnUpscalerModel, path: Path, **metadata: s
     state_dict = {name: tensor.cpu() for name, tensor in model.state_dict().items()}
     save_file(state_dict, path, metadata={
         "layers": json.dumps(upscaler_layers(model)),
-        "preserve_parent_mean": json.dumps(model.preserve_parent_mean),
         **metadata,
     })
 
 
 def save_zn_map_upscaler_checkpoint(
-    model: ZnUpscalerModel, path: Path, step: int, score: float, *, metric: str = "parent_mean_mse",
+    model: ZnUpscalerModel, path: Path, step: int, score: float,
 ) -> None:
     temporary_path = _temporary_path(path)
     try:
-        _write_upscaler_checkpoint(model, temporary_path, step=str(step), **{metric: str(score)})
+        _write_upscaler_checkpoint(model, temporary_path, step=str(step), parent_mean_mse=str(score))
         temporary_path.replace(path)
     finally:
         _remove_if_exists(temporary_path)
@@ -119,7 +120,7 @@ def save_zn_map_upscaler(
             _remove_if_exists(path)
 
     if update_latest:
-        _update_latest_symlink(config.model_dir / config.level_name, output_dir)
+        update_latest_symlink(config.model_dir / config.level_name, output_dir)
     return model_path, pt2_path, onnx_path
 
 
@@ -130,20 +131,16 @@ def load_zn_map_upscaler(model_path: Path) -> ZnUpscalerModel:
     layers = json.loads(metadata["layers"])
     layer_types = {"Conv2d": nn.Conv2d, "LeakyReLU": nn.LeakyReLU}
     network = FineGridUpscalerNetwork(*(layer_types[layer["type"]](**layer["options"]) for layer in layers))
-    model = ZnUpscalerModel(network, preserve_parent_mean=json.loads(metadata.get("preserve_parent_mean", "false")))
+    calibration = UpscalerCalibration(
+        residual_vs=state_dict["output_response.vs"].item(),
+        residual_vh=state_dict["output_response.vh"].item(),
+        log_pixel_step=state_dict["log_pixel_step"].item(),
+        residual=ValueRange(state_dict["residual_clipper.min_x"].item(), state_dict["residual_clipper.max_x"].item()),
+        elevation=ValueRange(state_dict["global_clipper.min_x"].item(), state_dict["global_clipper.max_x"].item()),
+    )
+    model = ZnUpscalerModel(network, calibration=calibration)
     model.load_state_dict(state_dict)
     return model.eval()
-
-
-def _update_latest_symlink(model_dir: Path, model_run_dir: Path) -> None:
-    latest_path = model_dir / "latest"
-    temporary_latest_path = _temporary_path(latest_path)
-    relative_target = model_run_dir.relative_to(model_dir)
-    try:
-        temporary_latest_path.symlink_to(relative_target, target_is_directory=True)
-        temporary_latest_path.replace(latest_path)
-    finally:
-        _remove_if_exists(temporary_latest_path)
 
 
 def _temporary_path(path: Path) -> Path:

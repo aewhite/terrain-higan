@@ -13,9 +13,7 @@ network from these layer names and constructor arguments.
 
 Map models reconstruct on a 2× bilinear baseline in training, native inference,
 and exports. The resize uses `align_corners=False` so the fine grid stays
-aligned with the parent cells. With `--preserve-parent-mean`, each bilinear
-2×2 block is shifted to match its parent elevation and the final output is
-projected to that same mean.
+aligned with the parent cells.
 
 Set the complete architecture on `ZnUpscalerConfig.model_layer_specs` in `config.py`:
 

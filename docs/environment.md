@@ -63,9 +63,10 @@ it in source syncs. Restart Python processes after editing settings.
 
 ## Data and training
 
+Offline reports and evaluation commands are listed in the [research guide](research.md).
+
 ```sh
 python -m terrain_higan.etopo.process_etopo --workers 2 --prefetch-factor 2
-python -m terrain_higan.etopo.analyze_patches --device cpu --batch-size 256
 python -m terrain_higan.etopo.generate_dataset_stats 0
 python -m terrain_higan.etopo.generate_dataset_stats 1
 python -m terrain_higan.projects.z0_generator.train --device cuda:0

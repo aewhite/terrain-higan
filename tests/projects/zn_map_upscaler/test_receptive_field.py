@@ -2,13 +2,15 @@ import unittest
 
 import torch
 
+from tests.fixtures.upscaler_calibration import TEST_UPSCALER_CALIBRATION
+
 from terrain_higan.inference.models import Upscaler
 from terrain_higan.projects.zn_map_upscaler.models import ZnUpscalerModel
 from terrain_higan.projects.zn_map_upscaler.save import upscaler_layers
 
 
 def _active_models():
-    training = ZnUpscalerModel("c4/k5 c2/k3/d2 c2/k5 c1/k3")
+    training = ZnUpscalerModel("c4/k5 c2/k3/d2 c2/k5 c1/k3", calibration=TEST_UPSCALER_CALIBRATION)
     for name, model, arguments in (
         ("training", training, {}),
         ("inference", Upscaler(layers=upscaler_layers(training)).eval(), {}),
@@ -24,7 +26,7 @@ class UpscalerReceptiveFieldTest(unittest.TestCase):
     def test_valid_stride_one_layers_reduce_the_trimmed_window_to_one_cell(self) -> None:
         from terrain_higan.projects.zn_map_upscaler.config import ZnUpscalerConfig
 
-        network = ZnUpscalerModel(ZnUpscalerConfig().model_layer_specs)._network
+        network = ZnUpscalerModel(ZnUpscalerConfig().model_layer_specs, calibration=TEST_UPSCALER_CALIBRATION)._network
         convolutions = [layer for layer in network if isinstance(layer, torch.nn.Conv2d)]
         self.assertEqual([layer.kernel_size for layer in convolutions], [(5, 5), (3, 3), (5, 5), (3, 3)] + [(1, 1)] * 3)
         self.assertEqual([layer.dilation for layer in convolutions], [(1, 1), (2, 2)] + [(1, 1)] * 5)
@@ -34,7 +36,7 @@ class UpscalerReceptiveFieldTest(unittest.TestCase):
 
     def test_convolution_shrink_must_match_the_halo(self) -> None:
         with self.assertRaisesRegex(ValueError, "shrink the fine grid"):
-            ZnUpscalerModel(layer_specs="c4/k5 c2/k3 c2/k5 c1/k3")
+            ZnUpscalerModel(layer_specs="c4/k5 c2/k3 c2/k5 c1/k3", calibration=TEST_UPSCALER_CALIBRATION)
 
     def test_exact_parent_and_noise_support_for_every_output_phase(self) -> None:
         for name, model, arguments in _active_models():

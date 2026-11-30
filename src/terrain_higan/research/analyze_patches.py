@@ -33,6 +33,10 @@ from terrain_higan.training.patch_calibration import (
     pooled_patch_std,
 )
 
+from terrain_higan.etopo.distributions import Moments, Histogram, Distribution, PatchMeanAnalysis, analyze_patch_means, _sample_distribution
+from terrain_higan.etopo.patch_mean_pdf import load_patch_mean_pdf, save_patch_mean_pdf
+from terrain_higan.visualization.distributions import _pyplot, _format, _draw_distribution, _set_distribution_scale, write_patch_mean_chart, save_patch_mean_chart
+
 ANALYSIS_Z_LEVELS = range(11)
 DEFAULT_OUTPUT_DIR = DEFAULT_DATA_DIR / "analysis"
 DEFAULT_GRID_SIZE = 4096
@@ -41,82 +45,6 @@ ELEVATION_BINS = np.linspace(-8, 8, 257)
 RESIDUAL_BINS = np.concatenate(
     (-np.geomspace(1e3, 1e-8, 140), [0.0], np.geomspace(1e-8, 1e3, 140))
 )
-
-
-@dataclass
-class Moments:
-    count: int = 0
-    minimum: float | None = None
-    maximum: float | None = None
-    mean: float | None = None
-
-    def update(self, values: torch.Tensor) -> None:
-        if not values.numel():
-            return
-        minimum, maximum = torch.aminmax(values)
-        self.merge(Moments(values.numel(), minimum.item(), maximum.item(), values.double().mean().item()))
-
-    def merge(self, other: Moments) -> None:
-        if not other.count:
-            return
-        if not self.count:
-            self.count, self.minimum, self.maximum, self.mean = (
-                other.count, other.minimum, other.maximum, other.mean,
-            )
-            return
-        count = self.count + other.count
-        self.mean += (other.mean - self.mean) * other.count / count
-        self.count = count
-        self.minimum = min(self.minimum, other.minimum)
-        self.maximum = max(self.maximum, other.maximum)
-
-
-@dataclass
-class Histogram:
-    edges: np.ndarray
-    counts: np.ndarray
-    below_range: int = 0
-    above_range: int = 0
-
-    @classmethod
-    def empty(cls, edges: np.ndarray) -> Histogram:
-        return cls(edges.copy(), np.zeros(len(edges) - 1, dtype=np.int64))
-
-    def update(self, values: torch.Tensor) -> None:
-        values = values.detach().flatten()
-        edges = torch.as_tensor(self.edges, device=values.device)
-        # Calibration samples can contain 200 million pixels; bound the index buffers.
-        for chunk in values.split(HISTOGRAM_CHUNK_VALUES):
-            chunk = chunk.double()
-            indices = (torch.bucketize(chunk, edges, right=True) - 1).clamp(0, len(self.counts) - 1)
-            self.counts += torch.bincount(indices, minlength=len(self.counts)).cpu().numpy()
-            self.below_range += int((chunk < edges[0]).sum().item())
-            self.above_range += int((chunk > edges[-1]).sum().item())
-
-    def merge(self, other: Histogram) -> None:
-        if not np.array_equal(self.edges, other.edges):
-            raise ValueError("Cannot merge histograms with different bin edges")
-        self.counts += other.counts
-        self.below_range += other.below_range
-        self.above_range += other.above_range
-
-
-@dataclass
-class Distribution:
-    moments: Moments
-    histogram: Histogram
-
-    @classmethod
-    def empty(cls, edges: np.ndarray) -> Distribution:
-        return cls(Moments(), Histogram.empty(edges))
-
-    def update(self, values: torch.Tensor) -> None:
-        self.moments.update(values)
-        self.histogram.update(values)
-
-    def merge(self, other: Distribution) -> None:
-        self.moments.merge(other.moments)
-        self.histogram.merge(other.histogram)
 
 
 @dataclass
@@ -135,12 +63,6 @@ class PatchStats:
         self.elevation_m.merge(other.elevation_m)
         for name in ("elevation", "patch_means", "source_deviations", "training_residuals"):
             getattr(self, name).merge(getattr(other, name))
-
-
-@dataclass
-class PatchMeanAnalysis:
-    distribution: Distribution
-    pdf: torch.Tensor
 
 
 @dataclass
@@ -192,50 +114,6 @@ class AnalysisResults:
     z10_source: PatchStats | None
 
 
-def fit_patch_mean_pdf(
-    patch_means: torch.Tensor, *, grid_size: int = DEFAULT_GRID_SIZE,
-) -> torch.Tensor:
-    """Return a 2xN tensor containing a Gaussian-smoothed empirical PDF."""
-    samples = patch_means.detach().flatten()
-    sample_count = samples.numel()
-    if not sample_count or grid_size < 2:
-        raise ValueError("PDF fitting needs at least one sample and two grid points")
-    stddev = samples.std(correction=0)
-    bandwidth = torch.where(
-        stddev > 0, stddev * sample_count ** (-0.2), torch.ones_like(stddev),
-    )
-    minimum, maximum = torch.aminmax(samples)
-    minimum = minimum - 4.0 * bandwidth
-    maximum = maximum + 4.0 * bandwidth
-    grid_step = (maximum - minimum) / grid_size
-    grid = minimum + (
-        torch.arange(grid_size, device=samples.device, dtype=samples.dtype) + 0.5
-    ) * grid_step
-    bin_indices = ((samples - minimum) / grid_step).long().clamp(0, grid_size - 1)
-    counts = torch.bincount(bin_indices, minlength=grid_size).to(samples.dtype)
-    density = counts / (sample_count * grid_step)
-    kernel_radius = max(1, int(torch.ceil(4.0 * bandwidth / grid_step).item()))
-    kernel_positions = torch.arange(
-        -kernel_radius, kernel_radius + 1, device=samples.device, dtype=samples.dtype,
-    ) * grid_step
-    kernel = torch.exp(-0.5 * (kernel_positions / bandwidth).square())
-    kernel /= kernel.sum()
-    density = F.conv1d(
-        density.view(1, 1, -1), kernel.view(1, 1, -1), padding=kernel_radius,
-    ).flatten()
-    density /= density.sum() * grid_step
-    return torch.stack((grid, density))
-
-
-def save_patch_mean_pdf(pdf: torch.Tensor, path: Path) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    torch.save(pdf.cpu(), path)
-
-
-def load_patch_mean_pdf(path: Path, *, device: torch.device | str = "cpu") -> torch.Tensor:
-    return torch.load(path, map_location=device, weights_only=True)
-
-
 def _downsample_patches(patches: torch.Tensor) -> torch.Tensor:
     if patches.shape[-1] % 2:
         return patches.mean(dim=(2, 3), keepdim=True)
@@ -258,31 +136,6 @@ def _update_patch_stats(
     stats.training_residuals.update(patches - F.interpolate(pooled, size=patches.shape[-2:], mode="nearest"))
     if sin_cos_stats is not None:
         sin_cos_stats.update(pooled - pooled.mean(dim=(-2, -1), keepdim=True))
-
-
-def _sample_distribution(values: torch.Tensor) -> Distribution:
-    moments = Moments()
-    moments.update(values)
-    if moments.minimum == moments.maximum:
-        radius = max(0.5, abs(moments.minimum) * 1e-6)
-        edges = np.linspace(moments.minimum - radius, moments.maximum + radius, 257)
-    else:
-        edges = np.linspace(moments.minimum, moments.maximum, 257)
-    histogram = Histogram.empty(edges)
-    histogram.update(values)
-    return Distribution(moments, histogram)
-
-
-@torch.inference_mode()
-def analyze_patch_means(
-    patch_means: torch.Tensor, *, grid_size: int = DEFAULT_GRID_SIZE,
-) -> PatchMeanAnalysis:
-    """Fit already-normalized means; reusable for generated input-map crops."""
-    if not patch_means.numel():
-        raise ValueError("Patch-mean analysis needs at least one sample")
-    return PatchMeanAnalysis(
-        _sample_distribution(patch_means), fit_patch_mean_pdf(patch_means, grid_size=grid_size).cpu(),
-    )
 
 
 def _asinh_analysis(fit: AsinhFit | None) -> AsinhAnalysis | None:
@@ -410,99 +263,6 @@ def analyze_patches(
         save_patch_mean_pdf(level.sample.patch_means.pdf, output_dir / f"z{level.z_level}_patch_mean_pdf.pt")
     write_analysis_report(results, output_dir)
     return results
-
-
-def _pyplot():
-    import matplotlib
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-    return plt
-
-
-def _draw_distribution(
-    axis, distribution: Distribution, *, label: str, color: str = "#206e82", percent: bool = False,
-    log_scale: bool = False, positive: bool = False,
-) -> None:
-    histogram = distribution.histogram
-    count = histogram.counts.sum()
-    if not count:
-        axis.text(0.5, 0.5, "No observations", ha="center", va="center", transform=axis.transAxes)
-        return
-    occupied = np.flatnonzero(histogram.counts)
-    start, stop = occupied[0], occupied[-1] + 1
-    edges = histogram.edges[start:stop + 1]
-    counts = histogram.counts[start:stop]
-    # Log-spaced bins near zero have tiny widths; show their mass, not a density spike.
-    heights = 100 * counts / count if percent else counts / (count * np.diff(edges))
-    if log_scale:
-        heights = np.where(counts > 0, heights, np.nan)
-        if positive:
-            omitted = counts[edges[:-1] <= 0].sum()
-            heights = np.where(edges[:-1] > 0, heights, np.nan)
-            if omitted:
-                axis.text(0.03, 0.03, f"{label}: {omitted:,} observations in bins touching zero omitted",
-                          transform=axis.transAxes, fontsize=7)
-    # Report actual extrema, including observations outside the plotted bin range.
-    bounds = f"min={_format(distribution.moments.minimum)}, max={_format(distribution.moments.maximum)}"
-    axis.stairs(heights, edges, baseline=None if log_scale else 0,
-                alpha=0.65, color=color, label=f"{label} ({bounds})")
-    axis.set_ylabel("Observations per bin (%)" if percent else "Density")
-    axis.grid(alpha=0.2)
-
-
-def _set_distribution_scale(axis, distribution: Distribution, xscale: str) -> None:
-    """Use occupied bins from this population, while keeping shared bins for aggregation."""
-    histogram = distribution.histogram
-    occupied = np.flatnonzero(histogram.counts)
-    if not len(occupied):
-        axis.set_xscale(xscale)
-        if xscale != "linear":
-            axis.set_yscale("log")
-            axis.set_ylim(0.1, 100)
-        return
-    low, high = histogram.edges[occupied[0]], histogram.edges[occupied[-1] + 1]
-    if xscale == "log":
-        positive = occupied[histogram.edges[occupied] > 0]
-        if not len(positive):
-            axis.set(xscale="log", yscale="log", xlim=(1e-8, 1), ylim=(0.1, 100))
-            axis.text(0.5, 0.5, "No positive bins", transform=axis.transAxes, ha="center")
-            return
-        low = histogram.edges[positive[0]]
-    if xscale == "symlog":
-        extent = max(abs(low), abs(high))
-        linthresh = extent * 1e-3
-        axis.set_xscale("symlog", linthresh=linthresh)
-        axis.set_xlim(low, high)
-        axis.set_xticks([value for value in axis.get_xticks() if value == 0 or abs(value) >= linthresh])
-    else:
-        axis.set_xscale(xscale)
-    axis.set_xlim(low, high)
-    if xscale != "linear":
-        axis.set_yscale("log")
-
-
-def write_patch_mean_chart(axis, analysis: PatchMeanAnalysis, *, title: str) -> None:
-    """Draw one empirical histogram and smoothed PDF using normalized-elevation means."""
-    _draw_distribution(axis, analysis.distribution, label="Empirical histogram")
-    grid, density = analysis.pdf.numpy()
-    axis.plot(grid, density, color="#b34f43", linewidth=1.6, label="Gaussian-smoothed PDF")
-    axis.axvline(analysis.distribution.moments.mean, color="#43835d", linestyle="--", label="Mean")
-    axis.set(title=title, xlabel="Mean normalized elevation")
-    axis.legend()
-
-
-def save_patch_mean_chart(analysis: PatchMeanAnalysis, path: Path, *, title: str) -> None:
-    plt = _pyplot()
-    figure, axis = plt.subplots(figsize=(10, 6))
-    write_patch_mean_chart(axis, analysis, title=title)
-    figure.tight_layout()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    figure.savefig(path, dpi=160)
-    plt.close(figure)
-
-
-def _format(value) -> str:
-    return "N/A" if value is None else f"{value:.6g}"
 
 
 def _table_page(title: str, headers: list[str], rows: list[list[str]], notes: str):

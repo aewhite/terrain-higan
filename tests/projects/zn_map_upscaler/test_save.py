@@ -6,6 +6,8 @@ import pytest
 import torch
 from safetensors.torch import save_file
 
+from tests.fixtures.upscaler_calibration import TEST_UPSCALER_CALIBRATION
+
 from terrain_higan.projects.zn_map_upscaler.models import ZnUpscalerModel
 from terrain_higan.projects.zn_map_upscaler.save import load_zn_map_upscaler, upscaler_layers
 
@@ -15,6 +17,7 @@ def test_current_checkpoint_round_trip(tmp_path):
 
     model = ZnUpscalerModel(
         layer_specs="c8/k5 c4/k3/d2 c3/k5 c1/k3",
+        calibration=TEST_UPSCALER_CALIBRATION,
     ).eval()
     with torch.no_grad():
         model.log_pixel_step.fill_(-3.0)
@@ -41,7 +44,7 @@ def test_current_checkpoint_round_trip(tmp_path):
 def test_checkpoint_requires_model_metadata(tmp_path):
     from terrain_higan.inference.weights import load_upscaler
 
-    model = ZnUpscalerModel(layer_specs="c8/k5 c4/k3/d2 c2/k5 c1/k3")
+    model = ZnUpscalerModel(layer_specs="c8/k5 c4/k3/d2 c2/k5 c1/k3", calibration=TEST_UPSCALER_CALIBRATION)
     path = tmp_path / "upscaler.safetensors"
     save_file(model.state_dict(), path, metadata={})
     with pytest.raises(KeyError, match="layers"):
@@ -56,7 +59,7 @@ def test_checkpoint_uses_shared_z0_units_without_dataset_files(tmp_path, monkeyp
 
     monkeypatch.setattr(dataset_stats, "DEFAULT_STATS_DIR", tmp_path / "no-dataset")
     dataset_stats.load_dataset_stats.cache_clear()
-    model = ZnUpscalerModel(layer_specs="c8/k5 c4/k3/d2 c2/k5 c1/k3").eval()
+    model = ZnUpscalerModel(layer_specs="c8/k5 c4/k3/d2 c2/k5 c1/k3", calibration=TEST_UPSCALER_CALIBRATION).eval()
     for parameter in model._network.parameters():
         parameter.data.zero_()
     parent = torch.full((1, 1, 13, 13), 1.0)  # Same z0-normalized units at every level.

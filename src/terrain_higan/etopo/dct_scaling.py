@@ -3,11 +3,9 @@ from functools import lru_cache
 
 import numpy as np
 
-from terrain_higan.paths import DEFAULT_DATA_DIR
 
 PATCH_SIZE = 10
 MAGNITUDE_FLOOR = 1e-12
-RAW_DCT_PREDICTIONS_PATH = DEFAULT_DATA_DIR / "analysis" / "raw_dct_predictions.csv"
 
 
 @lru_cache(maxsize=4)

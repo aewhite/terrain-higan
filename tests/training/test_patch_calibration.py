@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 import torch
 
-from terrain_higan.etopo import analyze_patches
+from terrain_higan.research import analyze_patches
 from terrain_higan.etopo.normalization import normalize_elevation
 from terrain_higan.training import patch_calibration
 

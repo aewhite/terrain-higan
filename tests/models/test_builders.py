@@ -3,6 +3,8 @@ import unittest
 import torch
 from torch.nn.utils import parametrize
 
+from tests.fixtures.upscaler_calibration import TEST_UPSCALER_CALIBRATION
+
 from terrain_higan.models import deep_conv2d, deep_linear, parse_conv2d_layer_spec
 
 
@@ -26,7 +28,7 @@ def test_upscaler_training_and_inference_use_leaky_hidden_activations():
     from terrain_higan.inference.models import Upscaler
     from terrain_higan.projects.zn_map_upscaler.save import upscaler_layers
 
-    training = ZnUpscalerModel("c8/k5 c4/k3/d2 c2/k5 c1/k3")
+    training = ZnUpscalerModel("c8/k5 c4/k3/d2 c2/k5 c1/k3", calibration=TEST_UPSCALER_CALIBRATION)
     for model in (training, Upscaler(layers=upscaler_layers(training)), ZnPatchCritic("c8/k3 c4/k1")):
         assert any(isinstance(layer, torch.nn.LeakyReLU) for layer in model.modules())
         assert not any(isinstance(layer, torch.nn.ReLU) for layer in model.modules())

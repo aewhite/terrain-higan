@@ -10,12 +10,12 @@ import torch
 from safetensors.torch import load_file
 from torch.utils.tensorboard import SummaryWriter
 
-from terrain_higan.etopo.analyze_patches import load_patch_mean_pdf
+from terrain_higan.etopo.patch_mean_pdf import load_patch_mean_pdf
 from terrain_higan.etopo.dataloader import _discover_shards
 from terrain_higan.projects.zn_map_upscaler.analyze_input_maps import analyze_input_maps
 from terrain_higan.projects.zn_map_upscaler.config import Z_LEVEL_CONFIGS, ZnUpscalerConfig
 from terrain_higan.projects.zn_map_upscaler.generate_input_maps import generate_maps
-from terrain_higan.projects.zn_map_upscaler.models import ZnPatchCritic, ZnUpscalerModel
+from terrain_higan.projects.zn_map_upscaler.models import UpscalerCalibration, ZnPatchCritic, ZnUpscalerModel
 from terrain_higan.projects.zn_map_upscaler.reference_patches import load_reference_refiner, reference_patch_batches
 from terrain_higan.training.patch_calibration import (
     DEFAULT_SAMPLE_SIZE, NOISE_SEED, generate_patch_calibration, load_patch_calibration,
@@ -106,7 +106,10 @@ def _train_and_save(config: ZnUpscalerConfig) -> None:
     residual_geometric_mean = calibration.residual_geometric_mean
     if residual_geometric_mean is None or not 0 < residual_geometric_mean < float("inf"):
         raise ValueError(f"Expected a positive finite residual geometric mean for z{config.z_level}")
-    model = ZnUpscalerModel(layer_specs=config.model_layer_specs, calibration=calibration, preserve_parent_mean=config.preserve_parent_mean).to(device)
+    model = ZnUpscalerModel(
+        layer_specs=config.model_layer_specs,
+        calibration=UpscalerCalibration.from_patch_calibration(calibration),
+    ).to(device)
     analyze_training_input_maps(config, device)
     input_map_patch_mean_pdf = load_patch_mean_pdf(
         config.input_map_patch_mean_pdf_path,
@@ -129,17 +132,11 @@ def _train_and_save(config: ZnUpscalerConfig) -> None:
     input_map_stage = None
     try:
         checkpoint_path = config.model_run_dir / "best_generator.safetensors"
-        checkpoint_metric = "parent_mean_mse"
-        if config.preserve_parent_mean:
-            checkpoint_metric = "hyperplane_loss"
-        checkpoint_options = {"metric": checkpoint_metric} if checkpoint_metric != "parent_mean_mse" else {}
         checkpoint = None if config.profile_only else ZnUpscalerCheckpoint(
-            partial(save_zn_map_upscaler_checkpoint, model, checkpoint_path, **checkpoint_options),
-            metric=checkpoint_metric,
+            partial(save_zn_map_upscaler_checkpoint, model, checkpoint_path),
         )
         loss_trend = ZnUpscalerLossTrendStage(
             config.loss_lookback_steps, minimum_steps=config.minimum_steps,
-            preserve_parent_mean=config.preserve_parent_mean,
         )
         input_map_stage = MaterializedInputMapStage(
             maps_dir=config.maps_dir,
@@ -229,7 +226,7 @@ def _train_and_save(config: ZnUpscalerConfig) -> None:
             "stopped_early": steps < config.num_steps,
             "export_step": export_step,
         }
-        training_state[f"export_{checkpoint_metric}"] = export_score
+        training_state["export_parent_mean_mse"] = export_score
         (config.model_run_dir / "training_state.json").write_text(json.dumps(training_state, indent=2) + "\n")
         model_path, pt2_path, onnx_path = save_zn_map_upscaler(model, config)
         print(f"Saved zn upscaler state dict: {model_path}")
@@ -339,8 +336,6 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--analysis-dir", type=Path, default=defaults.analysis_dir,
                         help="Stats root containing zN/calibration.json")
     parser.add_argument("--model-layer-specs", default=defaults.model_layer_specs)
-    parser.add_argument("--preserve-parent-mean", action=argparse.BooleanOptionalAction,
-                        default=defaults.preserve_parent_mean)
     for name in ("generator_hyperplane_loss_weight",
                  "critic_center_loss_weight", "critic_l1_loss_weight",
                  "critic_interpolation_loss_weight"):
@@ -364,7 +359,6 @@ def main(argv: list[str] | None = None) -> None:
             analysis_dir=args.analysis_dir,
             model_layer_specs=args.model_layer_specs,
             generator_hyperplane_loss_weight=args.generator_hyperplane_loss_weight,
-            preserve_parent_mean=args.preserve_parent_mean,
             critic_center_loss_weight=args.critic_center_loss_weight,
             critic_l1_loss_weight=args.critic_l1_loss_weight,
             critic_interpolation_loss_weight=args.critic_interpolation_loss_weight,

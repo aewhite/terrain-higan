@@ -1,6 +1,6 @@
 """Elevation-balanced z7–z10 raw-patch or nearest-upscaling residual diagnostics.
 
-Run: python -m terrain_higan.etopo.plot_dct_histograms --source raw
+Run: python -m terrain_higan.research.plot_dct_histograms --source raw
 Use --source residual for patch-standardized nearest-upscaling residuals.
 Both modes randomly sample candidates without replacement, discard flat patches,
 then balance selection across occupied equal-width patch-mean elevation bins.
@@ -50,12 +50,64 @@ import torch
 from torch.nn import functional as F
 
 from terrain_higan.etopo.dataloader import DEFAULT_ETOPO_BASE_DIR
-from terrain_higan.etopo.dct_scaling import MAGNITUDE_FLOOR, RAW_DCT_PREDICTIONS_PATH, dct_coefficients
+from terrain_higan.etopo.dct_scaling import MAGNITUDE_FLOOR, dct_coefficients
 from terrain_higan.etopo.normalization import fit_asinh_divisor, normalize_elevation
-from terrain_higan.etopo.sampling import sample_patches, balanced_indices
 from terrain_higan.models.upscaling import upscale_input_map_2x
-from terrain_higan.paths import DEFAULT_RUNS_DIR
+from terrain_higan.paths import DEFAULT_DATA_DIR, DEFAULT_RUNS_DIR
 
+
+def sample_patches(base_dir: Path, zoom: int, count: int,
+                   rng: np.random.Generator) -> np.ndarray:
+    shards = sorted((base_dir / f"z{zoom}" / "10x10").glob("shard-*"))
+    sizes = []
+    for shard in shards:
+        size = shard.stat().st_size
+        if size % 400:
+            raise ValueError(f"Incomplete float32 10x10 patch in {shard}")
+        sizes.append(size // 400)
+    total = sum(sizes)
+    if total < count:
+        raise ValueError(f"z{zoom}: requested {count:,} candidates but only {total:,} available")
+    indices = np.sort(rng.choice(total, count, replace=False))
+    patches = np.empty((count, 10, 10), dtype=np.float32)
+    offset = 0
+    for shard, size in zip(shards, sizes):
+        first, last = np.searchsorted(indices, [offset, offset + size])
+        if last > first:
+            source = np.memmap(shard, dtype=np.float32, mode="r", shape=(size, 10, 10))
+            patches[first:last] = source[indices[first:last] - offset]
+        offset += size
+    return patches
+
+
+def balanced_indices(means: np.ndarray, count: int, bins: int,
+                     rng: np.random.Generator) -> np.ndarray:
+    """Equal quotas over occupied equal-width bins, limited by available samples."""
+    if len(means) < count:
+        raise ValueError(f"Need {count:,} nonflat patches; found {len(means):,}")
+    _, edges = np.histogram(means, bins=bins)
+    labels = np.searchsorted(edges[1:-1], means, side="right")
+    capacities = np.bincount(labels, minlength=bins)
+    quotas = np.zeros(bins, dtype=int)
+    remaining = count
+    while remaining:
+        active = np.flatnonzero(quotas < capacities)
+        # Randomize who gets a remainder when count is not divisible by bins.
+        rng.shuffle(active)
+        increment = max(1, remaining // len(active))
+        for index in active:
+            take = min(increment, capacities[index] - quotas[index], remaining)
+            quotas[index] += take
+            remaining -= take
+    order = np.argsort(labels, kind="stable")
+    boundaries = np.concatenate(([0], np.cumsum(capacities)))
+    return np.concatenate([
+        rng.choice(order[boundaries[i]:boundaries[i + 1]], quota, replace=False)
+        for i, quota in enumerate(quotas) if quota
+    ])
+
+
+RAW_DCT_PREDICTIONS_PATH = DEFAULT_DATA_DIR / "analysis" / "raw_dct_predictions.csv"
 ZOOMS = (7, 8, 9, 10)
 COLORS = ("tab:blue", "tab:orange", "tab:green", "tab:red")
 

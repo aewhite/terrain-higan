@@ -1,21 +1,20 @@
 """Neural models for map-based z(n) terrain upscaling."""
 
+from dataclasses import dataclass
 import math
 
 import torch
 from torch import nn
 from torch.nn import functional as F
 
-from terrain_higan.constants import DEFAULT_UPSCALER_LOG_PIXEL_STEP
 from terrain_higan.etopo.normalization import apply_sin_cos_filters_at_frequencies
 from terrain_higan.models import deep_conv2d, parse_conv2d_layer_spec
 from terrain_higan.models.context_aware_conv2d import ContextAwareConv2d
 from terrain_higan.models.responsive_clipper import ResponsiveClipper
 from terrain_higan.models.upscaling import (
     UPSCALER_SHRINK as _CONVOLUTION_SHRINK,
-    mean_preserving_bilinear,
 )
-from terrain_higan.training.patch_calibration import AsinhFit, PatchCalibration
+from terrain_higan.training.patch_calibration import AsinhFit, PatchCalibration, ValueRange
 
 
 class ScaledSinh(nn.Module):
@@ -70,42 +69,48 @@ def _build_upscaler_network(layer_specs: str) -> FineGridUpscalerNetwork:
     return FineGridUpscalerNetwork(*layers[:-1])
 
 
-def _center_2x2_blocks(values: torch.Tensor) -> torch.Tensor:
-    # Pad by one block to support dynamic exports with just one parent row or column.
-    blocks = F.pixel_unshuffle(F.pad(values, (0, 2, 0, 2)), 2)
-    return F.pixel_shuffle(blocks - blocks.mean(dim=1, keepdim=True), 2)[..., :-2, :-2]
+@dataclass(frozen=True)
+class UpscalerCalibration:
+    residual_vs: float
+    residual_vh: float
+    log_pixel_step: float
+    residual: ValueRange
+    elevation: ValueRange
+
+    def __post_init__(self) -> None:
+        if any(not math.isfinite(value) or value <= 0 for value in (self.residual_vs, self.residual_vh)):
+            raise ValueError("Upscaler residual calibration scales must be positive and finite")
+        if not math.isfinite(self.log_pixel_step):
+            raise ValueError("Upscaler log pixel step must be finite")
+        for bounds in (self.residual, self.elevation):
+            if not (math.isfinite(bounds.minimum) and math.isfinite(bounds.maximum)
+                    and bounds.minimum <= bounds.maximum):
+                raise ValueError("Upscaler clipping bounds must be finite and ordered")
+
+    @classmethod
+    def from_patch_calibration(cls, calibration: PatchCalibration) -> "UpscalerCalibration":
+        fit = calibration.asinh.residual
+        frequency = calibration.sin_cos.high_frequency
+        if fit is None or frequency is None or not math.isfinite(frequency) or frequency <= 0:
+            raise ValueError(f"Invalid residual fit or sin/cos frequency for z{calibration.z_level}")
+        return cls(fit.vs, fit.vh, math.log(0.25 / frequency),
+                   calibration.ranges.residual, calibration.ranges.elevation)
 
 
 class ZnUpscalerModel(nn.Module):
     """Train the residual upscaler with weights compatible with portable inference."""
 
     def __init__(
-        self, layer_specs: str | FineGridUpscalerNetwork, *, calibration: PatchCalibration | None = None,
-        preserve_parent_mean: bool = False,
+        self, layer_specs: str | FineGridUpscalerNetwork, *, calibration: UpscalerCalibration,
     ) -> None:
         super().__init__()
         self._network = _build_upscaler_network(layer_specs) if isinstance(layer_specs, str) else layer_specs
         if self._network[-1].out_channels != 1:
             raise ValueError("Upscaler output must have one residual channel")
-        self.preserve_parent_mean = preserve_parent_mean
-        fit = UNIT_FIT
-        log_pixel_step = DEFAULT_UPSCALER_LOG_PIXEL_STEP
-        if calibration is None:
-            limit = torch.finfo(torch.float32).max
-            self.residual_clipper = ResponsiveClipper(-limit, limit)
-            self.global_clipper = ResponsiveClipper(-limit, limit)
-        else:
-            fit = calibration.asinh.residual
-            frequency = calibration.sin_cos.high_frequency
-            if fit is None or frequency is None or frequency <= 0:
-                raise ValueError(f"Missing residual fit or sin/cos frequency for z{calibration.z_level}")
-            log_pixel_step = math.log(0.25 / frequency)
-            residual = calibration.ranges.residual
-            elevation = calibration.ranges.elevation
-            self.residual_clipper = ResponsiveClipper(residual.minimum, residual.maximum)
-            self.global_clipper = ResponsiveClipper(elevation.minimum, elevation.maximum)
-        self.output_response = ScaledSinh(fit.vs, fit.vh)
-        self.register_buffer("log_pixel_step", torch.tensor(log_pixel_step, dtype=torch.float32))
+        self.residual_clipper = ResponsiveClipper(calibration.residual.minimum, calibration.residual.maximum)
+        self.global_clipper = ResponsiveClipper(calibration.elevation.minimum, calibration.elevation.maximum)
+        self.output_response = ScaledSinh(calibration.residual_vs, calibration.residual_vh)
+        self.register_buffer("log_pixel_step", torch.tensor(calibration.log_pixel_step, dtype=torch.float32))
 
     def forward(self, input_map: torch.Tensor, noise: torch.Tensor) -> torch.Tensor:
         parent = F.interpolate(input_map, scale_factor=2, mode="bilinear", align_corners=False)
@@ -115,14 +120,9 @@ class ZnUpscalerModel(nn.Module):
         fine_noise = F.pixel_shuffle(noise.clamp(-5.0, 5.0), 2)[..., 1:-1, 1:-1]
         raw = self._network(torch.cat((elevation, sin_cos, fine_noise), dim=1))
         residual = self.residual_clipper(self.output_response(raw))
-        if self.preserve_parent_mean:
-            parent = mean_preserving_bilinear(input_map, parent)
         halo = _CONVOLUTION_SHRINK // 2
         parent = parent[..., halo:-halo, halo:-halo]
         output = self.global_clipper(parent + residual)
-        if self.preserve_parent_mean:
-            residual = _center_2x2_blocks(output - parent)
-            output = parent + residual
         if self.training:
             return torch.cat((raw, residual, output), dim=1)
         return output

@@ -5,7 +5,7 @@ import pytest
 from terrain_higan.etopo.dct_scaling import dct_basis, dct_coefficients
 from terrain_higan.dataset_stats import load_elevation_normalization
 from terrain_higan.etopo.normalization import normalize_elevation
-from terrain_higan.etopo.plot_dct_histograms import (
+from terrain_higan.research.plot_dct_histograms import (
     DCTExtrapolation, dct_log_magnitudes, fit_asinh_scale, fit_dct_extrapolation, load_patches, normalize_dct,
     normalized_residuals, plot_dct_before_normalization, prepare_patches, save_dct_extrapolation,
 )
@@ -64,7 +64,7 @@ def test_dct_preserves_signed_frequencies_and_energy():
 def test_spectral_scale_ignores_dc_even_when_zero_or_dominant(monkeypatch):
     coefficients = np.full((3, 10, 10), 2.0)
     values = np.ones_like(coefficients)
-    monkeypatch.setattr("terrain_higan.etopo.plot_dct_histograms.dct_coefficients",
+    monkeypatch.setattr("terrain_higan.research.plot_dct_histograms.dct_coefficients",
                         lambda _: coefficients)
     for dc in (0.0, 1e30):
         coefficients[:, 0, 0] = dc
@@ -157,7 +157,7 @@ def test_original_and_prediction_plots_use_identical_measurements_and_fit_anchor
     pooled = {z: means[z].ravel()[1:].mean() for z in means}
     fit = fit_dct_extrapolation(means, pooled)
     predictions_path = tmp_path / "analysis" / "raw_dct_predictions.csv"
-    with patch("terrain_higan.etopo.plot_dct_histograms.plt.close") as close, \
+    with patch("terrain_higan.research.plot_dct_histograms.plt.close") as close, \
             patch("matplotlib.figure.Figure.savefig"), patch("matplotlib.figure.Figure.tight_layout"):
         plot_dct_before_normalization(means, fit, tmp_path / "before.png", label="Raw", generation="same-run")
         before = plt.gcf()

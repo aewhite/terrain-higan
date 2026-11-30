@@ -664,7 +664,6 @@ def test_high_zoom_uses_unblurred_refiner_references_and_logs_both_spectra(
     for name in ("model_optimizer", "critic_optimizer"):
         optimizer = options[name]
         assert optimizer.state and all(state["step"].item() == 1 for state in optimizer.state.values())
-    assert options["model"].preserve_parent_mean is False
     assert isinstance(options["probes"], RandomHyperplanes)
     assert refine.call_count == 2
     reference_call, interpolation_call = refine.call_args_list

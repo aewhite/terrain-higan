@@ -22,6 +22,7 @@ from terrain_higan.projects.z0_generator.config import (
     Z0GeneratorConfig,
 )
 from terrain_higan.projects.z0_generator.models import Z0Generator
+from terrain_higan.training.latest import update_latest_symlink
 
 
 class Z0GeneratorExportModule(nn.Module):
@@ -83,7 +84,7 @@ def export_z0_generator(
             _remove_if_exists(temporary_path)
 
     if update_latest:
-        _update_latest_symlink(config.model_dir, output_dir)
+        update_latest_symlink(config.model_dir, output_dir)
 
     return state_dict_path, pt2_path, onnx_path, metadata_path
 
@@ -176,17 +177,6 @@ def _write_metadata(
         "export_example_noise_shape": [2, 1, config.noise_size, config.noise_size],
     }
     path.write_text(json.dumps(metadata, indent=2) + "\n")
-
-
-def _update_latest_symlink(model_dir: Path, model_run_dir: Path) -> None:
-    latest_path = model_dir / "latest"
-    temporary_latest_path = _temporary_path(latest_path)
-    relative_target = model_run_dir.relative_to(model_dir)
-    try:
-        temporary_latest_path.symlink_to(relative_target, target_is_directory=True)
-        temporary_latest_path.replace(latest_path)
-    finally:
-        _remove_if_exists(temporary_latest_path)
 
 
 def _temporary_path(path: Path) -> Path:

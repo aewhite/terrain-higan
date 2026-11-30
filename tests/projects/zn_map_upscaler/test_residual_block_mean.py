@@ -4,6 +4,8 @@ from unittest.mock import Mock
 import torch
 import torch.nn.functional as F
 
+from tests.fixtures.upscaler_calibration import TEST_UPSCALER_CALIBRATION
+
 from terrain_higan.constants import TERRAIN_STATS
 from terrain_higan.projects.zn_map_upscaler.models import ZnUpscalerModel
 from terrain_higan.projects.zn_map_upscaler.stages import (
@@ -32,7 +34,7 @@ class ParentMeanTest(unittest.TestCase):
         self.assertIsNone(parents.grad)
 
     def test_rectangular_output_alignment_and_meter_diagnostics(self) -> None:
-        model = ZnUpscalerModel(layer_specs="c8/k5 c4/k3/d2 c2/k5 c1/k3")
+        model = ZnUpscalerModel(layer_specs="c8/k5 c4/k3/d2 c2/k5 c1/k3", calibration=TEST_UPSCALER_CALIBRATION)
         with torch.no_grad():
             for name, parameter in model.named_parameters():
                 if "clipper" not in name:

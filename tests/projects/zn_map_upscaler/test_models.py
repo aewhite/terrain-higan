@@ -5,23 +5,12 @@ import pytest
 import torch
 import torch.nn.functional as F
 
+from tests.fixtures.upscaler_calibration import TEST_UPSCALER_CALIBRATION
+
 from terrain_higan.inference.models import Upscaler
 from terrain_higan.projects.zn_map_upscaler.config import ZnUpscalerConfig
-from terrain_higan.projects.zn_map_upscaler.models import ZnUpscalerModel, upscaler_sin_cos_frequencies
+from terrain_higan.projects.zn_map_upscaler.models import UpscalerCalibration, ZnUpscalerModel, upscaler_sin_cos_frequencies
 from terrain_higan.projects.zn_map_upscaler.save import upscaler_layers
-
-
-def test_single_head_parent_projection_after_clipping():
-    model = ZnUpscalerModel("c8/k5 c4/k3/d2 c2/k5 c1/k3", preserve_parent_mean=True)
-    parents = torch.randn(2, 1, 12, 15) * 0.1 + 0.1
-    noise = torch.randn(2, 4, 12, 15)
-    with torch.no_grad():
-        model.global_clipper.max_x.fill_(0.05)
-    raw, residual, terrain = model(parents, noise).chunk(3, dim=1)
-    assert raw.shape[1] == 1
-    torch.testing.assert_close(F.avg_pool2d(terrain, 2), parents[..., 4:-4, 4:-4])
-    torch.testing.assert_close(F.avg_pool2d(residual, 2), torch.zeros_like(parents[..., 4:-4, 4:-4]))
-    torch.testing.assert_close(model.eval()(parents, noise), terrain)
 
 
 class ZnUpscalerModelTest(unittest.TestCase):
@@ -49,7 +38,7 @@ class ZnUpscalerModelTest(unittest.TestCase):
             fine_noise[:, 0, row::2, column::2] = noise[:, channel].clamp(-5, 5)
         expected_features.append(fine_noise)
         expected_features = torch.cat(expected_features, dim=1)
-        training = ZnUpscalerModel(ZnUpscalerConfig().model_layer_specs)
+        training = ZnUpscalerModel(ZnUpscalerConfig().model_layer_specs, calibration=TEST_UPSCALER_CALIBRATION)
         inference = Upscaler(layers=upscaler_layers(training))
         with torch.no_grad():
             training.log_pixel_step.fill_(math.log(0.125))
@@ -70,7 +59,7 @@ class ZnUpscalerModelTest(unittest.TestCase):
         torch.testing.assert_close(inference_output, training_output, rtol=0, atol=1e-6)
 
     def test_training_and_evaluation_outputs(self) -> None:
-        model = ZnUpscalerModel(layer_specs="c8/k5 c4/k3/d2 c2/k5 c1/k3")
+        model = ZnUpscalerModel(layer_specs="c8/k5 c4/k3/d2 c2/k5 c1/k3", calibration=TEST_UPSCALER_CALIBRATION)
         input_map = torch.randn(2, 1, 12, 15) * 0.01
         noise = torch.randn(2, 4, 12, 15)
         training_maps = model(input_map, noise)
@@ -96,7 +85,7 @@ class ZnUpscalerModelTest(unittest.TestCase):
         baseline_parent = F.interpolate(
             input_map, scale_factor=2, mode="bilinear", align_corners=False,
         )[..., 8:-8, 8:-8]
-        model = ZnUpscalerModel(layer_specs="c8/k5 c4/k3/d2 c2/k5 c1/k3")
+        model = ZnUpscalerModel(layer_specs="c8/k5 c4/k3/d2 c2/k5 c1/k3", calibration=TEST_UPSCALER_CALIBRATION)
         with torch.no_grad():
             for parameter in model._network.parameters():
                 parameter.zero_()
@@ -110,14 +99,6 @@ class ZnUpscalerModelTest(unittest.TestCase):
         _, residuals, output_map = model(input_map, noise).split(1, dim=1)
         torch.testing.assert_close(residuals, torch.zeros_like(baseline_parent), rtol=0, atol=0)
         torch.testing.assert_close(output_map, baseline_parent, rtol=0, atol=1e-10)
-        parent_cells = input_map[..., 4:-4, 4:-4]
-        model.preserve_parent_mean = True
-        _, _, exact_output = model(input_map, noise).split(1, dim=1)
-        correction = parent_cells - F.avg_pool2d(baseline_parent, 2)
-        expected = baseline_parent + correction.repeat_interleave(2, -2).repeat_interleave(2, -1)
-        torch.testing.assert_close(exact_output, expected, rtol=0, atol=0)
-        torch.testing.assert_close(F.avg_pool2d(exact_output, 2), parent_cells)
-        model.preserve_parent_mean = False
         block_means = F.avg_pool2d(residuals, 2, 2)
         torch.testing.assert_close(block_means, torch.zeros_like(block_means), rtol=0, atol=1e-10)
         with torch.no_grad():
@@ -130,7 +111,7 @@ class ZnUpscalerModelTest(unittest.TestCase):
 
     @pytest.mark.export
     def test_dynamic_model_export(self) -> None:
-        model = ZnUpscalerModel(layer_specs="c8/k5 c4/k3/d2 c2/k5 c1/k3").eval()
+        model = ZnUpscalerModel(layer_specs="c8/k5 c4/k3/d2 c2/k5 c1/k3", calibration=TEST_UPSCALER_CALIBRATION).eval()
         with torch.no_grad():
             model._network[-1].bias.fill_(6.0)
         batch = torch.export.Dim("batch", min=1)
@@ -151,7 +132,7 @@ class ZnUpscalerModelTest(unittest.TestCase):
                 self.assertTrue(torch.isfinite(output).all())
 
     def test_noise_clipping(self) -> None:
-        model = ZnUpscalerModel(layer_specs="c8/k5 c4/k3/d2 c2/k5 c1/k3").eval()
+        model = ZnUpscalerModel(layer_specs="c8/k5 c4/k3/d2 c2/k5 c1/k3", calibration=TEST_UPSCALER_CALIBRATION).eval()
         input_map = torch.zeros(1, 1, 12, 12)
         for value in (-6.0, 6.0):
             noise = torch.full((1, 4, 12, 12), value)
@@ -161,7 +142,7 @@ class ZnUpscalerModelTest(unittest.TestCase):
 def test_calibration_controls_decoder_frequency_and_clipping(tmp_path, write_calibration):
     config = ZnUpscalerConfig(analysis_dir=tmp_path)
     calibration = write_calibration(config)
-    model = ZnUpscalerModel(config.model_layer_specs, calibration=calibration)
+    model = ZnUpscalerModel(config.model_layer_specs, calibration=UpscalerCalibration.from_patch_calibration(calibration))
     _, high = upscaler_sin_cos_frequencies(model.log_pixel_step)
     assert high.item() == pytest.approx(calibration.sin_cos.high_frequency)
 

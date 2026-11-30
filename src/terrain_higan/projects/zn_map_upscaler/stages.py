@@ -442,11 +442,8 @@ class ZnUpscalerLossTrendStage(LossTrendStage):
 
     def __init__(
         self, lookback_steps: int = 10_000, *, minimum_steps: int = 50_000,
-        preserve_parent_mean: bool = False,
     ) -> None:
-        losses = ("generator_hyperplane_loss",)
-        if not preserve_parent_mean:
-            losses += ("generator_parent_mean_loss",)
+        losses = ("generator_hyperplane_loss", "generator_parent_mean_loss")
         super().__init__(
             lookback_steps, minimum_steps=minimum_steps,
             minimize=losses,
@@ -462,9 +459,8 @@ class ZnUpscalerLossTrendStage(LossTrendStage):
 class ZnUpscalerCheckpoint:
     """Save the generator that produced a qualifying per-step score."""
 
-    def __init__(self, save_checkpoint: Callable[[int, float], None], *, metric: str = "parent_mean_mse") -> None:
+    def __init__(self, save_checkpoint: Callable[[int, float], None]) -> None:
         self._save_checkpoint = save_checkpoint
-        self.metric = metric
         self.selected_checkpoint: tuple[int, float] | None = None
 
     def consider(self, step: int, loss: torch.Tensor) -> None:
@@ -481,7 +477,7 @@ class ZnUpscalerCheckpoint:
                 return
         self._save_checkpoint(step, score)
         self.selected_checkpoint = step, score
-        print(f"Step {step:,}: saved generator checkpoint with {self.metric} {score:.6g}")
+        print(f"Step {step:,}: saved generator checkpoint with parent_mean_mse {score:.6g}")
 
 
 class RefineReferencePatchesStage:
@@ -528,7 +524,6 @@ class ZnUpscalerTrainStage:
         self._parent_mean_loss_weight = parent_mean_loss_weight
         self._residual_scale_squared = residual_geometric_mean ** 2
         self._checkpoint = checkpoint
-        self._preserve_parent_mean = getattr(model, "preserve_parent_mean", False)
         self._critic_center_loss_weight, self._critic_l1_loss_weight = critic_center_loss_weight, critic_l1_loss_weight
         if critic_interpolation_loss_weight and refiner is None:
             raise ValueError("Critic interpolation requires a frozen patch refiner")
@@ -599,13 +594,9 @@ class ZnUpscalerTrainStage:
             raise ValueError("Real and generated patch shapes/counts must match")
         with profile_range("train/generated_residual_losses"):
             parent_output = metric_outputs[:, 1:]
-            if self._preserve_parent_mean:
-                parent_output = parent_output.detach()
             parent_mse = parent_mean_loss(parent_output, data.input_metric_patches)
             parent_mean = parent_mse / self._residual_scale_squared
-            parent_contribution = (
-                parent_mean.new_zeros(()) if self._preserve_parent_mean else self._parent_mean_loss_weight * parent_mean
-            )
+            parent_contribution = self._parent_mean_loss_weight * parent_mean
         with profile_range("train/patch_normalization"):
             real_means = real_patches.mean(dim=(-2, -1), keepdim=True)
             generated_means = generated_patches.mean(dim=(-2, -1), keepdim=True)
@@ -630,8 +621,7 @@ class ZnUpscalerTrainStage:
             generator_loss = (adversarial + self._hyperplane_loss_weight * hyperplane
                               + parent_contribution)
         if self._checkpoint is not None:
-            checkpoint_loss = hyperplane if self._preserve_parent_mean else parent_mse
-            self._checkpoint.consider(context.step_number, checkpoint_loss)
+            self._checkpoint.consider(context.step_number, parent_mse)
         interpolation = critic_loss.new_zeros(())
         if self._critic_interpolation_loss_weight:
             with profile_range("train/critic_interpolation"):

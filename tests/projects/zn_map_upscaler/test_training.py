@@ -11,6 +11,8 @@ import torch.nn.functional as F
 from tensorboard.backend.event_processing.event_accumulator import EventAccumulator
 from torch.utils.tensorboard import SummaryWriter
 
+from tests.fixtures.upscaler_calibration import TEST_UPSCALER_CALIBRATION
+
 from terrain_higan.projects.stochastic_patch_refiner.models import PatchRefiner
 from terrain_higan.projects.zn_map_upscaler import stages
 from terrain_higan.projects.zn_map_upscaler.config import ZnUpscalerConfig
@@ -249,7 +251,7 @@ class ZnUpscalerTrainingTest(unittest.TestCase):
             torch.testing.assert_close(call.args[1], scores.mean(dim=1)[indices])
 
     def test_export_failure_cleans_temporary_artifacts_without_publishing(self) -> None:
-        model = ZnUpscalerModel(layer_specs="c8/k5 c4/k3/d2 c2/k5 c1/k3")
+        model = ZnUpscalerModel(layer_specs="c8/k5 c4/k3/d2 c2/k5 c1/k3", calibration=TEST_UPSCALER_CALIBRATION)
         with TemporaryDirectory() as directory:
             config = ZnUpscalerConfig(model_dir=Path(directory))
             onnx = Mock()
@@ -305,7 +307,7 @@ def _check_training(z_level, device_name):
                              generator_parent_mean_loss_weight=0.23)
     size = config.patch_size
     probes = RandomHyperplanes(count=4, patch_size=size).to(device)
-    model = ZnUpscalerModel(layer_specs="c8/k5 c4/k3/d2 c2/k5 c1/k3").to(device)
+    model = ZnUpscalerModel(layer_specs="c8/k5 c4/k3/d2 c2/k5 c1/k3", calibration=TEST_UPSCALER_CALIBRATION).to(device)
     critic = ZnPatchCritic("c4/k3 c2/k1").to(device)
     initial_model = [parameter.detach().clone() for parameter in model.parameters()]
     initial_critic = [parameter.detach().clone() for parameter in critic.parameters()]

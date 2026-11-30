@@ -7,6 +7,8 @@ import weakref
 import numpy as np
 import torch
 
+from tests.fixtures.upscaler_calibration import TEST_UPSCALER_CALIBRATION
+
 from terrain_higan.projects.zn_map_upscaler import train
 from terrain_higan.projects.zn_map_upscaler.config import ZnUpscalerConfig
 from terrain_higan.projects.zn_map_upscaler.models import ZnUpscalerModel
@@ -56,7 +58,7 @@ class MapMaterializationTest(unittest.TestCase):
                 source_dir.mkdir()
                 source_maps = np.random.default_rng(3).normal(0, 0.01, (3, 1, map_size, map_size)).astype(np.float32)
                 np.save(source_dir / "maps_000000.npy", source_maps)
-                model = ZnUpscalerModel(layer_specs="c4/k5 c4/k3/d2 c4/k5 c1/k3").eval()
+                model = ZnUpscalerModel(layer_specs="c4/k5 c4/k3/d2 c4/k5 c1/k3", calibration=TEST_UPSCALER_CALIBRATION).eval()
                 source = MapBatchSource(source_dir, map_size=map_size)
                 torch.manual_seed(7)
                 expected = []

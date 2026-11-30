@@ -7,6 +7,8 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
+from tests.fixtures.upscaler_calibration import TEST_UPSCALER_CALIBRATION
+
 from terrain_higan.constants import TERRAIN_STATS
 from terrain_higan.projects.z0_generator.export import EXPORT_MINIMUM_INPUT_SIZE, Z0GeneratorExportModule
 from terrain_higan.projects.z0_generator.models import Z0Generator
@@ -67,7 +69,8 @@ class ZnUpscalerTrainingCropsTest(unittest.TestCase):
         for z_level in (1, 20):
             with self.subTest(z_level=z_level):
                 model = ZnUpscalerModel(
-                    layer_specs="c8/k5 c4/k3/d2 c2/k5 c1/k3", preserve_parent_mean=z_level > 10,
+                    layer_specs="c8/k5 c4/k3/d2 c2/k5 c1/k3",
+                    calibration=TEST_UPSCALER_CALIBRATION,
                 ).double().eval()
                 input_map = torch.randn(2, 1, 43, 75, dtype=torch.double) * 0.01
                 noise = torch.randn(2, 4, 43, 75, dtype=torch.double)
@@ -118,7 +121,7 @@ class ZnUpscalerTrainingCropsTest(unittest.TestCase):
                     torch.testing.assert_close(metric, crop[:, halo:halo+metric_size, halo:halo+metric_size])
                 np.testing.assert_array_equal(np.load(source / "maps_000000.npy"), maps)
 
-                model = ZnUpscalerModel(layer_specs="c8/k5 c4/k3/d2 c2/k5 c1/k3").double()
+                model = ZnUpscalerModel(layer_specs="c8/k5 c4/k3/d2 c2/k5 c1/k3", calibration=TEST_UPSCALER_CALIBRATION).double()
                 full_maps = torch.from_numpy(maps[selected.numpy()]).double()
                 full_noise = torch.randn(2, 4, 32, 35, dtype=torch.double)
                 cropped_noise = torch.stack([
@@ -211,7 +214,7 @@ class ZnUpscalerTrainingCropsTest(unittest.TestCase):
 
     def test_crop_diagnostics_align_with_the_metric_parent(self):
         torch.manual_seed(7)
-        model = ZnUpscalerModel(layer_specs="c8/k5 c4/k3/d2 c2/k5 c1/k3")
+        model = ZnUpscalerModel(layer_specs="c8/k5 c4/k3/d2 c2/k5 c1/k3", calibration=TEST_UPSCALER_CALIBRATION)
         data = ZnUpscalerStepData()
         data.input_map = torch.randn(2, 1, 16, 16) * 0.01
         data.input_metric_patches = center_crop(data.input_map, 6)

@@ -12,6 +12,8 @@ import zipfile
 
 from safetensors.torch import save_file
 
+from tests.fixtures.upscaler_calibration import TEST_UPSCALER_CALIBRATION
+
 from terrain_higan.projects.z0_generator.models import Z0Generator
 from terrain_higan.projects.zn_map_upscaler.models import ZnUpscalerModel
 from terrain_higan.projects.zn_map_upscaler.save import upscaler_layers
@@ -51,7 +53,7 @@ class DistributionTests(unittest.TestCase):
             save_file(z0.state_dict(), weights / release.WEIGHT_PATHS[0], metadata={
                 "normalization": json.dumps(asdict(z0.normalization)),
             })
-            z1 = ZnUpscalerModel("c4/k5 c2/k3/d2 c2/k5 c1/k3")
+            z1 = ZnUpscalerModel("c4/k5 c2/k3/d2 c2/k5 c1/k3", calibration=TEST_UPSCALER_CALIBRATION)
             save_file(z1.state_dict(), weights / release.WEIGHT_PATHS[1], metadata={"layers": json.dumps(upscaler_layers(z1))})
             stage = root / "stage"
             stage.mkdir()

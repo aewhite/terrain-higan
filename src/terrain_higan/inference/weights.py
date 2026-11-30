@@ -73,7 +73,6 @@ def load_upscaler(path: Path) -> Upscaler:
         raise ValueError(f"Missing upscaler layer descriptions in {path}. Re-export the checkpoint.")
     model = Upscaler(
         layers=json.loads(metadata["layers"]),
-        preserve_parent_mean=json.loads(metadata.get("preserve_parent_mean", "false")),
     )
     try:
         model.load_state_dict(state_dict, strict=True)

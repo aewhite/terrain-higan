@@ -7,7 +7,7 @@ import pytest
 import torch
 from torch.nn import functional as F
 
-from terrain_higan.etopo.plot_dct_histograms import (
+from terrain_higan.research.plot_dct_histograms import (
     balanced_indices, normalized_residuals,
     sample_patches, save_plots, plot_dct_means, plot_raw_std,
     normalize_dct, prepare_patches, ZOOMS,
@@ -107,7 +107,7 @@ def test_raw_residual_std_plot_shows_linear_and_natural_log_values(tmp_path):
     import matplotlib.pyplot as plt
 
     stds = {7: 0.8, 8: 0.4, 9: 0.2, 10: 0.1}
-    with patch("terrain_higan.etopo.plot_dct_histograms.plt.close"):
+    with patch("terrain_higan.research.plot_dct_histograms.plt.close"):
         plot_raw_std(stds, tmp_path / "std.png")
         fig = plt.gcf()
     try:

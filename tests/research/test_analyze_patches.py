@@ -10,7 +10,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-import terrain_higan.etopo.analyze_patches as analysis
+import terrain_higan.research.analyze_patches as analysis
 from terrain_higan.etopo.dataloader import iter_raw_patch_batches
 from terrain_higan.etopo.normalization import normalize_elevation
 from terrain_higan.etopo.sampling import PatchMeanSampler, evaluate_patch_mean_pdf
@@ -154,7 +154,7 @@ class AnalyzePatchesTests(unittest.TestCase):
 
     def test_histogram_edge_counts_include_out_of_range_observations(self):
         histogram = analysis.Histogram.empty(np.array([-1., 0., 1.]))
-        with patch.object(analysis, "HISTOGRAM_CHUNK_VALUES", 2):
+        with patch("terrain_higan.etopo.distributions.HISTOGRAM_CHUNK_VALUES", 2):
             histogram.update(torch.tensor([-2., -1., 0., 1., 2.]))
         np.testing.assert_array_equal(histogram.counts, [2, 3])
         self.assertEqual(histogram.below_range, 1)
@@ -329,7 +329,7 @@ class AnalyzePatchesTests(unittest.TestCase):
 
     def test_training_import_does_not_load_matplotlib(self):
         probe = subprocess.run([
-            sys.executable, "-c", "import sys; from terrain_higan.etopo.analyze_patches import load_patch_mean_pdf; "
+            sys.executable, "-c", "import sys; from terrain_higan.etopo.patch_mean_pdf import load_patch_mean_pdf; "
             "assert 'matplotlib' not in sys.modules",
         ], capture_output=True, text=True, env={
             **os.environ, "PYTHONPATH": str(Path(analysis.__file__).parents[2]),

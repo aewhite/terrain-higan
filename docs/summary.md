@@ -62,9 +62,11 @@ TensorBoard startup keeps the 25 newest timestamped runs across its log root.
 
 ### ETOPO Processing and Analysis
 
+Offline commands are listed in the [research guide](research.md).
+
 `src/terrain_higan/etopo/` contains one-off data scripts.
 
-`python -m terrain_higan.etopo.plot_dct_histograms --source raw` plots
+`python -m terrain_higan.research.plot_dct_histograms --source raw` plots
 mean-centered raw patches; `--source residual` uses patch-standardized
 nearest-upscaling residuals. Both use the same mean-balanced z7–z10 sampling
 and chart pipeline, including per-zoom spectral normalization and linear/log
@@ -78,8 +80,8 @@ std. These diagnostics leave the DCT inputs unchanged.
 Outputs default to `runs/raw_dct_histograms/` and `runs/residual_dct_histograms/`;
 `raw_dct_predictions.csv` defaults to `data/analysis/`.
 `--output-dir` directs all outputs to another directory. The former raw script's `--output`
-single-image option is replaced by this directory of charts and CSVs. The old
-`plot_residual_histograms` module remains a residual-mode entry point.
+single-image option is replaced by this directory of charts and CSVs. The
+residual mode uses `--source residual`.
 
 The DCT diagnostics fit each non-DC cell's original mean log magnitude through
 z9 and z10. Normalized and pooled components are decomposed algebraically from
@@ -259,7 +261,7 @@ This writes shard files under `data/datasets/etopo2022/15s/` and logs previews u
 ### Analyze Datasets
 
 ```bash
-python -m terrain_higan.etopo.analyze_patches
+python -m terrain_higan.research.analyze_patches
 ```
 
 This reads `<data>/datasets/etopo2022/15s/` by default and writes

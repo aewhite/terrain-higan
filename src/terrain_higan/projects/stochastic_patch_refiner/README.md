@@ -104,23 +104,11 @@ For PT2, use `torch.export.load(path).module()` under `torch.inference_mode()`.
 The input order is `(parent, mean_context, noise)`. The z11+ reference pipelines
 use the z10 refiner by default.
 
-## Diagnostics and held-out evaluation
+## Diagnostics
 
 TensorBoard shows adversarial and hyperplane losses, conditioned residual and
 score histograms, parent-preservation error, and fixed-parent comparisons with
 two noise draws. See the [TensorBoard output guide](TENSORBOARD.md).
-
-```sh
-python -m terrain_higan.projects.stochastic_patch_refiner.evaluate \
-  data/models/stochastic_patch_refiner/z10/latest/generator.pt \
-  --base-dir data/held_out_etopo2022/15s \
-  --device cpu --output runs/stochastic_patch_refiner/held_out.json
-```
-
-Evaluation selects the shard geometry from the checkpoint. It reports real and
-generated residual RMS, slope RMS, DCT power, parent error, and diversity on
-unaugmented held-out pairs with nonflat parents. It includes partial final
-batches. Supply terrain held out from training.
 
 ```sh
 python -m pytest tests/projects/stochastic_patch_refiner

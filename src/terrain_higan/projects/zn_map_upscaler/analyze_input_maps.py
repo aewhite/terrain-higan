@@ -9,11 +9,9 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from terrain_higan.etopo.analyze_patches import (
-    analyze_patch_means,
-    save_patch_mean_chart,
-    save_patch_mean_pdf,
-)
+from terrain_higan.etopo.distributions import analyze_patch_means
+from terrain_higan.etopo.patch_mean_pdf import save_patch_mean_pdf
+from terrain_higan.visualization.distributions import save_patch_mean_chart
 from terrain_higan.models.zn_training_constants import PATCH_SIZES
 from terrain_higan.paths import DEFAULT_DATA_DIR
 from terrain_higan.projects.zn_map_upscaler.config import ZnUpscalerConfig

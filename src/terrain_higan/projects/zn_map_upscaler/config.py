@@ -64,7 +64,6 @@ class ZnUpscalerConfig:
     adam_betas: tuple[float, float] = (0.0, 0.9)
     generator_hyperplane_loss_weight: float = DEFAULT_HYPERPLANE_LOSS_WEIGHT
     generator_parent_mean_loss_weight: float = 0.10
-    preserve_parent_mean: bool = False
     critic_center_loss_weight: float = 1.0
     critic_l1_loss_weight: float = 0.01
     critic_interpolation_loss_weight: float = 1.0

@@ -12,6 +12,8 @@ from safetensors import safe_open
 from onnx.reference import ReferenceEvaluator
 from safetensors.torch import load_file
 
+from tests.fixtures.upscaler_calibration import TEST_UPSCALER_CALIBRATION
+
 from terrain_higan.dataset_stats import load_elevation_normalization
 from terrain_higan.inference.weights import load_upscaler
 from terrain_higan.projects.zn_map_upscaler.config import ZnUpscalerConfig
@@ -30,7 +32,7 @@ class ZnUpscalerExportTest(unittest.TestCase):
         ):
             with self.subTest(z_level=z_level), TemporaryDirectory() as directory:
                 config = ZnUpscalerConfig(z_level=z_level, model_dir=Path(directory))
-                model = ZnUpscalerModel(layer_specs=layer_specs, preserve_parent_mean=config.super_scaler)
+                model = ZnUpscalerModel(layer_specs=layer_specs, calibration=TEST_UPSCALER_CALIBRATION)
                 with torch.no_grad():
                     model.log_pixel_step.fill_(-2.0)
                     model.residual_clipper.min_x.fill_(-0.1)
@@ -75,7 +77,6 @@ class ZnUpscalerExportTest(unittest.TestCase):
                 loaded = load_zn_map_upscaler(paths[0])
                 portable = load_upscaler(paths[0])
                 self.assertEqual(upscaler_layers(loaded), upscaler_layers(model))
-                self.assertEqual(loaded.preserve_parent_mean, config.super_scaler)
                 torch.testing.assert_close(loaded.log_pixel_step, model.log_pixel_step)
                 self.assertFalse(loaded.training)
                 exported = torch.export.load(paths[1]).module()
@@ -100,10 +101,5 @@ class ZnUpscalerExportTest(unittest.TestCase):
                         torch.testing.assert_close(portable(input_map, noise), expected)
                         training = model(input_map, noise)
                         torch.testing.assert_close(training[:, -1:], expected, rtol=0, atol=0)
-                        if config.super_scaler:
-                            for output in (expected, training[:, 2:3]):
-                                torch.testing.assert_close(
-                                    torch.nn.functional.avg_pool2d(output, 2), input_map[..., 4:-4, 4:-4],
-                                )
                     actual = evaluator.run(None, {"input_map": input_map.numpy(), "noise": noise.numpy()})[0]
                     np.testing.assert_allclose(actual, pt2_output.numpy(), rtol=1e-4, atol=1e-6)

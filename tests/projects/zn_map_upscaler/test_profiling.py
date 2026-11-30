@@ -11,6 +11,8 @@ import torch
 import pytest
 from torch.utils.tensorboard import SummaryWriter
 
+from tests.fixtures.upscaler_calibration import TEST_UPSCALER_CALIBRATION
+
 from terrain_higan.projects.zn_map_upscaler import profiling
 from terrain_higan.projects.zn_map_upscaler.config import ZnUpscalerConfig
 from terrain_higan.projects.zn_map_upscaler.models import ZnPatchCritic, ZnUpscalerModel
@@ -218,7 +220,7 @@ class ZnUpscalerProfilingTest(unittest.TestCase):
             source.mkdir(parents=True)
             np.save(source / "maps_000000.npy", np.random.default_rng(7).normal(0, 0.01, (32, 1, 16, 16)).astype(np.float32))
             pdf = torch.tensor(((-1.0, 1.0), (1.0, 1.0)), device=device)
-            model = ZnUpscalerModel(layer_specs=config.model_layer_specs).to(device)
+            model = ZnUpscalerModel(layer_specs=config.model_layer_specs, calibration=TEST_UPSCALER_CALIBRATION).to(device)
             critic = ZnPatchCritic(config.critic_layer_specs).to(device)
             probes = RandomHyperplanes(count=4, patch_size=4).to(device)
             shard = config.base_dir / "z1/4x4/shard-000000"

@@ -76,12 +76,6 @@ def upscaler_features(
     return torch.cat(features, dim=1)
 
 
-def center_2x2_blocks(values: torch.Tensor) -> torch.Tensor:
-    # Pad by one block to support dynamic exports with just one parent row or column.
-    blocks = F.pixel_unshuffle(F.pad(values, (0, 2, 0, 2)), 2)
-    return F.pixel_shuffle(blocks - blocks.mean(dim=1, keepdim=True), 2)[..., :-2, :-2]
-
-
 class ElevationClipper(nn.Module):
     def __init__(self) -> None:
         super().__init__()
