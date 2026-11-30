@@ -498,10 +498,11 @@ elevation rendering and contours use one-pixel halos. These are assembled from
 the same canonical blocks and do not change raw terrain. Cache identity includes
 seed, zoom, and block coordinates; the bundle is fixed for the coordinator's lifetime.
 
-`npm test` and `test:unit` need no model files and check pure functions, cache ownership,
-request lifecycles, and bundle source coverage. `test:models` checks the current
-ONNX models with the Node CPU runtime; this is not a WebGPU test. `test:all` runs
-every group. The Playwright
+`npm test` checks pure functions, cache ownership, request lifecycles, and
+bundle source coverage without model files. `npm run test:functional` adds
+walking integration checks and CPU ONNX model checks. Use `npm run test:browser`
+for browser workflows, `npm run test:performance` for repeated globe renderer
+measurements, and `npm run test:all` to run every group. The Playwright
 suite checks the real WASM worker, previews, errors, cancellation/navigation,
 desktop/mobile canvases, and bundle reloads. Screenshots go under
 `runs/demo-inference-refactor/`. The headed diagnostic checks actual WebGPU

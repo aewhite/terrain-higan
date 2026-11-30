@@ -89,10 +89,14 @@ class ZnUpscalerExportTest(unittest.TestCase):
                 evaluator = ReferenceEvaluator(graph)
                 for shape in ((1, 1, 9, 11), (3, 1, 12, 15)):
                     input_map = torch.randn(shape) * 0.01
+                    if shape[0] > 1:
+                        input_map[1].fill_(-0.1)
+                        input_map[2].fill_(0.1)
                     noise = torch.randn(shape[0], 4, shape[2], shape[3])
                     with torch.inference_mode():
                         expected = loaded(input_map, noise)
-                        torch.testing.assert_close(exported(input_map, noise), expected)
+                        pt2_output = exported(input_map, noise)
+                        torch.testing.assert_close(pt2_output, expected)
                         torch.testing.assert_close(portable(input_map, noise), expected)
                         training = model(input_map, noise)
                         torch.testing.assert_close(training[:, -1:], expected, rtol=0, atol=0)
@@ -102,4 +106,4 @@ class ZnUpscalerExportTest(unittest.TestCase):
                                     torch.nn.functional.avg_pool2d(output, 2), input_map[..., 4:-4, 4:-4],
                                 )
                     actual = evaluator.run(None, {"input_map": input_map.numpy(), "noise": noise.numpy()})[0]
-                    np.testing.assert_allclose(actual, expected.numpy(), rtol=1e-4, atol=1e-6)
+                    np.testing.assert_allclose(actual, pt2_output.numpy(), rtol=1e-4, atol=1e-6)

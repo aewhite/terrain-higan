@@ -765,7 +765,6 @@
       for (const file of [
         "globe-renderer.js",
         "globe-walk.js",
-        "globe-export.js",
         "walk-minimap.js",
         "planar-walk.js",
       ])

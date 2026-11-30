@@ -20,7 +20,7 @@ from terrain_higan.projects.zn_map_upscaler.analyze_input_maps import _sample_pa
 
 
 class MapMaterializationTest(unittest.TestCase):
-    def test_materialization_splits_2048_maps_into_four_512_map_calls(self) -> None:
+    def test_materialization_splits_one_file_into_multiple_forwards(self) -> None:
         observed_batch_sizes = []
 
         class RecordingUpscaler(torch.nn.Module):
@@ -36,16 +36,16 @@ class MapMaterializationTest(unittest.TestCase):
             np.save(source_dir / "maps_000000.npy", np.full((1, 1, 32, 32), 7, dtype=np.float32))
             config = ZnUpscalerConfig(
                 maps_dir=root / "maps", model_dir=root / "models",
-                input_map_total_samples=2048, input_maps_per_batch=2048,
-                input_map_generation_batch_size=512,
+                input_map_total_samples=8, input_maps_per_batch=8, patches_per_batch=2,
+                input_map_generation_batch_size=2,
             )
             with patch("terrain_higan.projects.zn_map_upscaler.generate_input_maps.load_zn_map_upscaler", return_value=RecordingUpscaler()):
                 train.materialize_trained_maps(config, torch.device("cpu"))
-            self.assertEqual(observed_batch_sizes, [512, 512, 512, 512])
+            self.assertEqual(observed_batch_sizes, [2, 2, 2, 2])
             files = list(config.output_map_dir.glob("maps_*.npy"))
             self.assertEqual(len(files), 1)
             maps = np.load(files[0])
-            self.assertEqual(maps.shape, (2048, 1, 32, 32))
+            self.assertEqual(maps.shape, (8, 1, 32, 32))
             self.assertTrue(np.all(maps == 7))
 
     def test_smaller_inference_context_preserves_maps_and_noise_rng(self) -> None:

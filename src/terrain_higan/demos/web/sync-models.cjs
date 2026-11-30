@@ -42,7 +42,7 @@ function bundleManifest(models, directory = __dirname, normalization = {}) {
   files.push("package-lock.json", "prepare-runtime.cjs");
   const runtimeDir = path.join(directory, "assets/runtime");
   if (fs.existsSync(runtimeDir))
-    for (const file of ["three.module.js", "three.core.js", "OrbitControls.js", "GLTFExporter.js"])
+    for (const file of ["three.module.js", "three.core.js", "OrbitControls.js"])
       files.push(`assets/runtime/${file}`);
   const code = Object.fromEntries(
     files.sort().map((name) => [name, digest(path.join(directory, name))]),

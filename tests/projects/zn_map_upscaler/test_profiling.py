@@ -131,20 +131,20 @@ class ZnUpscalerProfilingTest(unittest.TestCase):
                 ranges = json.loads(next((config.run_dir / "profiling").glob("*.ranges.json")).read_text())["ranges"]
                 self.assertEqual(next(row["calls"] for row in ranges if row["name"] == "zn/test/work"), 1)
 
-    def test_default_logging_intervals_land_in_requested_windows(self):
-        for wait, expect_images in ((20, False), (90, False), (2490, True)):
+    def test_logging_intervals_land_in_requested_windows(self):
+        for wait, expect_scalars, expect_images in ((1, False, False), (4, True, False), (10, True, True)):
             with self.subTest(wait=wait), TemporaryDirectory() as directory:
                 config = profiling_config(Path(directory), profile_wait_steps=wait,
-                                          profile_active_steps=12, profile_only=True)
+                                          profile_active_steps=2, profile_only=True)
                 stage = CountingStage()
-                logging = ZnUpscalerTensorBoardStage(Mock(), log_every_steps=100, image_every_steps=2500)
+                logging = ZnUpscalerTensorBoardStage(Mock(), log_every_steps=6, image_every_steps=12)
                 logging._log_scalars = Mock()
                 logging._log_histograms = Mock()
                 logging._log_images = Mock()
                 loop = TrainingLoop([profiling.ProfiledStage(stage), profiling.ProfiledStage(logging)], ZnUpscalerStepData, config.num_steps)
                 profiling.run_training_loop(loop, config)
                 names = {row["name"] for row in json.loads(next((config.run_dir / "profiling").glob("*.ranges.json")).read_text())["ranges"]}
-                self.assertEqual("zn/logging/scalars" in names, wait != 20)
+                self.assertEqual("zn/logging/scalars" in names, expect_scalars)
                 self.assertEqual("zn/logging/images" in names, expect_images)
 
     def test_missing_cuda_kernel_trace_is_reported_and_preserved(self):
@@ -236,7 +236,7 @@ class ZnUpscalerProfilingTest(unittest.TestCase):
                 ),
                 PatchLoaderStage(z_level=1, patch_size=4, patches_per_batch=32,
                                  target_attr="candidate_patches", base_dir=config.base_dir, device=device),
-                SelectRealPatchesStage(z_level=1, patch_mean_pdf=pdf, patches_per_batch=4),
+                SelectRealPatchesStage(patch_mean_pdf=pdf, patches_per_batch=4),
                 ZnUpscalerTrainStage(
                     model=model, critic=critic,
                     model_optimizer=torch.optim.AdamW(model.parameters()), critic_optimizer=torch.optim.AdamW(critic.parameters()),

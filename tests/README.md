@@ -9,13 +9,12 @@ ONNX exports. Shared Python/web contract fixtures live in `fixtures/`.
 tests/
   config/                        path overrides, services, and CLI configuration
   demos/                         image demo and palette behavior
-  etopo/                         analysis, normalization, synthetic levels, reports
+  etopo/                         analysis, normalization, reports
   inference/                     geometry, noise, cache, models, and world generation
   models/                        shared upscaling and noise clipping
   packaging/                     standalone inference release staging
   projects/z0_generator/         generator training and export
   projects/stochastic_patch_refiner/ independent z10 refinement, frozen inference, CUDA training, PT2 export
-  projects/z10_patch_converter/   calibration, conversion, DCT objectives, checkpoints, CUDA training
   projects/zn_map_upscaler/       input maps, training, logging, profiling, export
   training/                      shared losses and isolated GAN parameter gradients
   fixtures/                      versioned cross-runtime contract data
@@ -49,8 +48,12 @@ python -m pytest tests/inference tests/demos tests/packaging
 python -m pytest tests/projects/zn_map_upscaler
 python -m pytest -m cuda
 python -m pytest -m export
+python -m pytest -m diagnostics
 ```
 
+The default suite runs functional assertions, including ETOPO chart data checks.
+The `diagnostics` marker runs the full raw and residual chart renders on demand.
+Use `-m 'diagnostics or not diagnostics'` to include both in one run.
 CUDA-specific cases skip when CUDA is unavailable. Run the complete suite on the
 CUDA host before handing off shared training/model changes. The `export` group
 checks actual PyTorch/ONNX artifacts, dynamic shapes, and model state preservation.
@@ -68,13 +71,17 @@ npm test
 
 Tests resolve their runtime dependencies from the demo's `node_modules/`; there is
 no second JavaScript package to install. `npm test` and `npm run test:unit` run the
-quick, model-free unit group. Other groups are explicit:
+quick, model-free unit group. `npm run test:functional` also runs integration
+and ONNX model checks. Browser workflows and the globe renderer benchmark have
+their own commands:
 
 ```sh
 npm run test:integration
 npm run sync-models
 npm run test:models
+npm run test:functional
 npm run test:browser
+npm run test:performance
 npm run test:all
 ```
 

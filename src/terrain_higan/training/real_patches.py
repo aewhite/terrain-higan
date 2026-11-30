@@ -3,7 +3,6 @@
 
 import torch
 
-from terrain_higan.etopo.dct_scaling import real_targets, synthetic_transform
 from terrain_higan.etopo.sampling import select_pdf_weighted_patches
 from terrain_higan.training.training_loop import TrainingContext
 
@@ -35,19 +34,16 @@ def random_rotate_and_flip(patches: torch.Tensor) -> torch.Tensor:
 
 class SelectRealPatchesStage:
     def __init__(
-        self, *, z_level: int, patch_mean_pdf: torch.Tensor, patches_per_batch: int,
+        self, *, patch_mean_pdf: torch.Tensor, patches_per_batch: int,
         central_fraction: float = 0.95, cap_stddevs: float = 5.0,
     ) -> None:
-        self._z_level = z_level
-        if z_level > 10:
-            synthetic_transform(z_level)
         self._pdf = patch_mean_pdf
         self._count = patches_per_batch
         self._central_fraction, self._cap_stddevs = central_fraction, cap_stddevs
 
     @torch.no_grad()
     def run(self, context: TrainingContext) -> None:
-        candidates = real_targets(context.step_data.candidate_patches, self._z_level)
+        candidates = context.step_data.candidate_patches
         indices = select_pdf_weighted_patches(
             candidates, self._pdf, sample_count=self._count,
             central_fraction=self._central_fraction, cap_stddevs=self._cap_stddevs,

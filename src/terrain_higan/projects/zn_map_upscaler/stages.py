@@ -37,7 +37,6 @@ from terrain_higan.projects.zn_map_upscaler.models import (
     upscaler_sin_cos_frequencies,
 )
 from terrain_higan.projects.zn_map_upscaler.save import load_zn_map_upscaler
-from terrain_higan.projects.zn_map_upscaler.spectral_loss import centered_dct_coefficients
 from terrain_higan.projects.zn_map_upscaler.profiling import profile_range
 from terrain_higan.training import TrainingContext
 from terrain_higan.training.patch_calibration import AsinhFit
@@ -749,9 +748,10 @@ class ZnUpscalerTensorBoardStage:
 
     @torch.no_grad()
     def _log_dct(self, data: ZnUpscalerStepData, step: int) -> None:
-        patches = torch.cat((data.real_patches, data.generated_patches))
+        patches = torch.cat((data.real_patches, data.generated_patches)).double().squeeze(1)
         basis = self._dct_basis.to(device=patches.device)
-        coefficients = centered_dct_coefficients(patches, basis)
+        centered = patches - patches.mean(dim=(-2, -1), keepdim=True)
+        coefficients = (basis @ centered @ basis.T).flatten(1)[:, 1:]
         logs = coefficients.abs().clamp_min(MAGNITUDE_FLOOR).log()
         batch_means = logs.reshape(2, len(data.real_patches), -1).mean(dim=1).tolist()
         for population, values in zip(("real", "generated"), batch_means):

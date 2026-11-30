@@ -45,7 +45,7 @@ def test_loader_balances_original_means_before_centering(tmp_path):
     np.testing.assert_array_equal(np.sort(selected[:, 0, 0]), patches[1:, 0, 0])
     assert np.all(selected.mean(axis=(1, 2)) > 0)
     centered = prepare_patches(selected, "raw")
-    np.testing.assert_allclose(centered.mean(axis=(1, 2)), 0)
+    np.testing.assert_allclose(centered.mean(axis=(1, 2)), 0, atol=1e-12)
 
 
 def test_dct_preserves_signed_frequencies_and_energy():
@@ -125,7 +125,8 @@ def test_before_normalization_grid_shows_measured_means_and_next_four_prediction
 
     means = {z: np.arange(100).reshape(10, 10) * 0.01 - z for z in (7, 8, 9, 10)}
     fit = DCTExtrapolation(np.arange(99) * 0.01, np.full(99, -0.1), -3.0, -0.2)
-    with patch("terrain_higan.etopo.plot_dct_histograms.plt.close"):
+    with patch.object(plt, "close"), patch("matplotlib.figure.Figure.tight_layout"), \
+            patch("matplotlib.figure.Figure.savefig") as save:
         plot_dct_before_normalization(means, fit, tmp_path / "before.png", label="Raw patches")
         fig = plt.gcf()
     try:
@@ -139,7 +140,7 @@ def test_before_normalization_grid_shows_measured_means_and_next_four_prediction
             np.testing.assert_array_equal(forecast[:, 0], (11, 12, 13, 14))
             np.testing.assert_allclose(forecast[:, 1], fit.predict_log_mean(np.arange(11, 15))[:, index])
             assert len(ax.texts) == 8
-        assert (tmp_path / "before.png").is_file()
+        save.assert_called_once_with(tmp_path / "before.png", dpi=150)
     finally:
         plt.close(fig)
 
@@ -157,7 +158,7 @@ def test_original_and_prediction_plots_use_identical_measurements_and_fit_anchor
     fit = fit_dct_extrapolation(means, pooled)
     predictions_path = tmp_path / "analysis" / "raw_dct_predictions.csv"
     with patch("terrain_higan.etopo.plot_dct_histograms.plt.close") as close, \
-            patch("matplotlib.figure.Figure.savefig"):
+            patch("matplotlib.figure.Figure.savefig"), patch("matplotlib.figure.Figure.tight_layout"):
         plot_dct_before_normalization(means, fit, tmp_path / "before.png", label="Raw", generation="same-run")
         before = plt.gcf()
         save_dct_extrapolation(means, pooled, tmp_path, "raw", "Raw", generation="same-run",

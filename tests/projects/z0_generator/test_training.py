@@ -176,7 +176,7 @@ def _check_training(device_name: str, constant_field: bool) -> None:
     candidates = torch.linspace(-0.5, 0.5, 36, device=device).reshape(4, 1, 3, 3)
     context = TrainingContext(step_number=1, step_data=Z0GeneratorStepData(candidate_patches=candidates))
     SelectRealPatchesStage(
-        z_level=0, patch_mean_pdf=torch.tensor([[-1., 1.], [1., 1.]], device=device), patches_per_batch=2,
+        patch_mean_pdf=torch.tensor([[-1., 1.], [1., 1.]], device=device), patches_per_batch=2,
     ).run(context)
     real_patches = context.step_data.real_patches.clone()
     critic_forwards = []
@@ -299,7 +299,7 @@ def test_z0_responsive_clipping_matches_inference_and_keeps_inward_gradients(raw
     torch.testing.assert_close(inference(noise), output)
     (gradient * output.sum()).backward()
     expected_gradient = 9 * gradient if raw_value * gradient > 0 else 0
-    torch.testing.assert_close(head.bias.grad, torch.tensor([expected_gradient]))
+    torch.testing.assert_close(head.bias.grad, head.bias.grad.new_tensor([expected_gradient]))
 
 
 def test_updates_isolate_critic_weights():

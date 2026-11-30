@@ -82,7 +82,7 @@ def train_patch_refiner(config):
 def main(argv=None):
     defaults = PatchRefinerConfig()
     parser = argparse.ArgumentParser(description=__doc__)
-    z_levels = range(5, 11)
+    z_levels = range(1, 11)
     parser.add_argument("--z-level", type=int, choices=z_levels, metavar="N",
                         help="Train only zoom N (1–10). By default, train all ten zooms in order.")
     for item in fields(defaults):

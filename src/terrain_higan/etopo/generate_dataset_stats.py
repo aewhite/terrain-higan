@@ -9,10 +9,6 @@ import torch
 import torch.nn.functional as F
 
 from terrain_higan.etopo.normalization import fit_asinh_divisor as _divisor
-
-from terrain_higan.etopo.dct_scaling import (
-    MAGNITUDE_FLOOR, dct_basis,
-)
 from terrain_higan.dataset_stats import (
     DEFAULT_STATS_DIR, TerrainStats, ElevationNormalization, load_dataset_stats,
     load_elevation_normalization,
@@ -26,62 +22,12 @@ from terrain_higan.projects.zn_map_upscaler.reference_patches import reference_p
 BATCH_SIZE = 8192
 CALIBRATION_PATCHES = 2_000_000
 SAMPLE_SEED = 20260719
-DCT_SAMPLE_PATCHES = 2_000_000
 
 
 def _stats_device(device=None) -> torch.device:
     if device is None:
         device = "cuda" if torch.cuda.is_available() else "cpu"
     return torch.device(device)
-
-
-@torch.inference_mode()
-def compute_dct_shift(device=None) -> np.ndarray:
-    """Estimate augmented z10-minus-z9 AC log magnitudes; save only the shift."""
-    normalization = load_elevation_normalization()
-    device = _stats_device(device)
-    basis = torch.tensor(dct_basis(), dtype=torch.float64, device=device)
-    means = []
-    for z in (9, 10):
-        paths = _discover_shards(DEFAULT_ETOPO_BASE_DIR, z, 10)
-        counts = []
-        for path in paths:
-            if path.stat().st_size % 400:
-                raise ValueError(f"Incomplete 10x10 patch in {path}")
-            counts.append(path.stat().st_size // 400)
-        if sum(counts) < DCT_SAMPLE_PATCHES:
-            raise ValueError(f"z{z} needs {DCT_SAMPLE_PATCHES:,} patches for DCT shifts; found {sum(counts):,}")
-        rng = np.random.default_rng(SAMPLE_SEED)
-        ids = np.sort(rng.choice(sum(counts), size=DCT_SAMPLE_PATCHES, replace=False))
-        log_sum = torch.zeros((10, 10), dtype=torch.float64, device=device)
-        offset = 0
-        for path, count in zip(paths, counts):
-            selected = ids[np.searchsorted(ids, offset):np.searchsorted(ids, offset + count)] - offset
-            offset += count
-            if not len(selected):
-                continue
-            shard = np.memmap(path, dtype=np.float32, mode="r", shape=(count, 10, 10))
-            for start in range(0, len(selected), BATCH_SIZE):
-                patches = torch.as_tensor(shard[selected[start:start + BATCH_SIZE]], device=device,
-                                          dtype=torch.float64)
-                patches = (patches - normalization.mean_m) / normalization.std_m
-                # Center to keep flat patches exactly zero in every AC cell.
-                patches -= patches.mean((-2, -1), keepdim=True)
-                for rotation in range(4):
-                    rotated = torch.rot90(patches, rotation, dims=(-2, -1))
-                    for oriented in (rotated, rotated.flip(-1)):
-                        coefficients = basis @ oriented @ basis.T
-                        log_sum += coefficients.abs().clamp_min(MAGNITUDE_FLOOR).log().sum(dim=0)
-        means.append(log_sum / (8 * DCT_SAMPLE_PATCHES))
-    shift = (means[1] - means[0]).cpu().numpy()
-    shift[0, 0] = 0
-    ac = shift.ravel()[1:]
-    print(f"DCT log-magnitude shift: {ac.min():.6g} to {ac.max():.6g}")
-    nonnegative = shift >= 0
-    nonnegative[0, 0] = False
-    if nonnegative.any():
-        print(f"Unexpected nonnegative AC shifts: {np.argwhere(nonnegative).tolist()}")
-    return shift
 
 
 def _pooled_parent(patches, z):

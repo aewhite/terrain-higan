@@ -205,7 +205,7 @@ python -m terrain_higan.etopo.generate_dataset_stats 0
 The Python entry point is
 `terrain_higan.etopo.generate_dataset_stats.generate_dataset_stats(z)`.
 It replaces `<data>/stats/zN/stats.json` and `patch_mean_pdf.pt` in one call.
-Stats generation uses CUDA when available, including DCT estimation/transforms,
+Stats generation uses CUDA when available,
 population moments and bounds, divisor fitting, and PDF construction. It uses
 float64 tensors for calibration. Select a device with `--device cuda:0` or
 `--device cpu`, or pass `device="cuda:0"` to the Python entry point.

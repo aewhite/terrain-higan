@@ -158,16 +158,6 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
       Number(initialCone.fov),
     );
     await page.keyboard.press("f");
-    const downloadPromise = page.waitForEvent("download", { timeout: 120000 });
-    await page.locator("#export-scene").click();
-    const buffer = fs.readFileSync(await (await downloadPromise).path());
-    assert.equal(buffer.readUInt32LE(0), 0x46546c67);
-    const gltf = JSON.parse(buffer.subarray(20, 20 + buffer.readUInt32LE(12)).toString());
-    assert(
-      gltf.nodes.some(
-        (node) => node.extras?.topology === "planar" && node.extras.originX === -293988345,
-      ),
-    );
     const output = path.join(rootDir, "runs/globe-viewer");
     fs.mkdirSync(output, { recursive: true });
     await page.screenshot({ path: path.join(output, "planar-walk.png") });
@@ -213,7 +203,7 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
     );
     assert.deepEqual(errors, []);
     console.log(
-      "Planar walk browser: preparation, mini map, FOV heading/aspect, motion, GLB, cached restyle, exit and reentry passed",
+      "Planar walk browser: preparation, mini map, FOV heading/aspect, motion, cached restyle, exit and reentry passed",
       { tiles: initial.walkSceneTiles, realTerrain: Boolean(process.env.REAL_TERRAIN) },
     );
   } finally {

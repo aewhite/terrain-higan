@@ -14,7 +14,7 @@ const vm = require("node:vm");
     cancelAnimationFrame() {},
   });
   for (const file of ["globe-topology.js", "globe-mesh.js", "globe-tile-controller.js"]) load(file);
-  for (const file of ["globe-renderer.js", "globe-walk.js", "globe-export.js"])
+  for (const file of ["globe-renderer.js", "globe-walk.js"])
     vm.runInContext(
       "{\n" +
         fs
@@ -263,32 +263,6 @@ const vm = require("node:vm");
   );
   renderer.camera.position.copy(initial);
   walk.protect();
-  const exportStarted = performance.now();
-  const exported = globe.walkingScene(walk);
-  assert.equal(exported.userData.units, "meters");
-  assert.equal(exported.userData.radiusMeters, 20000);
-  const detailedTiles = [...snapshot.values()].filter(
-    (tile) => walk.distance(tile.bounds).nearest <= globe.WALK_RADIUS,
-  );
-  assert.equal(exported.children.length, detailedTiles.length * 2);
-  assert(
-    exported.children.length < snapshot.size * 2,
-    "coarse background scenery is not included in the 20 km export",
-  );
-  const bounds = new THREE.Box3().setFromObject(exported);
-  assert(bounds.min.x < -19000 && bounds.max.x > 19000);
-  assert(bounds.min.z < -19000 && bounds.max.z > 19000);
-  assert(
-    Math.max(...bounds.min.toArray().map(Math.abs), ...bounds.max.toArray().map(Math.abs)) <
-      globe.WALK_RADIUS +
-        2 * Math.max(...detailedTiles.map((tile) => walk.distance(tile.bounds).extent)),
-    "export is local meters, not unit-sphere or ECEF coordinates",
-  );
-  for (const child of exported.children) {
-    child.geometry.dispose();
-    child.material.dispose();
-  }
-  const exportMs = performance.now() - exportStarted;
   walk.exit();
   assert.equal(
     renderer.depthMaterial(new THREE.MeshBasicMaterial()).defines?.USE_LOGARITHMIC_DEPTH_BUFFER,
@@ -332,8 +306,8 @@ const vm = require("node:vm");
     );
   }
   console.log(
-    "Walking: detailed 20 km coverage, spherical-horizon backdrop, staged preparation, rendered ground pinning, slope speed cap, frozen meshes/inference, poles/seams, underwater, meter export and orbit controls passed",
-    { tiles: snapshot.size, selectionMs, preparationMs: performance.now() - started, exportMs },
+    "Walking: detailed 20 km coverage, spherical-horizon backdrop, staged preparation, rendered ground pinning, slope speed cap, frozen meshes/inference, poles/seams, underwater and orbit controls passed",
+    { tiles: snapshot.size, selectionMs, preparationMs: performance.now() - started },
   );
 })().catch((error) => {
   console.error(error);

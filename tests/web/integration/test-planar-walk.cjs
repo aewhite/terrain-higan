@@ -12,7 +12,7 @@ const vm = require("node:vm");
     cancelAnimationFrame() {},
   });
   for (const file of ["globe-topology.js", "globe-mesh.js", "globe-tile-controller.js"]) load(file);
-  for (const file of ["globe-renderer.js", "globe-walk.js", "globe-export.js", "planar-walk.js"])
+  for (const file of ["globe-renderer.js", "globe-walk.js", "planar-walk.js"])
     vm.runInContext(
       "{\n" +
         fs
@@ -21,7 +21,7 @@ const vm = require("node:vm");
         "\n}",
       context,
     );
-  const { PlanarRenderer, PlanarWalk, GlobeTileController, RADIUS, walkingScene } = api.globe;
+  const { PlanarRenderer, PlanarWalk, GlobeTileController, RADIUS } = api.globe;
   for (const origin of [
     { x: 0, y: 0 },
     { x: -293988345, y: 31759354 },
@@ -149,35 +149,9 @@ const vm = require("node:vm");
     assert.equal(builds, 0);
     assert.equal(requests, 0);
     assert(walk.heading.x > 0, "mouse right turns east from north");
-    const scene = walkingScene(walk);
-    assert.equal(scene.userData.topology, "planar");
-    assert.equal(scene.userData.originX, origin.x);
-    assert.equal(scene.userData.units, "meters");
-    const detailedTiles = [...renderer.patchTiles.values()].filter(
-      (tile) => walk.distance(tile.bounds).nearest <= api.globe.WALK_RADIUS,
-    );
-    assert.equal(scene.children.length, detailedTiles.length * 2);
-    const maximumTileSpan = Math.max(
-      ...detailedTiles.map((tile) => 64 * api.metersPerPixel(tile.depth)),
-    );
-    const bounds = new THREE.Box3().setFromObject(scene);
-    assert(
-      Math.max(
-        Math.abs(bounds.min.x),
-        Math.abs(bounds.max.x),
-        Math.abs(bounds.min.z),
-        Math.abs(bounds.max.z),
-      ) <
-        api.globe.WALK_RADIUS + Math.SQRT2 * maximumTileSpan,
-      "export stays within the detailed disk's full boundary tiles, not the 500 km scenery",
-    );
-    scene.traverse((object) => {
-      object.geometry?.dispose();
-      object.material?.dispose();
-    });
     renderer.restyle(controller.tiles.values(), "realistic", 1);
     console.log(
-      "Planar walking: metric scale, negative coordinates, mixed LOD, 20 km coverage, ground pin, slope speed cap, frozen scene and export passed",
+      "Planar walking: metric scale, negative coordinates, mixed LOD, 20 km coverage, ground pin, slope speed cap, and frozen scene passed",
       { origin, tiles: walk.selection.leaves.length },
     );
   }

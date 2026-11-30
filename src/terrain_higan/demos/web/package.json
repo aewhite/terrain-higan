@@ -7,6 +7,8 @@
     "sync-models": "node sync-models.cjs",
     "check-models": "node sync-models.cjs --check",
     "test": "node ../../../../tests/web/run.cjs unit",
+    "test:functional": "node ../../../../tests/web/run.cjs functional",
+    "test:performance": "node ../../../../tests/web/run.cjs performance",
     "test:unit": "node ../../../../tests/web/run.cjs unit",
     "test:integration": "node ../../../../tests/web/run.cjs integration",
     "test:models": "node ../../../../tests/web/run.cjs models",

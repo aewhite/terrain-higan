@@ -11,14 +11,11 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from terrain_higan.dataset_stats import load_elevation_normalization
 from terrain_higan.etopo.dataloader import DEFAULT_ETOPO_BASE_DIR, _discover_shards, iter_raw_patch_batches
 from terrain_higan.etopo.normalization import (
     apply_sin_cos_filters_at_frequencies,
-    denormalize_elevation,
     normalize_elevation,
 )
-from terrain_higan.etopo.sampling import evaluate_patch_mean_pdf
 from terrain_higan.models.zn_training_constants import PATCH_SIZES
 from terrain_higan.paths import DEFAULT_DATA_DIR
 from terrain_higan.training.patch_calibration import (
@@ -230,11 +227,6 @@ def fit_patch_mean_pdf(
     return torch.stack((grid, density))
 
 
-def evaluate_patch_pdf(pdf: torch.Tensor, patches: torch.Tensor) -> torch.Tensor:
-    """Evaluate p(mean(patch)) for BCPP normalized-elevation patches."""
-    return evaluate_patch_mean_pdf(pdf, patches.mean(dim=(-2, -1)))
-
-
 def save_patch_mean_pdf(pdf: torch.Tensor, path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     torch.save(pdf.cpu(), path)
@@ -252,11 +244,11 @@ def _downsample_patches(patches: torch.Tensor) -> torch.Tensor:
 
 def _update_patch_stats(
     stats: PatchStats, patches: torch.Tensor, original_patches: torch.Tensor, *,
-    raw_patches: torch.Tensor | None = None,
+    raw_patches: torch.Tensor,
     sin_cos_stats: SinCosStepStats | None = None,
 ) -> None:
     stats.patch_count += len(patches)
-    stats.elevation_m.update(denormalize_elevation(patches) if raw_patches is None else raw_patches)
+    stats.elevation_m.update(raw_patches)
     stats.elevation.update(patches)
     stats.patch_means.update(patches.mean(dim=(1, 2, 3)))
     original_pixels = original_patches.flatten(1)
@@ -266,24 +258,6 @@ def _update_patch_stats(
     stats.training_residuals.update(patches - F.interpolate(pooled, size=patches.shape[-2:], mode="nearest"))
     if sin_cos_stats is not None:
         sin_cos_stats.update(pooled - pooled.mean(dim=(-2, -1), keepdim=True))
-
-
-@torch.inference_mode()
-def analyze_patch_batches(
-    batches: Iterable[torch.Tensor], *, z_level: int, patch_size: int,
-) -> LevelStats:
-    """Analyze normalized B1HW batches without fitting PDFs or writing artifacts."""
-    if z_level not in ANALYSIS_Z_LEVELS:
-        raise ValueError("Select z-levels between 0 and 10")
-    stats = LevelStats(z_level, patch_size, "normalized batches")
-    noise_std = NOISE_STD_M / load_elevation_normalization().std_m
-    generator = None
-    for patches in batches:
-        if generator is None:
-            generator = torch.Generator(device=patches.device).manual_seed(NOISE_SEED + z_level)
-        noisy_patches = add_patch_noise(patches, stddev=noise_std, generator=generator)
-        _update_patch_stats(stats.dataset, noisy_patches, patches)
-    return stats
 
 
 def _sample_distribution(values: torch.Tensor) -> Distribution:

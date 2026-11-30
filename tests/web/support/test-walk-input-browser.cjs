@@ -25,6 +25,11 @@ module.exports = async function checkWalkingInput(page, selector) {
       ...walkInstance.renderer.camera.position.toArray(),
       ...walkInstance.heading.toArray(),
     ]);
+  const assertPoseUnchanged = async (before, message) => {
+    const after = await pose();
+    // Re-normalizing the camera vector can change its last few bits.
+    assert(Math.hypot(...after.map((value, index) => value - before[index])) < 1e-12, message);
+  };
   await page.keyboard.press("f");
   await page.mouse.move(width / 2, height / 2);
   await page.keyboard.down("w");
@@ -33,7 +38,7 @@ module.exports = async function checkWalkingInput(page, selector) {
   await stopped();
   const resting = await pose();
   await page.waitForTimeout(150);
-  assert.deepEqual(await pose(), resting, "releasing keys stops walking without a pause command");
+  await assertPoseUnchanged(resting, "releasing keys stops walking without a pause command");
   assert.equal(
     await page.evaluate(() => walkInstance.frame),
     0,
@@ -47,7 +52,7 @@ module.exports = async function checkWalkingInput(page, selector) {
   const free = await pose();
   await page.mouse.move(width * 0.7, height * 0.4);
   await page.waitForTimeout(150);
-  assert.deepEqual(await pose(), free, "unbound mouse cannot steer the camera");
+  await assertPoseUnchanged(free, "unbound mouse cannot steer the camera");
   for (const key of ["ArrowUp", "ArrowRight", "s", "a"]) {
     const before = await pose();
     await page.keyboard.down(key);
@@ -79,7 +84,7 @@ module.exports = async function checkWalkingInput(page, selector) {
   );
   const bound = await pose();
   await page.waitForTimeout(100);
-  assert.deepEqual(await pose(), bound, "rebinding starts neutral without a camera jump");
+  await assertPoseUnchanged(bound, "rebinding starts neutral without a camera jump");
   await page.mouse.move(width * 0.7, height * 0.4);
   await page.waitForFunction(
     (heading) =>
@@ -123,7 +128,7 @@ module.exports = async function checkWalkingInput(page, selector) {
   await page.keyboard.press("ArrowRight");
   await page.keyboard.press("w");
   await page.waitForTimeout(100);
-  assert.deepEqual(await pose(), editing, "form edits do not move the camera");
+  await assertPoseUnchanged(editing, "form edits do not move the camera");
   assert.equal(await page.evaluate(() => walkInstance.keys.size), 0);
   await page.evaluate(() => document.activeElement.blur());
   await page.keyboard.press("f");

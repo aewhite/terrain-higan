@@ -1,23 +1,14 @@
 import math
 import unittest
 import pytest
-import numpy as np
 
 import torch
 import torch.nn.functional as F
 
 from terrain_higan.inference.models import Upscaler
 from terrain_higan.projects.zn_map_upscaler.config import ZnUpscalerConfig
-from terrain_higan.etopo.dct_scaling import MAGNITUDE_FLOOR, dct_coefficients
 from terrain_higan.projects.zn_map_upscaler.models import ZnUpscalerModel, upscaler_sin_cos_frequencies
-from terrain_higan.projects.zn_map_upscaler.reference_blur import (
-    FrozenReferenceBlur,
-    ReferenceBlur,
-    fit_reference_blur,
-    reference_window,
-)
 from terrain_higan.projects.zn_map_upscaler.save import upscaler_layers
-from terrain_higan.projects.zn_map_upscaler.spectral_loss import ReferenceSpectrumLoss
 
 
 def test_single_head_parent_projection_after_clipping():
@@ -31,93 +22,6 @@ def test_single_head_parent_projection_after_clipping():
     torch.testing.assert_close(F.avg_pool2d(terrain, 2), parents[..., 4:-4, 4:-4])
     torch.testing.assert_close(F.avg_pool2d(residual, 2), torch.zeros_like(parents[..., 4:-4, 4:-4]))
     torch.testing.assert_close(model.eval()(parents, noise), terrain)
-
-
-def test_reference_blur_preserves_affine_slopes_and_all_parent_cells():
-    blur = ReferenceBlur(14)
-    ramp = (torch.arange(14.)[:, None] + 2 * torch.arange(14.)[None, :])[None, None]
-    windows = torch.randn(4, 1, 14, 14, dtype=torch.float64, generator=torch.Generator().manual_seed(3))
-    raw = windows[..., 2:-2, 2:-2]
-    torch.testing.assert_close(FrozenReferenceBlur(blur.matrix(0))(windows), raw, rtol=0, atol=0)
-
-    def bending(output):
-        return (output.diff(n=2, dim=-1).square().sum() + output.diff(n=2, dim=-2).square().sum()
-                + 2 * output.diff(dim=-1).diff(dim=-2).square().sum())
-
-    prev_energy = bending(windows)
-    for strength in (0.2, 0.65, 1):
-        matrix = blur.matrix(strength)
-        fitted = FrozenReferenceBlur(matrix)
-        torch.testing.assert_close(fitted(ramp), ramp[..., 2:-2, 2:-2])
-        torch.testing.assert_close(F.avg_pool2d(fitted(windows), 2), F.avg_pool2d(raw, 2))
-        output = (windows.flatten(1) @ matrix.T).reshape_as(windows).requires_grad_()
-        energy = bending(output)
-        assert energy < prev_energy
-        prev_energy = energy
-        objective = (1 - strength) * (output - windows).square().sum() + strength * energy
-        (gradient,) = torch.autograd.grad(objective, output)
-        # At the constrained optimum, the objective gradient is constant within each block.
-        within_block = gradient - F.interpolate(F.avg_pool2d(gradient, 2), scale_factor=2)
-        torch.testing.assert_close(within_block, torch.zeros_like(within_block), rtol=0, atol=1e-11)
-
-
-def test_dct_loss_matches_high_frequency_batch_mean_log_magnitudes(tmp_path):
-    patches = np.random.default_rng(0).normal(size=(3, 10, 10)) * np.array([1, 2, 10])[:, None, None]
-    centered = patches - patches.mean(axis=(1, 2), keepdims=True)
-    targets = np.log(np.maximum(np.abs(dct_coefficients(centered)), MAGNITUDE_FLOOR)).mean(axis=0)
-    path = tmp_path / "predictions.csv"
-    path.write_text("zoom,row,col,predicted_log_mean\n" + "11,0,0,nan\n" + "".join(
-        f"11,{row},{col},{targets[row, col]}\n" for row in reversed(range(10)) for col in reversed(range(10))
-        if (row, col) != (0, 0)
-    ))
-    loss = ReferenceSpectrumLoss(path, 11, 10)
-    inputs = torch.from_numpy(patches)[:, None]
-    torch.testing.assert_close(loss(inputs + 13), torch.zeros((), dtype=torch.float64), rtol=0, atol=1e-24)
-    scaled = (2 * inputs).requires_grad_()
-    torch.testing.assert_close(
-        loss.mean_log_magnitudes(scaled, stabilize_gradient=True),
-        loss.mean_log_magnitudes(scaled), rtol=0, atol=0,
-    )
-    value = loss(scaled)
-    assert value.item() == pytest.approx(math.log(2)**2)
-    value.backward()
-    assert torch.isfinite(scaled.grad).all() and scaled.grad.abs().sum() > 0
-    grid = torch.arange(10) < 5
-    low = (grid[:, None] & grid[None, :]).flatten()[1:]
-    assert loss.low_indices.numel() == 24 and loss.high_indices.numel() == 75
-    loss.target[low] += 2
-    assert loss(inputs).item() == pytest.approx(0.0)
-    assert loss.low_frequency_mse(loss.mean_log_magnitudes(inputs)).item() == pytest.approx(4.0)
-    loss.target[~low] += 1
-    assert loss(inputs).item() == pytest.approx(1.0)
-
-    parents = F.pad(F.avg_pool2d(inputs, 2), (1, 1, 1, 1), mode="replicate")
-    windows = reference_window(inputs, parents)
-    torch.testing.assert_close(windows[..., 2:-2, 2:-2], inputs)
-    torch.testing.assert_close(F.avg_pool2d(windows, 2), parents)
-    expected_strength = 0.25
-    expected = FrozenReferenceBlur(ReferenceBlur(14).matrix(expected_strength))(windows)
-    logs = loss.mean_log_magnitudes(expected)
-    transpose = torch.arange(100).reshape(10, 10).T.flatten()[1:] - 1
-    loss.target[~low] = ((logs + logs[transpose]) * 0.5)[~low]
-    fitted, metrics = fit_reference_blur(windows, loss, steps=10)
-    assert metrics["blur_strength"] == pytest.approx(expected_strength)
-    assert metrics["high_mse_after"] < metrics["high_mse_before"]
-    assert metrics["curvature_rms_after"] <= metrics["curvature_rms_before"]
-    assert metrics["border_curvature_rms_after"] < metrics["border_curvature_rms_before"]
-    assert metrics["border_peak_curvature_rms_after"] <= metrics["border_peak_curvature_rms_before"]
-    assert 0 < metrics["selected_step"] <= 10
-    assert metrics["matrix_delta_rms"] > 0
-    assert not list(fitted.parameters())
-    torch.testing.assert_close(fitted(windows), expected)
-    torch.testing.assert_close(F.avg_pool2d(fitted(windows), 2), F.avg_pool2d(inputs, 2))
-
-    # Targets prefer the identity, but the explicit strength still sets the blur.
-    raw_logs = loss.mean_log_magnitudes(inputs)
-    loss.target[~low] = ((raw_logs + raw_logs[transpose]) * 0.5)[~low]
-    forced, forced_metrics = fit_reference_blur(windows, loss, steps=10, strength=expected_strength)
-    assert forced_metrics["high_mse_after"] > forced_metrics["high_mse_before"]
-    torch.testing.assert_close(forced(windows), fitted(windows))
 
 
 class ZnUpscalerModelTest(unittest.TestCase):

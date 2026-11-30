@@ -75,7 +75,8 @@ def test_dct_mean_grid_shares_linear_ranges_and_preserves_values(tmp_path):
     logs = {z: np.arange(200).reshape(2, 10, 10) * 0.1 - z for z in ZOOMS}
     for z in ZOOMS:
         logs[z][:, 0, 0] = 1e6 if z % 2 else -1e6
-    with patch("terrain_higan.etopo.plot_dct_histograms.plt.close"):
+    with patch.object(plt, "close"), patch("matplotlib.figure.Figure.tight_layout"), \
+            patch("matplotlib.figure.Figure.savefig"):
         plot_dct_means(logs, tmp_path / "means.png")
         fig = plt.gcf()
     try:
@@ -121,6 +122,7 @@ def test_raw_residual_std_plot_shows_linear_and_natural_log_values(tmp_path):
         plt.close(fig)
 
 
+@pytest.mark.diagnostics
 @pytest.mark.parametrize("source", ["raw", "residual"])
 def test_plots_and_statistics_include_every_frequency(tmp_path, source):
     import csv

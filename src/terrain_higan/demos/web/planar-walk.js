@@ -9,7 +9,6 @@ const {
   WALK_VIEW_RADIUS,
   WALK_MAX_LEVEL,
   WALK_MAX_SPEED,
-  downloadWalkingScene,
 } = TerrainHiGAN.globe;
 const { metersPerPixel } = TerrainHiGAN;
 
@@ -240,21 +239,6 @@ class PlanarWalk extends GlobeWalk {
       (south - tile.tileY) * 64,
     );
   }
-
-  exportFrame() {
-    const frame = this.mapFrame();
-    const height = this.groundAt(this.anchor);
-    frame.origin.y = height / RADIUS;
-    return {
-      ...frame,
-      metadata: {
-        topology: "planar",
-        originX: this.renderer.origin.x,
-        originY: this.renderer.origin.y,
-        originAltitudeMeters: height,
-      },
-    };
-  }
 }
 
 class PlanarWalkView {
@@ -345,19 +329,6 @@ class PlanarWalkView {
       this.walk.requestedSpeed = Math.max(0, Math.min(WALK_MAX_SPEED, Number(event.target.value)));
       queue();
     });
-    listen(element("export-scene"), "click", async () => {
-      this.walk.pause();
-      this.exporting = true;
-      queue();
-      try {
-        await downloadWalkingScene(this.walk);
-      } catch (error) {
-        element("status").textContent = error.message;
-      } finally {
-        this.exporting = false;
-        queue();
-      }
-    });
     listen(window, "keydown", (event) => {
       if (event.target.matches("input") || element("shortcuts-dialog").open) return;
       if (event.code === "Space") {
@@ -408,8 +379,6 @@ class PlanarWalkView {
     element("walk-speed").value = walk.requestedSpeed;
     element("pause-walk").disabled = !walk.prepared || this.controller.failed;
     element("pause-walk").textContent = walk.paused ? "Resume" : "Pause";
-    element("export-scene").disabled = !walk.prepared || this.exporting;
-    element("export-scene").textContent = this.exporting ? "Exporting…" : "Export terrain GLB";
     const position = this.renderer.camera.position;
     element("position").textContent =
       `${Math.round(this.renderer.origin.x + position.x * RADIUS)}, ${Math.round(this.renderer.origin.y + position.z * RADIUS)}`;

@@ -68,17 +68,3 @@ class ElevationNormalization:
 def load_elevation_normalization() -> ElevationNormalization:
     stats = TERRAIN_STATS[0]
     return ElevationNormalization(stats.elevation_mean_m, stats.elevation_std_m)
-
-
-def load_dct_log_magnitude_shift(stats_dir: Path | None = None) -> list[list[float]]:
-    """Synthetic targets share the shift computed by the z11 stats call."""
-    path = (DEFAULT_STATS_DIR if stats_dir is None else stats_dir) / "z11" / "stats.json"
-    try:
-        shift = json.loads(path.read_text())["dct_log_magnitude_shift"]
-    except (FileNotFoundError, KeyError):
-        raise ValueError(
-            f"Missing DCT shift in {path}; run python -m terrain_higan.etopo.generate_dataset_stats 11 first"
-        ) from None
-    if len(shift) != 10 or any(len(row) != 10 for row in shift):
-        raise ValueError(f"DCT shift in {path} must be a 10x10 matrix")
-    return shift

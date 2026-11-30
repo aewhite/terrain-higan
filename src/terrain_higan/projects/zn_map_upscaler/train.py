@@ -165,7 +165,7 @@ def _train_and_save(config: ZnUpscalerConfig) -> None:
                     base_dir=base_dir, device=device,
                 ),
                 SelectRealPatchesStage(
-                    z_level=config.z_level, patch_mean_pdf=patch_mean_pdf, patches_per_batch=config.patches_per_batch,
+                    patch_mean_pdf=patch_mean_pdf, patches_per_batch=config.patches_per_batch,
                     central_fraction=config.inverse_pdf_weight_central_fraction,
                     cap_stddevs=config.inverse_pdf_weight_cap_stddevs,
                 ),

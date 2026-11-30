@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 import torch
 
-from terrain_higan.etopo.analyze_patches import evaluate_patch_mean_pdf
+from terrain_higan.etopo.sampling import evaluate_patch_mean_pdf
 from terrain_higan.etopo.sampling import (
     select_pdf_weighted_patches,
     select_pdf_weighted_values,

@@ -247,7 +247,6 @@ const { bundleManifest } = demoRequire("./sync-models.cjs");
     "globe-app.js",
     "globe-renderer.js",
     "globe-walk.js",
-    "globe-export.js",
     "globe-topology.js",
     "globe-mesh.js",
     "globe-terrain.js",
@@ -256,7 +255,6 @@ const { bundleManifest } = demoRequire("./sync-models.cjs");
     "assets/runtime/three.module.js",
     "assets/runtime/three.core.js",
     "assets/runtime/OrbitControls.js",
-    "assets/runtime/GLTFExporter.js",
   ])
     assert(manifest.code[file], `${file} participates in bundle invalidation`);
   const report = {

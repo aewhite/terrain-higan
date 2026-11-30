@@ -5,147 +5,12 @@ const path = require("node:path");
 const { createHash } = require("node:crypto");
 const ort = demoRequire("onnxruntime-node");
 
-(async () => {
-  const messages = [];
+async function checkBundleAndProviderRouting() {
   const { api, context } = loadModules();
-  const options = new URLSearchParams("backend=wasm");
-  const nodeOrt = {
-    env: { wasm: { numThreads: 1 } },
-    Tensor: ort.Tensor,
-    InferenceSession: { create: (file) => ort.InferenceSession.create(path.join(demoDir, file)) },
-  };
-  context.fetch = async () => ({
-    ok: true,
-    json: async () =>
-      JSON.parse(fs.readFileSync(path.join(demoDir, "assets/models/manifest.json"), "utf8")),
-  });
-  const runtime = new api.InferenceRuntime(options, (message) => messages.push(message), nodeOrt);
-  const modelRuntime = runtime.runtime;
-  const generator = new api.TerrainGenerator(runtime);
-  const request = { seed: 4829347n, assertCurrent() {} };
-  const generate = (zoom, x, y, width, height) => {
-    const region = { zoom, x, y, width, height };
-    api.validateRegion(region);
-    return generator.generate(region, request);
-  };
-
-  const base = await generate(0, -64, -64, 128, 128);
-  const before = runtime.metrics.modelRuns;
-  await generate(1, -32, -32, 64, 64);
-  assert.equal(
-    runtime.metrics.modelRuns - before,
-    4,
-    "four canonical z1 blocks reuse the cached z0 parents",
-  );
-  const repeat = runtime.metrics.modelRuns;
-  await generate(1, -32, -32, 64, 64);
-  assert.equal(runtime.metrics.modelRuns, repeat, "cached blocks run no models");
-  const beforeOverlap = runtime.metrics.modelRuns;
-  const overlap = await generate(0, 48, -24, 32, 48);
-  assert.equal(runtime.metrics.modelRuns - beforeOverlap, 2);
-  const independent = await generator.generateUncached(
-    { zoom: 0, x: 64, y: 0, width: 64, height: 64 },
-    request,
-  );
-  assert.deepEqual(
-    Array.from(
-      generator.cache.get(
-        generator.cache.key(request.seed, { zoom: 0, x: 64, y: 0, width: 64, height: 64 }),
-      ).values,
-    ),
-    Array.from(independent.values),
-  );
-  const cropped = await generate(0, -16, -16, 32, 32);
-  for (let row = 0; row < 32; row++)
-    assert.deepEqual(
-      cropped.values.subarray(row * 32, row * 32 + 32),
-      base.values.subarray((row + 48) * 128 + 48, (row + 48) * 128 + 80),
-    );
-  const deep = await generate(20, -7, -3, 16, 16);
-  assert([...deep.values].every(Number.isFinite));
-  generator.cache.clear();
-  const freshDeep = await generate(20, -7, -3, 16, 16);
-  assert.deepEqual(
-    Array.from(deep.values),
-    Array.from(freshDeep.values),
-    "z20 is history-invariant",
-  );
-  assert.notEqual(await runtime.sessionFor(19), await runtime.sessionFor(20));
-  assert.equal(deep.model, "z20s");
-  console.log("Canonical blocks, cropped cache reuse, and z20 history invariance passed");
-
-  const schema = path.resolve(
-    path.dirname(demoRequire.resolve("onnxruntime-web")),
-    "../lib/onnxjs/ort-schema/protobuf/onnx.js",
-  );
-  const { onnx } = require(schema);
-  const noise = await api.upscalerNoise(4829347n, 10, 0, 0, 24, 24);
-  const manifest = JSON.parse(
-    fs.readFileSync(path.join(demoDir, "assets/models/manifest.json"), "utf8"),
-  );
-  for (let zoom = 1; zoom <= api.MAX_ZOOM; zoom++) {
-    const name = api.modelName(zoom);
-    const calibration = manifest.normalization[name];
-    const scale = calibration.stats.residual_divisor;
-    const [minimum, maximum] = calibration.globalBounds;
-    assert.equal(minimum, Math.fround(calibration.stats.dataset_minimum_value));
-    assert.equal(maximum, Math.fround(calibration.stats.dataset_maximum_value));
-    const model = onnx.ModelProto.decode(
-      fs.readFileSync(path.join(demoDir, `assets/models/${name}.onnx`)),
-    );
-    assert.deepEqual(
-      model.graph.input.map((input) => input.name),
-      ["input_map", "noise"],
-    );
-    const resizeModes = model.graph.node
-      .filter((node) => node.opType === "Resize")
-      .map((node) =>
-        Buffer.from(node.attribute.find((attribute) => attribute.name === "mode").s).toString(),
-      )
-      .sort();
-    assert.deepEqual(resizeModes, ["nearest"]);
-    const sinh = model.graph.node.find((node) => node.opType === "Sinh");
-    const multiply = model.graph.node.find(
-      (node) => node.opType === "Mul" && node.input.includes(sinh.output[0]),
-    );
-    const scaleTensor = model.graph.initializer.find(
-      (tensor) => tensor.name === multiply.input.find((input) => input !== sinh.output[0]),
-    );
-    assert.equal(
-      Buffer.from(scaleTensor.rawData).readFloatLE(),
-      Math.fround(scale),
-      `${name} embeds its measured residual scale`,
-    );
-    model.graph.output.push(
-      onnx.ValueInfoProto.create({ name: sinh.output[0], type: model.graph.output[0].type }),
-    );
-    const session = await ort.InferenceSession.create(onnx.ModelProto.encode(model).finish());
-    const parents = [0, -3.5, 4.42].map((elevation) => new Float32Array(24 * 24).fill(elevation));
-    parents.push(Float32Array.from({ length: 24 * 24 }, (_, pixel) => Math.sin(pixel * 0.7)));
-    for (const previousParent of parents) {
-      const parent = previousParent;
-      const inputs = {
-        input_map: new ort.Tensor("float32", previousParent, [1, 1, 24, 24]),
-        noise: new ort.Tensor("float32", noise, [1, 4, 24, 24]),
-      };
-      const output = await session.run(inputs);
-      const outputWidth = output.elevation_normalized.dims[3];
-      const expected = Float32Array.from(output[sinh.output[0]].data, (value, pixel) => {
-        const row = Math.floor(pixel / outputWidth) + 8;
-        const column = (pixel % outputWidth) + 8;
-        const parentRow = Math.floor(row / 2);
-        const parentColumn = Math.floor(column / 2);
-        const referenceElevation = parent[parentRow * 24 + parentColumn];
-        const residual = Math.fround(value * Math.fround(scale));
-        const elevation = Math.fround(referenceElevation + residual);
-        return Math.max(minimum, Math.min(maximum, elevation));
-      });
-      near(output.elevation_normalized.data, expected, 1e-5);
-    }
-    await session.release();
-  }
-  console.log("z1-z20 residual formula passed");
-
+  const nodeOrt = { env: { wasm: { numThreads: 1 } }, InferenceSession: {} };
+  const options = new URLSearchParams();
+  const messages = [];
+  const modelRuntime = new api.ModelRuntime(nodeOrt, options, (message) => messages.push(message));
   const bundle = "1234567890abcdef";
   const bytes = Uint8Array.from([1, 2, 3, 4]);
   const hash = createHash("sha256").update(bytes).digest("hex");
@@ -179,7 +44,137 @@ const ort = demoRequire("onnxruntime-node");
   modelRuntime.sessions.clear();
   await modelRuntime.sessionFor(9);
   assert.equal(providers[2], "wasm");
-  console.log("Bundle integrity and actual provider routing passed");
+  console.log("Bundle integrity and provider routing passed");
+}
+
+(async () => {
+  await checkBundleAndProviderRouting();
+  const { api, context } = loadModules();
+  const options = new URLSearchParams("backend=wasm");
+  const nodeOrt = {
+    env: { wasm: { numThreads: 1 } },
+    Tensor: ort.Tensor,
+    InferenceSession: {
+      create: (file) =>
+        ort.InferenceSession.create(path.join(demoDir, file), {
+          intraOpNumThreads: 1,
+          interOpNumThreads: 1,
+        }),
+    },
+  };
+  const manifest = JSON.parse(
+    fs.readFileSync(path.join(demoDir, "assets/models/manifest.json"), "utf8"),
+  );
+  const { mean, std } = manifest.normalization.z0;
+  context.fetch = async () => ({
+    ok: true,
+    json: async () => manifest,
+  });
+  const runtime = new api.InferenceRuntime(options, () => {}, nodeOrt);
+  const generator = new api.TerrainGenerator(runtime);
+  const request = { seed: 4829347n, assertCurrent() {} };
+  const generate = (zoom, x, y, width, height) => {
+    const region = { zoom, x, y, width, height };
+    api.validateRegion(region);
+    return generator.generate(region, request);
+  };
+
+  const base = await generate(0, -64, -64, 128, 128);
+  const before = runtime.metrics.modelRuns;
+  await generate(1, -32, -32, 64, 64);
+  assert.equal(
+    runtime.metrics.modelRuns - before,
+    4,
+    "four canonical z1 blocks reuse the cached z0 parents",
+  );
+  const repeat = runtime.metrics.modelRuns;
+  await generate(1, -32, -32, 64, 64);
+  assert.equal(runtime.metrics.modelRuns, repeat, "cached blocks run no models");
+  const beforeOverlap = runtime.metrics.modelRuns;
+  await generate(0, 48, -24, 32, 48);
+  assert.equal(runtime.metrics.modelRuns - beforeOverlap, 2);
+  const independent = await generator.generateUncached(
+    { zoom: 0, x: 64, y: 0, width: 64, height: 64 },
+    request,
+  );
+  assert.deepEqual(
+    Array.from(
+      generator.cache.get(
+        generator.cache.key(request.seed, { zoom: 0, x: 64, y: 0, width: 64, height: 64 }),
+      ).values,
+    ),
+    Array.from(independent.values),
+  );
+  const cropped = await generate(0, -16, -16, 32, 32);
+  for (let row = 0; row < 32; row++)
+    assert.deepEqual(
+      cropped.values.subarray(row * 32, row * 32 + 32),
+      base.values.subarray((row + 48) * 128 + 48, (row + 48) * 128 + 80),
+    );
+  const deep = await generate(20, -7, -3, 16, 16);
+  assert([...deep.values].every(Number.isFinite));
+  generator.cache.clear();
+  const freshDeep = await generate(20, -7, -3, 16, 16);
+  assert.deepEqual(
+    Array.from(deep.values),
+    Array.from(freshDeep.values),
+    "z20 is history-invariant",
+  );
+  assert.notEqual(await runtime.sessionFor(19), await runtime.sessionFor(20));
+  assert.equal(deep.model, "z20s");
+  console.log("Canonical blocks, cropped cache reuse, and z20 history invariance passed");
+
+  // Compare canonical worker blocks with independent ONNX sessions using the
+  // public input/output contract, so export internals can change.
+  for (let zoom = 1; zoom <= api.MAX_ZOOM; zoom++) {
+    const region = { zoom, x: -64, y: -64, width: 64, height: 64 };
+    const parent = api.parentRegion(region);
+    const { values } = await generator.generate(parent, request);
+    const noise = await api.upscalerNoise(
+      request.seed,
+      zoom,
+      parent.x,
+      parent.y,
+      parent.width,
+      parent.height,
+    );
+    const name = api.modelName(zoom);
+    const session = await ort.InferenceSession.create(
+      path.join(demoDir, "assets/models", name + ".onnx"),
+      { intraOpNumThreads: 1, interOpNumThreads: 1 },
+    );
+    try {
+      assert.deepEqual(session.inputNames, ["input_map", "noise"]);
+      assert.deepEqual(session.outputNames, ["elevation_normalized"]);
+      const feeds = {
+        input_map: new ort.Tensor(
+          "float32",
+          Float32Array.from(values, (meters) => (meters - mean) / std),
+          [1, 1, parent.height, parent.width],
+        ),
+        noise: new ort.Tensor("float32", noise, [1, 4, parent.height, parent.width]),
+      };
+      const { elevation_normalized: output } = await session.run(feeds);
+      assert.deepEqual(Array.from(output.dims), [
+        1,
+        1,
+        2 * parent.height - 16,
+        2 * parent.width - 16,
+      ]);
+      const left = region.x - (2 * parent.x + api.HALO);
+      const top = region.y - (2 * parent.y + api.HALO);
+      const expected = Float32Array.from(
+        api.crop(output.data, output.dims[3], left, top, region.width, region.height),
+        (value) => value * std + mean,
+      );
+      const actual = await generate(zoom, region.x, region.y, region.width, region.height);
+      assert.equal(actual.model, name);
+      near(actual.values, expected, 2e-5 * std);
+    } finally {
+      await session.release();
+    }
+  }
+  console.log("z1–z20 canonical worker blocks match direct ONNX inference");
 })().catch((error) => {
   console.error(error);
   process.exitCode = 1;

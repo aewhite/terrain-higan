@@ -114,51 +114,6 @@ def test_level_calibration_matches_raw_population_and_residuals(z, device, calib
     torch.testing.assert_close(torch.load(pdf_path, weights_only=True), pdf, rtol=0, atol=0)
 
 
-@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda:0", marks=pytest.mark.cuda)])
-def test_dct_shift_samples_all_shards_and_averages_orientations(device, tmp_path, monkeypatch):
-    from terrain_higan.etopo.dct_scaling import dct_basis
-    if device.startswith("cuda") and not torch.cuda.is_available():
-        pytest.skip("CUDA unavailable")
-    monkeypatch.setattr(builder, "DEFAULT_ETOPO_BASE_DIR", tmp_path)
-    monkeypatch.setattr(builder, "DCT_SAMPLE_PATCHES", 5)
-    monkeypatch.setattr(builder, "BATCH_SIZE", 2)
-    rng = np.random.default_rng(8)
-    coefficients = rng.normal(size=(9, 10, 10)) * 100
-    coefficients[0] = 0  # Include an exactly flat patch, exercising the log floor.
-    basis = dct_basis()
-    raw = (basis.T @ coefficients @ basis).astype(np.float32)
-    # Two distinct orientation-dependent attenuations; averaging must mix them.
-    gain = np.exp(-0.1 - 0.03 * np.arange(10)[:, None] - 0.07 * np.arange(10)[None, :])
-    fine = (basis.T @ (coefficients * gain) @ basis).astype(np.float32)
-    for z, values in ((9, raw), (10, fine)):
-        path = tmp_path / f"z{z}/10x10"
-        path.mkdir(parents=True)
-        values[:3].tofile(path / "shard-000")
-        values[3:].tofile(path / "shard-001")
-    ids = np.random.default_rng(builder.SAMPLE_SEED).choice(9, 5, replace=False)
-    normalization = load_elevation_normalization()
-    means = []
-    for values in (raw, fine):
-        normalized = (values[ids].astype(np.float64) - normalization.mean_m) / normalization.std_m
-        normalized -= normalized.mean((-2, -1), keepdims=True)
-        logs = []
-        for k in range(4):
-            rotated = np.rot90(normalized, k, axes=(-2, -1))
-            for oriented in (rotated, rotated[..., ::-1]):
-                logs.append(np.log(np.maximum(np.abs(basis @ oriented @ basis.T), 1e-12)))
-        means.append(np.mean(logs, axis=(0, 1)))
-    expected = means[1] - means[0]
-    expected[0, 0] = 0
-    actual = builder.compute_dct_shift(device=device)
-    np.testing.assert_allclose(actual, expected, atol=1e-12)
-    np.testing.assert_allclose(actual, actual.T, atol=1e-12)
-    np.testing.assert_array_equal(builder.compute_dct_shift(device=device), actual)
-    monkeypatch.setattr(builder, "DCT_SAMPLE_PATCHES", 10)
-    with pytest.raises(ValueError, match="needs 10 patches"):
-        builder.compute_dct_shift(device=device)
-    assert not list(tmp_path.rglob("*.json"))
-
-
 @pytest.mark.parametrize("z", [11, 12, 20])
 @pytest.mark.parametrize("device", ["cpu", pytest.param("cuda:0", marks=pytest.mark.cuda)])
 @pytest.mark.parametrize("sample_count", [5, 7])
@@ -194,7 +149,6 @@ def test_generated_calibration_uses_actual_references_and_parents(z, device, sam
 
     monkeypatch.setattr(builder, "reference_patch_batches", references)
     monkeypatch.setattr(builder, "_discover_shards", unexpected_shards)
-    monkeypatch.setattr(builder, "compute_dct_shift", unexpected_shards)
     checkpoint = tmp_path / "generator.pt"
     builder.generate_dataset_stats(z, device=device, maps_dir=tmp_path / "maps",
                                    refiner_path=checkpoint)
@@ -232,7 +186,6 @@ def test_generated_calibration_uses_actual_references_and_parents(z, device, sam
     assert document["residual_baseline"] == "nearest(selected 5x5 parent)"
     assert "input_maps_per_batch" not in document
     assert document["calibration_patch_count"] == sample_count
-    assert "dct_log_magnitude_shift" not in document
 
 
 @pytest.mark.parametrize("z", [11, 12, 20])
@@ -283,18 +236,6 @@ def test_generated_stats_bootstrap_from_predecessor_maps_without_target_stats(z,
     with torch.inference_mode():
         result = frozen_refinement(generator, parents, noise=noise)
     torch.testing.assert_close(torch.nn.functional.avg_pool2d(result, 2), parents)
-
-
-def test_flat_dct_coefficients_use_floor_without_nonfinite_shifts(tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(builder, "DEFAULT_ETOPO_BASE_DIR", tmp_path)
-    monkeypatch.setattr(builder, "DCT_SAMPLE_PATCHES", 3)
-    for z in (9, 10):
-        path = tmp_path / f"z{z}/10x10/shard-000"
-        path.parent.mkdir(parents=True)
-        np.full((3, 10, 10), z, dtype=np.float32).tofile(path)
-    shift = builder.compute_dct_shift()
-    np.testing.assert_array_equal(shift, np.zeros((10, 10)))
-    assert "Unexpected nonnegative AC shifts" in capsys.readouterr().out
 
 
 def test_existing_old_stats_are_rejected_without_automatic_migration(tmp_path, monkeypatch):

@@ -131,7 +131,7 @@ Training is organized as explicit stage pipelines.
 
 - `terrain_higan.models.context_aware_conv2d.ContextAwareConv2d` applies a spatial
   convolution, concatenates broadcast context, then applies a 1×1 convolution and
-  activation. The converter, stochastic refiner, and patch critics use this
+  activation. The stochastic refiner and patch critics use this
   implementation. Its pointwise convolution replaces the previous gamma/beta
   projection; checkpoints using that older projection have incompatible weights.
 - `src/terrain_higan/models/builders.py` provides simple `deep_linear()` and `deep_conv2d()` builders.
@@ -143,27 +143,6 @@ Training is organized as explicit stage pipelines.
 - `src/terrain_higan/tensorboard_utils/tensorboard_helpers.py` starts TensorBoard detached.
 
 ## Active Project Packages
-
-### `terrain_higan.projects.z10_patch_converter`
-
-Independent real-z10 10×10 converters target z11–z20 batch-mean non-DC DCT log
-magnitudes extrapolated from z9/z10. Calibration and training input selection require patch
-population std >= 1e-12 in global-normalized units and use
-capped inverse-PDF mean balancing plus square-symmetry augmentation. A 32-feature
-context branch conditions a 128-channel decoder; fixed asinh input/output scales
-and post-sinh centering preserve the original patch mean. The second objective
-compares direct network output with its mean-centered, asinh-normalized input.
-DCT measurement operates on per-patch standardized deviations, restoring each
-patch's log(std) before batch averaging. Training uses calibrated smooth log
-magnitudes with per-frequency relative epsilon. Reconstruction and DCT use
-float64, while learned convolutions retain float32. Finite gradient clipping
-defaults to norm 1.0; asinh scale extrapolation remains linear in s.
-`python -m terrain_higan.projects.z10_patch_converter.train --device cuda:0`
-recalculates calibration once by default, then trains fresh weights per target.
-`--no-recalculate-stats` reuses saved stats; resume uses checkpoint calibration. Calibration,
-per-cell TensorBoard diagnostics, self-contained checkpoints/inference, and
-single-target resumption are documented in the
-[project README](../src/terrain_higan/projects/z10_patch_converter/README.md).
 
 ### `terrain_higan.projects.z0_generator`
 
@@ -221,9 +200,8 @@ standard deviation across the batch.
 The generator clips the residual and final elevation to their cumulative
 reference ranges for the training run. Checkpoints retain the observed bounds.
 
-The critic and hyperplanes share ScaledAsinh normalization of mean-centered
-patches. The critic also sees the original patch mean. Its input log scale fits
-zero mean and unit standard deviation on the normalized real-patch population.
+The critic and hyperplanes share the calibrated asinh transform for
+mean-centered patches. The critic also receives the original patch mean.
 Training uses symmetric ELU adversarial objectives, sorted hyperplane loss, and
 a parent-mean penalty on all aligned 2×2 child blocks in the full metric window.
 The parent-mean penalty divides the mean squared elevation error by the mean

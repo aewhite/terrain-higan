@@ -1,4 +1,3 @@
-import struct
 import os
 import subprocess
 import sys
@@ -12,10 +11,9 @@ import torch
 import torch.nn.functional as F
 
 import terrain_higan.etopo.analyze_patches as analysis
-from terrain_higan.dataset_stats import load_elevation_normalization
 from terrain_higan.etopo.dataloader import iter_raw_patch_batches
 from terrain_higan.etopo.normalization import normalize_elevation
-from terrain_higan.etopo.sampling import PatchMeanSampler
+from terrain_higan.etopo.sampling import PatchMeanSampler, evaluate_patch_mean_pdf
 from terrain_higan.projects.zn_map_upscaler.analyze_input_maps import analyze_input_maps
 from terrain_higan.training import patch_calibration
 
@@ -139,15 +137,19 @@ class AnalyzePatchesTests(unittest.TestCase):
         self.assertEqual(components.si_residual.histogram.counts.sum(), residual.numel())
 
     def test_z0_pools_all_nine_pixels_and_preserves_residual_signs(self):
-        patches = torch.arange(9, dtype=torch.float32).reshape(1, 1, 3, 3)
-        stats = analysis.analyze_patch_batches([patches], z_level=0, patch_size=3).dataset
-        noise = torch.randn(patches.shape, dtype=torch.float64, generator=torch.Generator().manual_seed(patch_calibration.NOISE_SEED))
-        noisy_patches = patches.double() + noise * (0.001 / load_elevation_normalization().std_m)
+        raw = torch.arange(9, dtype=torch.float32).reshape(1, 1, 3, 3)
+        shard_dir = self.root / "dataset/z0/3x3"
+        shard_dir.mkdir(parents=True)
+        raw.numpy().tofile(shard_dir / "shard-0000")
+        level = self.scan(z_levels=[0]).levels[0]
+        stats = level.dataset
+        noise = torch.randn(raw.shape, dtype=torch.float64, generator=torch.Generator().manual_seed(patch_calibration.NOISE_SEED))
+        noisy_patches = normalize_elevation(raw.double() + 0.001 * noise)
         residual = noisy_patches - noisy_patches.mean()
         self.assertAlmostEqual(stats.training_residuals.moments.minimum, residual.min().item(), places=12)
         self.assertAlmostEqual(stats.source_deviations.moments.maximum, residual.max().item(), places=12)
         self.assertEqual(stats.source_deviations.moments.count, 9)
-        self.assertIsNone(analysis._analyze_sample(patches, 0).components)
+        self.assertIsNone(level.sample.components)
 
 
     def test_histogram_edge_counts_include_out_of_range_observations(self):
@@ -201,22 +203,6 @@ class AnalyzePatchesTests(unittest.TestCase):
                         self.assertTrue(all(value == 0 or abs(value) >= linthresh for value in axis.get_xticks()))
                 finally:
                     plt.close(figure)
-
-    def test_report_writes_one_png_per_level_and_removes_obsolete_charts(self):
-        self.write_level(0, 3)
-        self.write_level(1, 4)
-        results = self.scan(z_levels=[0, 1])
-        obsolete = [self.root / name for name in (
-            "dataset_histograms_0.png", "physical_dataset_histograms.png", "z0_downsampling.png",
-            "z1_training_residuals_histogram.png", "level_downsampling_0.png", "trends_log.png",
-        )]
-        for path in obsolete:
-            path.write_bytes(b"old chart")
-        analysis.write_analysis_report(results, self.root)
-        self.assertEqual({path.name for path in self.root.glob("*.png")}, {"z0_analysis.png", "z1_analysis.png"})
-        for path in self.root.glob("*.png"):
-            self.assertTrue(path.read_bytes().startswith(b"\x89PNG"))
-        self.assertTrue((self.root / "patch_analysis.pdf").read_bytes().startswith(b"%PDF-"))
 
     def test_level_charts_pair_scales_and_omit_inapplicable_z0_charts(self):
         self.write_level(0, 3)
@@ -315,10 +301,10 @@ class AnalyzePatchesTests(unittest.TestCase):
         path = self.root / "pdf.pt"
         analysis.save_patch_mean_pdf(pdf, path)
         torch.testing.assert_close(analysis.load_patch_mean_pdf(path), pdf)
-        evaluated = analysis.evaluate_patch_mean_pdf(pdf, torch.tensor([-100., 100.]))
+        evaluated = evaluate_patch_mean_pdf(pdf, torch.tensor([-100., 100.]))
         torch.testing.assert_close(evaluated, pdf[1, [0, -1]])
         midpoint = (pdf[0, 20] + pdf[0, 21]) / 2
-        torch.testing.assert_close(analysis.evaluate_patch_mean_pdf(pdf, midpoint), pdf[1, 20:22].mean())
+        torch.testing.assert_close(evaluate_patch_mean_pdf(pdf, midpoint), pdf[1, 20:22].mean())
         constant = analysis.analyze_patch_means(torch.ones(3), grid_size=128)
         self.assertTrue(torch.isfinite(constant.pdf).all().item())
         with self.assertRaises(ValueError):
@@ -343,7 +329,7 @@ class AnalyzePatchesTests(unittest.TestCase):
 
     def test_training_import_does_not_load_matplotlib(self):
         probe = subprocess.run([
-            sys.executable, "-c", "import sys; from terrain_higan.etopo.analyze_patches import evaluate_patch_mean_pdf; "
+            sys.executable, "-c", "import sys; from terrain_higan.etopo.analyze_patches import load_patch_mean_pdf; "
             "assert 'matplotlib' not in sys.modules",
         ], capture_output=True, text=True, env={
             **os.environ, "PYTHONPATH": str(Path(analysis.__file__).parents[2]),
@@ -360,39 +346,8 @@ class AnalyzePatchesTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "between 0 and 10"):
                 self.scan(z_levels=[invalid_level])
 
-    def test_batch_analysis_rejects_z11(self):
-        with self.assertRaisesRegex(ValueError, "between 0 and 10"):
-            analysis.analyze_patch_batches([], z_level=11, patch_size=10)
 
-
-
-def test_analyze_dataset_uses_all_raw_patches(tmp_path) -> None:
-    shard_path = tmp_path / "shard-0000"
-    values = (0.0, 4.0, 8.0, 12.0, -10.0, -6.0, -2.0, 2.0)
-    shard_path.write_bytes(struct.pack(f"{len(values)}f", *values))
-
-    stats = analysis.analyze_patch_batches(
-        (normalize_elevation(batch) for batch in iter_raw_patch_batches([shard_path], 2, 1)),
-        z_level=1, patch_size=2,
-    ).dataset
-    normalized_patches = normalize_elevation(
-        torch.tensor(values, dtype=torch.float32).reshape(2, 1, 2, 2))
-    generator = torch.Generator().manual_seed(patch_calibration.NOISE_SEED + 1)
-    noise = torch.cat([
-        torch.randn(batch.shape, dtype=torch.float64, generator=generator)
-        for batch in normalized_patches.split(1)
-    ])
-    noisy_patches = normalized_patches.double() + noise * (0.001 / load_elevation_normalization().std_m)
-    residuals = noisy_patches - noisy_patches.mean(dim=(2, 3), keepdim=True)
-
-    assert stats.patch_count == 2
-    assert stats.elevation.moments.minimum == noisy_patches.min().item()
-    assert stats.elevation.moments.maximum == noisy_patches.max().item()
-    assert stats.training_residuals.moments.minimum == residuals.min().item()
-    assert stats.training_residuals.moments.maximum == residuals.max().item()
-
-
-def test_report_includes_flat_patches_and_replaces_old_pdf(tmp_path) -> None:
+def test_report_includes_flat_patches_and_replaces_obsolete_artifacts(tmp_path) -> None:
     base_dir = tmp_path / "dataset"
     for z_level, patch_size in ((0, 3), (1, 4)):
         shard_dir = base_dir / f"z{z_level}" / f"{patch_size}x{patch_size}"
@@ -403,6 +358,9 @@ def test_report_includes_flat_patches_and_replaces_old_pdf(tmp_path) -> None:
 
     output = tmp_path / "patch_analysis.pdf"
     output.write_bytes(b"old report")
+    for name in ("dataset_histograms_0.png", "physical_dataset_histograms.png", "z0_downsampling.png",
+                 "z1_training_residuals_histogram.png", "level_downsampling_0.png", "trends_log.png"):
+        (tmp_path / name).write_bytes(b"old chart")
     stats = analysis.analyze_patches(base_dir=base_dir, output_dir=tmp_path, batch_size=2, device="cpu").levels
 
     assert len(stats) == 2
@@ -415,5 +373,5 @@ def test_report_includes_flat_patches_and_replaces_old_pdf(tmp_path) -> None:
     assert stats[1].sample.components is not None
 
     pngs = list(tmp_path.glob("*.png"))
-    assert pngs
+    assert {path.name for path in pngs} == {"z0_analysis.png", "z1_analysis.png"}
     assert all(path.read_bytes().startswith(b"\x89PNG") for path in pngs)

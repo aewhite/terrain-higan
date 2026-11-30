@@ -637,21 +637,6 @@ class GlobeWalk {
     );
   }
 
-  exportFrame() {
-    const frame = this.mapFrame();
-    const height = this.groundAt(this.anchor);
-    frame.origin.multiplyScalar(1 + height / RADIUS);
-    return {
-      ...frame,
-      metadata: {
-        topology: TerrainHiGAN.globe.GLOBE_VERSION,
-        latitude: THREE.MathUtils.radToDeg(Math.asin(frame.up.y)),
-        longitude: THREE.MathUtils.radToDeg(Math.atan2(-frame.up.z, frame.up.x)),
-        originAltitudeMeters: height,
-      },
-    };
-  }
-
   tick(seconds) {
     if (!this.active || this.paused) return;
     const radial = this.renderer.upAt(this.renderer.camera.position);

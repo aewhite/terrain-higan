@@ -58,7 +58,7 @@ def make_stage(z_level=1, critic=None, device="cpu", **weights):
     data.output_metric_rows = data.output_metric_columns = torch.zeros(2, dtype=torch.long, device=device)
     data.candidate_patches = torch.linspace(-0.3, 0.3, 8 * size * size, device=device).reshape(8, 1, size, size)
     context = TrainingContext(1, data)
-    SelectRealPatchesStage(z_level=z_level, patch_mean_pdf=torch.tensor([[-1., 1.], [1., 1.]], device=device),
+    SelectRealPatchesStage(patch_mean_pdf=torch.tensor([[-1., 1.], [1., 1.]], device=device),
                            patches_per_batch=2).run(context)
     return stage, context, model, critic, probes
 
@@ -692,7 +692,6 @@ def test_high_zoom_uses_unblurred_refiner_references_and_logs_both_spectra(
                 for row in range(10) for column in range(10) if (row, column) != (0, 0)}
         assert {tag for tag in scalars if tag.startswith(f"dct/{population}/")} == tags.keys()
         assert {tag: scalars[tag] for tag in tags} == pytest.approx(tags, abs=1e-5)
-    assert not (config.model_run_dir / "reference_blur.pt").exists()
     state = json.loads((config.model_run_dir / "training_state.json").read_text())
     assert state["export_parent_mean_mse"] == pytest.approx(scalars["loss/generator_parent_mean_mse"])
     materialize.assert_called_once_with(config, torch.device("cpu"))
