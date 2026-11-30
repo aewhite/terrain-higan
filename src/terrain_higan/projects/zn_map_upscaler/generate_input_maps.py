@@ -12,7 +12,7 @@ from tqdm import tqdm
 
 from terrain_higan.paths import DEFAULT_DATA_DIR, DEFAULT_MODELS_DIR
 from terrain_higan.training.map_batches import MapBatchSource
-from terrain_higan.models.upscaling import UPSCALER_SHRINK
+from terrain_higan.constants import UPSCALER_SHRINK
 from terrain_higan.projects.z0_generator.config import GENERATOR_SHRINK
 from terrain_higan.projects.zn_map_upscaler.config import MODEL_FILENAME, Z_LEVEL_CONFIGS
 from terrain_higan.projects.zn_map_upscaler.geometry import center_crop

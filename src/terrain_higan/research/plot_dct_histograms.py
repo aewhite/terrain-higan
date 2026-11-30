@@ -52,7 +52,6 @@ from torch.nn import functional as F
 from terrain_higan.etopo.dataloader import DEFAULT_ETOPO_BASE_DIR
 from terrain_higan.etopo.dct_scaling import MAGNITUDE_FLOOR, dct_coefficients
 from terrain_higan.etopo.normalization import fit_asinh_divisor, normalize_elevation
-from terrain_higan.models.upscaling import upscale_input_map_2x
 from terrain_higan.paths import DEFAULT_DATA_DIR, DEFAULT_RUNS_DIR
 
 
@@ -121,7 +120,7 @@ def normalized_residuals(patches: np.ndarray) -> np.ndarray:
         raise ValueError("Flat patches must be removed before normalization")
     base = (tensor - mean) / std
     coarse = F.avg_pool2d(base, 2)
-    baseline = upscale_input_map_2x(coarse, mode="nearest")
+    baseline = F.interpolate(coarse, scale_factor=2, mode="nearest")
     return (base - baseline).squeeze(1).numpy()
 
 

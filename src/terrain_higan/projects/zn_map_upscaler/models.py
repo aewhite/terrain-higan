@@ -11,7 +11,7 @@ from terrain_higan.etopo.normalization import apply_sin_cos_filters_at_frequenci
 from terrain_higan.models import deep_conv2d, parse_conv2d_layer_spec
 from terrain_higan.models.context_aware_conv2d import ContextAwareConv2d
 from terrain_higan.models.responsive_clipper import ResponsiveClipper
-from terrain_higan.models.upscaling import (
+from terrain_higan.constants import (
     UPSCALER_SHRINK as _CONVOLUTION_SHRINK,
 )
 from terrain_higan.training.patch_calibration import AsinhFit, PatchCalibration, ValueRange
