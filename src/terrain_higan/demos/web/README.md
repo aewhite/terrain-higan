@@ -13,8 +13,8 @@ In the repository's **Settings → Pages**, select **GitHub Actions** as the sou
 Push demo changes to `main`, or run **Deploy web demo to GitHub Pages** manually
 from the Actions tab on `main`.
 
-The build downloads the `onnx-weights-v1.tar.gz` release asset from the
-`onnx-weights-v1` tag, verifies its SHA-256, installs the pinned browser runtime,
+The build downloads the `onnx-weights-v2.tar.gz` release asset from the
+`onnx-weights-v2` tag, verifies its SHA-256, installs the pinned browser runtime,
 synchronizes all 21 ONNX models, and runs the web unit tests. It uploads only
 HTML, JavaScript, CSS, and the generated model/runtime assets. The weights,
 dependencies, and staged site remain generated artifacts outside Git.

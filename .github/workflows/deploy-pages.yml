@@ -18,8 +18,8 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  ONNX_WEIGHTS_TAG: onnx-weights-v1
-  ONNX_WEIGHTS_SHA256: 253ba99c91ef6aaba0d4dcbaa00eb08f7a5b50abc45708763c5dacba2ead95ae
+  ONNX_WEIGHTS_TAG: onnx-weights-v2
+  ONNX_WEIGHTS_SHA256: 0c2d6c8170afb5dde66ef9decc83638ed397b3fe6170c3997c33c846bb847037
 
 jobs:
   build:
