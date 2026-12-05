@@ -60,6 +60,8 @@ generated detail, not measured terrain.
 
 ## Explore the demos
 
+[Try the browser demo](https://aewhite.github.io/terrain-higan/#seed=1796048183095&z=5&x=0&y=0&map=realistic).
+
 The **[web demo](src/terrain_higan/demos/web/README.md)** runs neural inference
 locally in the browser using ONNX models. It offers:
 
@@ -88,9 +90,6 @@ For a deeper look:
 - 
 ## Future goals
 
-- Host the web demo on a public site so anyone can explore without local setup.
 - Publish the models on Hugging Face to make them easier to download and use.
 - Incorporate higher-resolution training data to learn terrain detail down to
   roughly 30 m resolution.
-- Improve super-scaling for more convincing detail beyond the training data's
-  resolution.

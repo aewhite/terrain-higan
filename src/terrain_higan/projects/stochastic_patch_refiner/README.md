@@ -27,7 +27,9 @@ shard root and `--analysis-dir` selects the stats root.
 The loader uses shared z0-normalized elevation units. Training adds independent
 1 mm Gaussian noise to every candidate pixel before PDF-weighted selection and
 pooling, so formerly flat patches participate with nonzero parent variance.
-Random square symmetries preserve the target's pairing with its 2×2-pooled parent.
+Real rotation and mirroring default to off. Enable random square symmetries
+with `--augment-real-patches` (config: `augment_real_patches=True`); parents are
+pooled after the transform to preserve target pairing.
 
 Useful controls include `--num-steps`, `--candidates-per-batch`,
 `--patches-per-batch`, `--learning-rate`, `--hyperplane-loss-weight`,

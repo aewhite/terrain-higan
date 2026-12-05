@@ -20,6 +20,7 @@ def test_selected_reals_preserve_values_means_and_source_order():
     with patch("terrain_higan.training.real_patches.select_pdf_weighted_patches", return_value=indices) as select:
         stage.run(TrainingContext(1, data))
     expected = candidates.detach()
+    torch.testing.assert_close(data.real_patches, expected[indices], rtol=0, atol=0)
     torch.testing.assert_close(
         data.real_patches.flatten(2).sort().values, expected[indices].flatten(2).sort().values,
         rtol=0, atol=0,
@@ -39,7 +40,7 @@ def test_random_orientation_covers_all_rotations_and_reflections_independently()
     before = patches.clone()
     transforms = torch.arange(8).reshape(8, 1, 1, 1)
     data = SimpleNamespace(candidate_patches=patches)
-    stage = SelectRealPatchesStage(patch_mean_pdf=torch.tensor([[-1., 1.], [1., 1.]]), patches_per_batch=8)
+    stage = SelectRealPatchesStage(patch_mean_pdf=torch.tensor([[-1., 1.], [1., 1.]]), patches_per_batch=8, augment_real_patches=True)
     with (
         patch("terrain_higan.training.real_patches.select_pdf_weighted_patches", return_value=torch.arange(8)),
         patch("torch.randint", return_value=transforms) as draw,

@@ -15,8 +15,9 @@ from terrain_higan.training.training_loop import TrainingContext
 from terrain_higan.training.patch_calibration import load_patch_calibration
 
 
-def test_selection_keeps_previously_flat_targets_and_pairs_noisy_parents():
-    config = PatchRefinerConfig(candidates_per_batch=5, patches_per_batch=5)
+@pytest.mark.parametrize("augment", [False, True])
+def test_selection_keeps_previously_flat_targets_and_pairs_noisy_parents(augment):
+    config = PatchRefinerConfig(candidates_per_batch=5, patches_per_batch=5, augment_real_patches=augment)
     candidates = torch.zeros(5, 1, 10, 10)
     candidates[1] = 0.5
     candidates[2, :, ::2] = 1

@@ -155,19 +155,27 @@ This is the coarse generator required before training the upscaler chain.
 - `models.py` defines:
   - `Z0Generator`: a single odd-kernel convolution stack that concatenates center-cropped input noise before every convolution after the first. It has a 17x17 receptive field and 16-pixel shrink.
   - `PatchCritic` (project-local): an elevation-conditioned convolutional critic with unnormalized weights for `3x3` crops.
-- `train.py` builds the field generator and project-local critic on CUDA. It selects ETOPO reference patches using capped inverse-PDF weights and applies random rotations and reflections.
-- Z0 trains for at least 20,000 steps, up to a 100,000-step cap. Adjacent
+- `train.py` builds the field generator and project-local critic on CUDA. It selects ETOPO reference patches using capped inverse-PDF weights with optional rotations and reflections (off by default).
+- Z0 trains for at least 30,000 steps, up to a 100,000-step cap. Adjacent
   10,000-step loss windows continue training if critic total loss rises, generator
   adversarial loss falls, or elevation loss falls by at least 1% relative to the
   preceding window (configurable). Completed steps and early-stop
   status are saved in `training_state.json` with the model artifacts.
-- `stages.py` implements GAN training and TensorBoard logging. The field generator uses stats-derived responsive clipping and combines ELU adversarial, calibrated hyperplane-distribution, and pixel-elevation distribution losses. The critic uses the symmetric ELU adversarial loss with per-column score centering, score L1 regularization, and directional interpolation toward the nearest real batch patch. Critic total-loss logs and early-stopping trends include interpolation. See the [z0 README](../src/terrain_higan/projects/z0_generator/README.md) for prerequisites and options.
+- `stages.py` implements GAN training and TensorBoard logging. The field generator uses stats-derived responsive clipping and combines ELU adversarial, calibrated hyperplane-distribution, and pixel-elevation distribution losses. The critic uses the symmetric ELU adversarial loss with per-column score centering and score L1 regularization. Optional directional interpolation toward the nearest real batch patch defaults to off. Critic total-loss logs and early-stopping trends include interpolation. See the [z0 README](../src/terrain_higan/projects/z0_generator/README.md) for prerequisites and options.
 - TensorBoard logs score histograms under `scores/critic_real` and `scores/critic_fake`, with separate `_mean` scalar tags. Elevation histograms use `elevations/real` and `elevations/generated`; total-loss histograms over each logging interval use `loss/generator_histogram` and `loss/critic_histogram`, distinct from scalar loss tags. Images use the upscaler names `images/output_maps`, `images/generated_patches`, and `images/real_patches`.
 - Runs are written directly under `runs` in timestamped directories like:
 
 ```text
 runs/z0_YYYYMMDD_HHMMSS
 ```
+
+Z0 checks elevation-distribution loss every batch from step 30,000. Zn checks
+parent MSE every batch from step 50,000. Both retain absolute-best weights for
+export and archive the baseline plus each 5% improvement over the last archive
+under the model run's `checkpoints/` directory. Export selection is independent
+of the 10,000-step early-stopping windows. All three maintained model groups
+default real rotation/reflection augmentation to off (`--augment-real-patches`
+enables it).
 
 ### `terrain_higan.projects.zn_map_upscaler`
 
@@ -209,7 +217,7 @@ The parent-mean penalty divides the mean squared elevation error by the mean
 absolute reference residual. Both models use LeakyReLU hidden layers.
 
 At z1–z10, the trainer selects ETOPO reference patches with the patch-mean PDF
-and applies random rotations and reflections. At z11+, the frozen z10 refiner
+with optional rotations and reflections (off by default). At z11+, the frozen z10 refiner
 provides unblurred references, and TensorBoard logs the batch DCT magnitudes
 for real and generated patches.
 See the [upscaler README](../src/terrain_higan/projects/zn_map_upscaler/README.md).
@@ -358,6 +366,10 @@ Use `--maps-dir` and `--refiner-path` for custom sources.
 The stats record the selected checkpoint and source map directory.
 
 ### Train the Generator and Upscalers
+
+Prepare shared z0 stats, each target zoom's patch-mean PDF, and the predecessor
+map pool. Z4–z10 also require a matching stochastic refiner for default
+interpolation; z1–z3 default it to off. Z11–z20 always require the z10 refiner.
 
 ```bash
 python -m terrain_higan.projects.z0_generator.train

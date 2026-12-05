@@ -4,6 +4,7 @@ from dataclasses import asdict, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from safetensors.torch import load_file, save_file
 import torch
 from torch.utils.tensorboard import SummaryWriter
 
@@ -13,6 +14,7 @@ from terrain_higan.projects.z0_generator.models import Z0Generator, PatchCritic
 from terrain_higan.projects.z0_generator.config import CRITIC_LAYER_SPECS
 from terrain_higan.etopo.patch_mean_pdf import load_patch_mean_pdf
 from terrain_higan.etopo.dataloader import _discover_shards
+from terrain_higan.training.checkpoints import BestWeightsCheckpoint
 from terrain_higan.training.patch_loader_stage import PatchLoaderStage
 from terrain_higan.training.real_patches import SelectRealPatchesStage
 from terrain_higan.training.patch_hyperplanes import PatchHyperplanes
@@ -71,6 +73,19 @@ def train_z0_generator(
 
     (config.run_dir / VALID_RUN_MARKER_FILE).touch()
     try:
+        checkpoint_path = config.model_run_dir / "best_generator.safetensors"
+
+        def save_checkpoint(step: int, score: float) -> None:
+            temporary = checkpoint_path.with_suffix(".tmp")
+            save_file(
+                {name: value.detach().cpu().contiguous() for name, value in generator.state_dict().items()},
+                temporary, metadata={"step": str(step), "elevation_loss": str(score)},
+            )
+            temporary.replace(checkpoint_path)
+
+        checkpoint = BestWeightsCheckpoint(
+            save_checkpoint, path=checkpoint_path, start_step=30_000, metric="elevation_loss",
+        )
         loss_trend = Z0GeneratorLossTrendStage(
             config.loss_lookback_steps, minimum_steps=config.minimum_steps,
             elevation_min_improvement_percent=config.elevation_min_improvement_percent,
@@ -82,11 +97,13 @@ def train_z0_generator(
                 base_dir=config.base_dir, device=device,
             ),
             SelectRealPatchesStage(
+                augment_real_patches=config.augment_real_patches,
                 patch_mean_pdf=pdf, patches_per_batch=config.patches_per_batch,
                 central_fraction=config.inverse_pdf_weight_central_fraction,
                 cap_stddevs=config.inverse_pdf_weight_cap_stddevs,
             ),
             GANTrainStage(
+                checkpoint=checkpoint,
                 generator=generator,
                 discriminator=discriminator,
                 generator_optimizer=generator_optimizer,
@@ -117,8 +134,14 @@ def train_z0_generator(
             num_steps=config.num_steps,
         )
         loop.run(should_continue=loss_trend.should_continue)
+        export_step, export_score = loop.context.step_number, None
+        if checkpoint.selected_checkpoint is not None:
+            export_step, export_score = checkpoint.selected_checkpoint
+            generator.load_state_dict(load_file(checkpoint_path))
         (config.model_run_dir / "training_state.json").write_text(json.dumps({
             "steps": loop.context.step_number,
+            "export_step": export_step,
+            "export_elevation_loss": export_score,
             "stopped_early": loop.context.step_number < config.num_steps,
         }, indent=2) + "\n")
         state_dict_path, pt2_path, onnx_path, metadata_path = export_z0_generator(generator, config)
@@ -188,6 +211,7 @@ def main(argv: list[str] | None = None) -> None:
                  "critic_interpolation_loss_weight",
                  "inverse_pdf_weight_central_fraction", "inverse_pdf_weight_cap_stddevs"):
         parser.add_argument("--" + name.replace("_", "-"), type=float, default=getattr(defaults, name))
+    parser.add_argument("--augment-real-patches", action=argparse.BooleanOptionalAction, default=defaults.augment_real_patches)
     args = parser.parse_args(argv)
     train_z0_generator(config=Z0GeneratorConfig(**vars(args)))
 

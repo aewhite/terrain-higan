@@ -22,6 +22,7 @@ class PatchRefinerConfig:
     critic_center_loss_weight: float = 0.001
     critic_l1_loss_weight: float = 1e-5
     critic_interpolation_loss_weight: float = 1.0
+    augment_real_patches: bool = False
     central_fraction: float = 0.95
     cap_stddevs: float = 5.0
     log_every_steps: int = 100

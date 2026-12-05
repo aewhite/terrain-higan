@@ -341,7 +341,7 @@ def _check_training(z_level, device_name):
         critic_center_loss_weight=config.critic_center_loss_weight,
         critic_l1_loss_weight=config.critic_l1_loss_weight,
         residual_geometric_mean=residual_geometric_mean,
-        checkpoint=stages.ZnUpscalerCheckpoint(save_snapshot),
+        checkpoint=Mock(consider=save_snapshot),
     )
     full_outputs, critic_forwards = [], []
     handles = [

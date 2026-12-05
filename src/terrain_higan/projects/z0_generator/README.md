@@ -22,9 +22,8 @@ Configure the pool with `--real-candidates-per-batch`, and the weighting with
 The selected patches retain their actual pixel elevations; they are not shifted
 or regenerated. Every real distribution, including the elevation loss, uses this
 selected batch. The shared selection stage also serves upscaler training.
-Every reference patch independently receives a uniformly sampled
-quarter-turn rotation and reflection. These eight orientations preserve its
-pixel elevations and mean without interpolation.
+Real rotations and reflections are off by default. Enable the eight square
+symmetries with `--augment-real-patches` (config: `augment_real_patches=True`).
 
 The field generator uses LeakyReLU throughout its hidden layers and retains its
 convolution geometry and input-noise clamp.
@@ -84,16 +83,17 @@ duration, and `--seed` for random initialization/sampling. Loss weights are
 available as `--generator-adversarial-loss-weight`,
 `--generator-hyperplane-loss-weight`, `--generator-elevation-loss-weight`,
 `--critic-center-loss-weight`, and `--critic-l1-loss-weight`.
-The hyperplane loss weight defaults to 0.1.
+The hyperplane loss weight defaults to 0.1. Critic interpolation defaults to zero;
+set `--critic-interpolation-loss-weight` to enable it.
 
-Training runs for at least 20,000 steps, with a 100,000-step cap. At each
+Training runs for at least 30,000 steps, with a 100,000-step cap. At each
 10,000-step boundary, compare the completed window's mean losses against the
 preceding non-overlapping window. Continue if critic total loss increased, or
 generator adversarial loss decreased, or generator elevation loss decreased by
 at least 1% relative to the preceding window (`current <= previous * 0.99`).
 Otherwise stop once the minimum is reached. Equal losses do not count as
 improvement; hyperplane loss does not control stopping. The first decision is
-at step 20,000 with the defaults. The cap applies even while losses improve.
+at step 30,000 with the defaults. The cap applies even while losses improve.
 Configure these with `--minimum-steps`, `--num-steps`, and
 `--loss-lookback-steps`. Decisions require two complete windows; a minimum
 between boundaries waits for the next boundary. `training_state.json` records
@@ -102,6 +102,14 @@ export and input-map generation also run after an early stop.
 Set `--elevation-min-improvement-percent` to change the elevation threshold
 (default `1.0`; `0` accepts any strict decrease). A zero or flat elevation loss
 does not qualify. Critic and adversarial improvements have no percentage threshold.
+
+From step 30,000, every batch is checked using its unweighted elevation-distribution
+loss. `best_generator.safetensors` retains each strict new best; the baseline and
+each improvement of at least 5% over the last archived score also go into
+`checkpoints/generator_step_NNNNNN.safetensors`. Weights are captured before the
+optimizer update that follows the scored forward pass. Final exports and map
+materialization use the absolute best eligible weights, including gains below 5%.
+`training_state.json` records `export_step` and `export_elevation_loss`.
 
 Runs retain the resolved source paths in `training_config.json` and export
 metadata, along with copies of the PDF and hyperplane calibration. TensorBoard

@@ -20,6 +20,7 @@ from terrain_higan.projects.zn_map_upscaler.reference_patches import load_refere
 from terrain_higan.training.patch_calibration import (
     DEFAULT_SAMPLE_SIZE, NOISE_SEED, generate_patch_calibration, load_patch_calibration,
 )
+from terrain_higan.training.checkpoints import BestWeightsCheckpoint
 from terrain_higan.training.patch_loader_stage import PatchLoaderStage
 from terrain_higan.training.real_patches import SelectRealPatchesStage
 from terrain_higan.training.patch_hyperplanes import RandomHyperplanes
@@ -34,7 +35,6 @@ from terrain_higan.projects.zn_map_upscaler.save import (
 from terrain_higan.projects.zn_map_upscaler.stages import (
     MaterializedInputMapStage,
     RefineReferencePatchesStage,
-    ZnUpscalerCheckpoint,
     ZnUpscalerLargeMapPreviewStage,
     ZnUpscalerLossTrendStage,
     ZnUpscalerStepData,
@@ -132,8 +132,9 @@ def _train_and_save(config: ZnUpscalerConfig) -> None:
     input_map_stage = None
     try:
         checkpoint_path = config.model_run_dir / "best_generator.safetensors"
-        checkpoint = None if config.profile_only else ZnUpscalerCheckpoint(
+        checkpoint = None if config.profile_only else BestWeightsCheckpoint(
             partial(save_zn_map_upscaler_checkpoint, model, checkpoint_path),
+            path=checkpoint_path, start_step=50_000, metric="parent_mean_mse",
         )
         loss_trend = ZnUpscalerLossTrendStage(
             config.loss_lookback_steps, minimum_steps=config.minimum_steps,
@@ -153,7 +154,7 @@ def _train_and_save(config: ZnUpscalerConfig) -> None:
         )
         stages = [input_map_stage]
         if config.super_scaler:
-            stages.append(RefineReferencePatchesStage(refiner))
+            stages.append(RefineReferencePatchesStage(refiner, augment_real_patches=config.augment_real_patches))
         else:
             stages.extend([
                 PatchLoaderStage(
@@ -162,6 +163,7 @@ def _train_and_save(config: ZnUpscalerConfig) -> None:
                     base_dir=base_dir, device=device,
                 ),
                 SelectRealPatchesStage(
+                    augment_real_patches=config.augment_real_patches,
                     patch_mean_pdf=patch_mean_pdf, patches_per_batch=config.patches_per_batch,
                     central_fraction=config.inverse_pdf_weight_central_fraction,
                     cap_stddevs=config.inverse_pdf_weight_cap_stddevs,
@@ -339,7 +341,8 @@ def main(argv: list[str] | None = None) -> None:
     for name in ("generator_hyperplane_loss_weight",
                  "critic_center_loss_weight", "critic_l1_loss_weight",
                  "critic_interpolation_loss_weight"):
-        parser.add_argument("--" + name.replace("_", "-"), type=float, default=getattr(defaults, name))
+        parser.add_argument("--" + name.replace("_", "-"), type=float, default=None if name == "critic_interpolation_loss_weight" else getattr(defaults, name))
+    parser.add_argument("--augment-real-patches", action=argparse.BooleanOptionalAction, default=defaults.augment_real_patches)
     args = parser.parse_args(argv)
 
     if torch.device(args.device).type != "cuda" or not torch.cuda.is_available():
@@ -353,6 +356,7 @@ def main(argv: list[str] | None = None) -> None:
             input_map_loading_workers=args.input_map_loading_workers,
             input_map_generation_batch_size=args.input_map_generation_batch_size,
             z_level=args.z_level,
+            augment_real_patches=args.augment_real_patches,
             base_dir=args.base_dir,
             refiner_path=args.refiner_path,
             patch_mean_pdf_path=args.patch_mean_pdf_path,

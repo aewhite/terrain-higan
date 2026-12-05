@@ -71,7 +71,8 @@ class ZnUpscalerConfig:
     generator_parent_mean_loss_weight: float = 0.10
     critic_center_loss_weight: float = 1.0
     critic_l1_loss_weight: float = 0.01
-    critic_interpolation_loss_weight: float = 1.0
+    critic_interpolation_loss_weight: float | None = None
+    augment_real_patches: bool = False
     base_dir: Path = DEFAULT_ETOPO_BASE_DIR
     refiner_path: Path | None = None
     patch_mean_pdf_path: Path | None = None
@@ -99,6 +100,8 @@ class ZnUpscalerConfig:
     def __post_init__(self) -> None:
         if not 1 <= self.z_level <= len(Z_LEVEL_CONFIGS):
             raise ValueError(f"z_level must be in 1..{len(Z_LEVEL_CONFIGS)}, got {self.z_level}")
+        if self.critic_interpolation_loss_weight is None:
+            object.__setattr__(self, "critic_interpolation_loss_weight", 0.0 if self.z_level <= 3 else 1.0)
         if self.refiner_path is None:
             object.__setattr__(self, "refiner_path", self.model_dir.parent
                                / "stochastic_patch_refiner" / f"z{self.dataset_z_level}" / "latest/generator.pt")

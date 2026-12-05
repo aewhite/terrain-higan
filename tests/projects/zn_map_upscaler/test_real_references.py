@@ -86,7 +86,7 @@ def test_augmented_references_and_generated_patches_use_matching_selected_parent
         inputs.run(context)
     inputs.close()
     teacher = PatchRefiner().to(device)
-    references = RefineReferencePatchesStage(teacher)
+    references = RefineReferencePatchesStage(teacher, augment_real_patches=True)
     teacher_before = {key: value.clone() for key, value in teacher.state_dict().items()}
     crop_rows = torch.tensor([0, 1], device=device)
     crop_columns = torch.tensor([1, 0], device=device)
@@ -651,7 +651,9 @@ def test_high_zoom_uses_unblurred_refiner_references_and_logs_both_spectra(
     for name in ("PatchLoaderStage", "_discover_shards"):
         monkeypatch.setattr(train, name, Mock(side_effect=AssertionError(name)))
     monkeypatch.setattr(train, "DEFAULT_SAMPLE_SIZE", 12)
-    monkeypatch.setattr(stages, "CHECKPOINT_START_STEP", 1)
+    checkpoint_type = train.BestWeightsCheckpoint
+    monkeypatch.setattr(train, "BestWeightsCheckpoint",
+                        lambda *args, **kwargs: checkpoint_type(*args, **(kwargs | {"start_step": 1})))
     monkeypatch.setattr(train, "_probe_model_save", Mock())
     monkeypatch.setattr(train, "ZnUpscalerLargeMapPreviewStage", Mock())
     monkeypatch.setattr(train, "save_zn_map_upscaler", Mock(return_value=(config.model_path, config.pt2_path, config.onnx_path)))

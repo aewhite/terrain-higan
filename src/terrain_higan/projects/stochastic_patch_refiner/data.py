@@ -9,7 +9,7 @@ from terrain_higan.training.patch_calibration import add_patch_noise
 from terrain_higan.training.real_patches import random_rotate_and_flip
 
 
-SAMPLING_POLICY = "capped_inverse_pdf_all_targets_with_pixel_noise_and_square_symmetries"
+SAMPLING_POLICY = "capped_inverse_pdf_all_targets_with_pixel_noise_with_configurable_square_symmetries"
 
 
 class SelectPatchesStage:
@@ -21,7 +21,8 @@ class SelectPatchesStage:
     def run(self, context):
         data = context.step_data
         candidates = add_patch_noise(data.candidate_patches, stddev=self.noise_std)
-        candidates = random_rotate_and_flip(candidates)
+        if self.config.augment_real_patches:
+            candidates = random_rotate_and_flip(candidates)
         indices = select_pdf_weighted_patches(
             candidates, self.pdf, sample_count=self.config.patches_per_batch,
             central_fraction=self.config.central_fraction, cap_stddevs=self.config.cap_stddevs,
