@@ -107,7 +107,7 @@ def test_trainer_early_stops_and_exports_completed_run(tmp_path):
     ):
         train.train_z0_generator(input_map_config=Mock(), config=config)
     state = json.loads((config.model_run_dir / "training_state.json").read_text())
-    assert state == {"steps": 4, "stopped_early": True}
+    assert state == {"steps": 4, "stopped_early": True, "export_step": 4, "export_elevation_loss": None}
     loader.assert_called_once()
     assert loader.call_args.kwargs["base_dir"] == config.base_dir.resolve()
     export.assert_called_once()
@@ -152,3 +152,59 @@ def test_invalid_elevation_percentage_is_rejected(percent):
         Z0GeneratorConfig(elevation_min_improvement_percent=percent)
     with pytest.raises(ValueError, match="elevation_min_improvement_percent"):
         Z0GeneratorLossTrendStage(elevation_min_improvement_percent=percent)
+
+
+@pytest.mark.cuda
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA host required")
+def test_z0_exports_best_batch_weights_between_window_edges(tmp_path, monkeypatch):
+    from safetensors.torch import load_file
+    from terrain_higan.projects.z0_generator import train
+
+    config = Z0GeneratorConfig(
+        device="cuda:0", num_steps=30_004, minimum_steps=30_000,
+        model_dir=tmp_path / "models", run_dir=tmp_path / "runs/z0_test",
+        base_dir=tmp_path, patch_mean_pdf_path=tmp_path / "pdf.pt",
+    )
+    config.patch_mean_pdf_path.touch()
+    for name in ("_probe_generator_export", "_discover_shards", "PatchLoaderStage",
+                 "SelectRealPatchesStage", "TensorBoardLogStage", "materialize_trained_z0_maps"):
+        monkeypatch.setattr(train, name, Mock())
+    monkeypatch.setattr(train, "load_patch_mean_pdf", lambda *args, **kwargs: torch.ones(2, 2))
+    model = torch.nn.Linear(1, 1)
+    monkeypatch.setattr(train, "Z0Generator", lambda: model)
+    original_loop = train.TrainingLoop
+
+    def loop_near_eligibility(**kwargs):
+        loop = original_loop(**kwargs)
+        loop.context.step_number = 29_999
+        return loop
+
+    monkeypatch.setattr(train, "TrainingLoop", loop_near_eligibility)
+
+    def scored_stage(checkpoint, generator, **kwargs):
+        class Stage:
+            def run(self, context):
+                step = context.step_number
+                with torch.no_grad():
+                    generator.weight.fill_(step)
+                score = torch.tensor({30_000: 100., 30_001: 95., 30_002: 94., 30_003: 96., 30_004: 97.}[step])
+                checkpoint.consider(step, score)
+                # Emulate the update after the forward-pass checkpoint.
+                with torch.no_grad():
+                    generator.weight.add_(1)
+                for name in ("discriminator_loss", "generator_adversarial_loss", "generator_elevation_loss"):
+                    setattr(context.step_data, name, score)
+        return Stage()
+
+    monkeypatch.setattr(train, "GANTrainStage", scored_stage)
+    exported = Mock(return_value=(config.state_dict_path, config.pt2_path, config.onnx_path, config.metadata_path))
+    monkeypatch.setattr(train, "export_z0_generator", exported)
+    train.train_z0_generator(config=config)
+    assert exported.call_args.args[0].weight.item() == 30_002
+    assert load_file(config.model_run_dir / "best_generator.safetensors")["weight"].item() == 30_002
+    assert [p.name for p in sorted((config.model_run_dir / "checkpoints").glob("*.safetensors"))] == [
+        "generator_step_030000.safetensors", "generator_step_030001.safetensors",
+    ]
+    state = json.loads((config.model_run_dir / "training_state.json").read_text())
+    assert state["export_step"] == 30_002 and state["export_elevation_loss"] == 94.
+    train.materialize_trained_z0_maps.assert_called_once()

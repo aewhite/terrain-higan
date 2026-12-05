@@ -1,7 +1,10 @@
 # Map upscaler training
 
 Train a target zoom from z1 through z20 using materialized predecessor maps
-and the shared z0 elevation normalization.
+and the shared z0 elevation normalization. Prepare the predecessor map pool,
+the target zoom's patch-mean PDF, and shared z0 stats first. At z4–z10, the
+default interpolation loss also requires the matching stochastic refiner;
+z11–z20 always require the z10 refiner for references and calibration.
 
 ```sh
 python -m terrain_higan.projects.zn_map_upscaler.train --z-level 1 --device cuda:0
@@ -58,9 +61,8 @@ always have the same count. `--input-maps-per-batch` controls both candidate poo
 Use `--base-dir` to override the ETOPO root and `--analysis-dir` to override the
 stats root. By default, calibration and PDFs live under
 `<data>/stats/zN/`; override the PDF with `--patch-mean-pdf-path`. For z1-z10, real patch selection is independent of selected input means and
-upscaler outputs. Each z1-z10 reference patch independently receives one of the eight quarter-turn
-rotation/reflection orientations before critic and hyperplane evaluation. This
-preserves its pixel elevations and mean without interpolation.
+upscaler outputs. Real rotations and reflections are off by default at every zoom.
+Enable them with `--augment-real-patches` (config: `augment_real_patches=True`).
 
 The trainer subtracts each full-resolution patch's mean, then applies
 `vs * asinh(vh * (patch - mean))` using the regular structure fit from
@@ -80,7 +82,7 @@ objective combines adversarial ELU, sorted hyperplane MSE, and the aligned
 parent-mean loss.
 
 The upscaler adds a critic loss using the frozen stochastic patch refiner.
-The default weight is 1.0. Set `--critic-interpolation-loss-weight 0` to disable it. The
+The default weight is zero at z1–z3 and 1.0 at z4–z20. Set `--critic-interpolation-loss-weight 0` to disable it. The
 refiner takes the 2×2-pooled generated patch and returns a refinement with the
 same block means. Its nine noise channels reuse the upscaler's noise from the
 same forward pass. The four patch-aligned values occupy the corners of each
@@ -108,10 +110,11 @@ Override these defaults with `--minimum-steps`, `--loss-lookback-steps`, and
 `--num-steps`.
 
 Starting at step 50,000, the first finite batch parent-mean MSE saves
-`best_generator.safetensors`. Each subsequent batch is eligible when its MSE
-is at least 5% lower than the saved value. The snapshot contains the generator
+`best_generator.safetensors`. Every strict new best batch replaces that file. The baseline and each batch
+at least 5% better than the last archived score also save a distinct
+`checkpoints/generator_step_NNNNNN.safetensors`. The snapshot contains the generator
 weights before that batch's optimizer update and records its step and MSE.
-The final safetensors, PT2, and ONNX exports use the selected snapshot when
+The final safetensors, PT2, and ONNX exports use the absolute-best snapshot when
 available. Map materialization uses those exports. `training_state.json`
 records the export step and the selected batch's parent-mean MSE when available.
 
@@ -119,8 +122,8 @@ records the export step and the selected batch's parent-mean MSE when available.
 
 The frozen z10 refiner turns one 5×5 crop from each selected predecessor map
 into a 10×10 real reference. The generator's patch comes from the same parent
-location. The real patches receive the standard rotation and reflection
-augmentation. Training and calibration both use unblurred refiner outputs.
+location. Real rotations and reflections follow `--augment-real-patches`,
+which defaults to off. Training and calibration both use unblurred refiner outputs.
 These levels use the shared critic, hyperplane, and parent-mean losses.
 
 At each scalar logging step, TensorBoard reports all 99 non-DC DCT coefficients

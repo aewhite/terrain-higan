@@ -347,7 +347,7 @@ def test_updates_isolate_critic_weights():
             real_patches=torch.randn(4, 1, 3, 3),
         )))
     handle.remove()
-    assert forwards == [(True, True), (True, True)]
+    assert forwards == [(True, True)]
     assert all(parameter.grad is None for parameter in critic.parameters())
     assert critic.training and all(parameter.requires_grad for parameter in critic.parameters())
     assert any(not torch.equal(value, generator_before[key]) for key, value in generator.state_dict().items())

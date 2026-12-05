@@ -29,7 +29,7 @@ class Z0GeneratorConfig:
     generated_images_per_batch: int = 4
     patches_per_batch: int = 1024
     num_steps: int = 100_000
-    minimum_steps: int = 20_000
+    minimum_steps: int = 30_000
     loss_lookback_steps: int = 10_000
     elevation_min_improvement_percent: float = 1.0
     seed: int = 20260719
@@ -42,7 +42,8 @@ class Z0GeneratorConfig:
     generator_hyperplane_loss_weight: float = DEFAULT_HYPERPLANE_LOSS_WEIGHT
     critic_center_loss_weight: float = 1.0
     critic_l1_loss_weight: float = 0.01
-    critic_interpolation_loss_weight: float = 1.0
+    critic_interpolation_loss_weight: float = 0.0
+    augment_real_patches: bool = False
     base_dir: Path = DEFAULT_ETOPO_BASE_DIR
     real_candidates_per_batch: int = 16_384
     inverse_pdf_weight_central_fraction: float = 0.95

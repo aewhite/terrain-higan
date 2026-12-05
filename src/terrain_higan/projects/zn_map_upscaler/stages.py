@@ -1,6 +1,5 @@
 from terrain_higan.dataset_stats import load_elevation_normalization
 import math
-from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from dataclasses import dataclass, field
@@ -42,14 +41,13 @@ from terrain_higan.training import TrainingContext
 from terrain_higan.training.patch_calibration import AsinhFit
 from terrain_higan.training.patch_hyperplanes import RandomHyperplanes, sorted_hyperplane_loss
 from terrain_higan.training.patch_losses import critic_loss_components, generator_adversarial_loss
+from terrain_higan.training.checkpoints import BestWeightsCheckpoint
 from terrain_higan.training.gradients import assign_gradients
 from terrain_higan.training.loss_trend import LossTrendStage
 from terrain_higan.visualization import make_logging_image_grid
 from terrain_higan.visualization.terrain import DEFAULT_MAX_ELEV_M, DEFAULT_MIN_ELEV_M
 
 NORMALIZED_PATCH_LIMIT = 5.0
-CHECKPOINT_START_STEP = 50_000
-CHECKPOINT_LOSS_FACTOR = 0.95
 
 
 @dataclass
@@ -456,34 +454,11 @@ class ZnUpscalerLossTrendStage(LossTrendStage):
         return best
 
 
-class ZnUpscalerCheckpoint:
-    """Save the generator that produced a qualifying per-step score."""
-
-    def __init__(self, save_checkpoint: Callable[[int, float], None]) -> None:
-        self._save_checkpoint = save_checkpoint
-        self.selected_checkpoint: tuple[int, float] | None = None
-
-    def consider(self, step: int, loss: torch.Tensor) -> None:
-        if step < CHECKPOINT_START_STEP:
-            return
-        if self.selected_checkpoint is not None and self.selected_checkpoint[1] == 0:
-            return
-        score = loss.detach().item()
-        if not math.isfinite(score):
-            return
-        if self.selected_checkpoint is not None:
-            _, saved_score = self.selected_checkpoint
-            if score > saved_score * CHECKPOINT_LOSS_FACTOR:
-                return
-        self._save_checkpoint(step, score)
-        self.selected_checkpoint = step, score
-        print(f"Step {step:,}: saved generator checkpoint with parent_mean_mse {score:.6g}")
-
-
 class RefineReferencePatchesStage:
     """Create z11+ references from parent-aligned crops of the selected inputs."""
 
-    def __init__(self, refiner: PatchRefiner) -> None:
+    def __init__(self, refiner: PatchRefiner, *, augment_real_patches: bool = False) -> None:
+        self._augment_real_patches = augment_real_patches
         self.refiner = refiner.eval().requires_grad_(False)
 
     @torch.no_grad()
@@ -496,7 +471,7 @@ class RefineReferencePatchesStage:
         with profile_range("references/refiner_forward"):
             refined = frozen_refinement(self.refiner, patches)
         with profile_range("references/augmentation"):
-            data.real_patches = random_rotate_and_flip(refined)
+            data.real_patches = random_rotate_and_flip(refined) if self._augment_real_patches else refined
 
 
 class ZnUpscalerTrainStage:
@@ -511,7 +486,7 @@ class ZnUpscalerTrainStage:
         refiner: PatchRefiner | None = None,
         structure_fit: AsinhFit = UNIT_FIT,
         residual_geometric_mean: float = 1.0,
-        checkpoint: ZnUpscalerCheckpoint | None = None,
+        checkpoint: BestWeightsCheckpoint | None = None,
     ) -> None:
         self._model, self._critic = model, critic
         self._model_parameters = tuple(model.parameters())

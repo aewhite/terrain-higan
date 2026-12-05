@@ -35,8 +35,9 @@ def random_rotate_and_flip(patches: torch.Tensor) -> torch.Tensor:
 class SelectRealPatchesStage:
     def __init__(
         self, *, patch_mean_pdf: torch.Tensor, patches_per_batch: int,
-        central_fraction: float = 0.95, cap_stddevs: float = 5.0,
+        augment_real_patches: bool = False, central_fraction: float = 0.95, cap_stddevs: float = 5.0,
     ) -> None:
+        self._augment_real_patches = augment_real_patches
         self._pdf = patch_mean_pdf
         self._count = patches_per_batch
         self._central_fraction, self._cap_stddevs = central_fraction, cap_stddevs
@@ -48,4 +49,5 @@ class SelectRealPatchesStage:
             candidates, self._pdf, sample_count=self._count,
             central_fraction=self._central_fraction, cap_stddevs=self._cap_stddevs,
         )
-        context.step_data.real_patches = random_rotate_and_flip(candidates[indices])
+        selected = candidates[indices]
+        context.step_data.real_patches = random_rotate_and_flip(selected) if self._augment_real_patches else selected

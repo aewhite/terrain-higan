@@ -28,8 +28,8 @@ def main(argv: list[str] | None = None):
     tensorboard_helpers.start_tensorboard_detached(host=args.tensorboard_host, port=args.tensorboard_port)
 
     train_z0_generator()
-    # for level in Z_LEVEL_CONFIGS:
-    #     train_zn_map_upscaler(ZnUpscalerConfig(z_level=level.z_level))
+    for level in Z_LEVEL_CONFIGS:
+        train_zn_map_upscaler(ZnUpscalerConfig(z_level=level.z_level))
 
 if __name__ == "__main__":
     main()

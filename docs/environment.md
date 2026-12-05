@@ -70,7 +70,7 @@ python -m terrain_higan.etopo.process_etopo --workers 2 --prefetch-factor 2
 python -m terrain_higan.etopo.generate_dataset_stats 0
 python -m terrain_higan.etopo.generate_dataset_stats 1
 python -m terrain_higan.projects.z0_generator.train --device cuda:0
-python -m terrain_higan.projects.zn_map_upscaler.train --z-level 1 --device cuda:0 --critic-interpolation-loss-weight 0
+python -m terrain_higan.projects.zn_map_upscaler.train --z-level 1 --device cuda:0
 ```
 
 Preprocessing accepts `--vrt`, `--base-dir`, `--runs-dir`, `--device`, `--workers`,
@@ -100,9 +100,11 @@ divisibility constraints. `--input-maps-per-batch` controls predecessor-map cand
 not exceed the candidate count. Defaults are two loading workers and separate
 post-training map-generation batches of 512; smaller GPUs may require smaller values.
 At z1–z10, training selects references from ETOPO shards using the matching
-zN patch-mean PDF. The default critic interpolation loss uses a matching
-stochastic refiner checkpoint. Set `--critic-interpolation-loss-weight 0` in a
-single-level run to train without that loss, as in the example above.
+zN patch-mean PDF. Critic interpolation defaults to off at z0–z3. At z4–z10,
+the default loss requires a matching stochastic refiner checkpoint; set
+`--critic-interpolation-loss-weight 0` to disable it. Real rotations and
+reflections default to off in all model groups; use `--augment-real-patches`
+to enable them.
 At z11–z20, training uses unblurred references from the frozen z10 refiner for
 calibration and training.
 See the [upscaler README](../src/terrain_higan/projects/zn_map_upscaler/README.md)

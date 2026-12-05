@@ -8,6 +8,7 @@ from torch.utils.tensorboard import SummaryWriter
 
 from terrain_higan.training.patch_hyperplanes import PatchHyperplanes, sorted_hyperplane_loss
 from terrain_higan.training.patch_losses import critic_loss_components, generator_adversarial_loss
+from terrain_higan.training.checkpoints import BestWeightsCheckpoint
 from terrain_higan.training.gradients import assign_gradients
 from terrain_higan.constants import DEFAULT_HYPERPLANE_LOSS_WEIGHT
 from terrain_higan.training.loss_trend import LossTrendStage
@@ -71,9 +72,11 @@ class GANTrainStage:
         probes: PatchHyperplanes, noise_size: int, patch_size: int,
         generator_adversarial_loss_weight: float, generator_elevation_loss_weight: float,
         generator_hyperplane_loss_weight: float = DEFAULT_HYPERPLANE_LOSS_WEIGHT, critic_center_loss_weight: float = 0.001,
-        critic_l1_loss_weight: float = 1e-5, critic_interpolation_loss_weight: float = 1.0,
+        critic_l1_loss_weight: float = 1e-5, critic_interpolation_loss_weight: float = 0.0,
         generated_images_per_batch: int = 1, device: torch.device,
+        checkpoint: BestWeightsCheckpoint | None = None,
     ) -> None:
+        self._checkpoint = checkpoint
         self._generator, self._discriminator = generator, discriminator
         self._generator_parameters = tuple(generator.parameters())
         self._discriminator_parameters = tuple(discriminator.parameters())
@@ -143,6 +146,8 @@ class GANTrainStage:
             + self._generator_hyperplane_loss_weight * hyperplane
             + self._generator_elevation_loss_weight * elevation
         )
+        if self._checkpoint is not None:
+            self._checkpoint.consider(context.step_number, elevation)
         generator_gradients = torch.autograd.grad(generator_loss, self._generator_parameters, retain_graph=True)
         critic_gradients = torch.autograd.grad(critic_loss, self._discriminator_parameters)
         assign_gradients(self._generator_parameters, generator_gradients)

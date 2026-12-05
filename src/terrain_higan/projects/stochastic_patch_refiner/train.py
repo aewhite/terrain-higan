@@ -87,6 +87,9 @@ def main(argv=None):
         if item.name == "z_level":
             continue
         value = getattr(defaults, item.name)
+        if isinstance(value, bool):
+            parser.add_argument("--" + item.name.replace("_", "-"), action=argparse.BooleanOptionalAction, default=value)
+            continue
         parser.add_argument("--" + item.name.replace("_", "-"),
                             type=Path if isinstance(value, Path) else type(value), default=value)
     options = vars(parser.parse_args(argv))

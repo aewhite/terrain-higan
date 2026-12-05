@@ -4,6 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
+import pytest
 import torch
 from safetensors import safe_open
 
@@ -28,10 +29,11 @@ class LossStage:
         context.step_data.generator_parent_mean_loss = torch.tensor(parent_mean, requires_grad=True)
 
 
-def test_training_exports_last_qualifying_generator_checkpoint(tmp_path, monkeypatch, write_calibration):
+@pytest.mark.parametrize("z_level", [1, 2, 3])
+def test_training_exports_absolute_best_and_archives_qualifying_checkpoints(tmp_path, monkeypatch, write_calibration, z_level):
     config = ZnUpscalerConfig(
         device="cpu", num_steps=50_009, minimum_steps=50_009, loss_lookback_steps=10_000,
-        critic_interpolation_loss_weight=0.0,
+        z_level=z_level,
         model_dir=tmp_path / "models", base_dir=tmp_path, analysis_dir=tmp_path, patch_mean_pdf_path=tmp_path / "pdf.pt",
         model_layer_specs="c8/k5 c4/k3/d2 c2/k5 c1/k3",
     )
@@ -82,20 +84,23 @@ def test_training_exports_last_qualifying_generator_checkpoint(tmp_path, monkeyp
 
     train.train_zn_map_upscaler(config)
 
-    assert saved_steps == [(50_000, 100.), (50_002, 95.), (50_005, 90.)]
+    assert saved_steps == [(50_000, 100.), (50_001, 97.), (50_002, 95.), (50_004, 94.), (50_005, 90.), (50_006, 89.)]
+    assert sorted(path.name for path in (config.model_run_dir / "checkpoints").glob("*.safetensors")) == [
+        "generator_step_050000.safetensors", "generator_step_050002.safetensors", "generator_step_050005.safetensors",
+    ]
     export.assert_called_once()
     exported_model = export.call_args.args[0]
     snapshot_path = config.model_run_dir / "best_generator.safetensors"
     snapshot = load_zn_map_upscaler(snapshot_path)
-    assert snapshot._network[-1].bias.item() == 5.
+    assert snapshot._network[-1].bias.item() == 6.
     with safe_open(snapshot_path, framework="pt") as checkpoint_file:
         metadata = checkpoint_file.metadata()
-    assert int(metadata["step"]) == 50_005
-    assert float(metadata["parent_mean_mse"]) == 90.
+    assert int(metadata["step"]) == 50_006
+    assert float(metadata["parent_mean_mse"]) == 89.
     for name, saved_tensor in snapshot.state_dict().items():
         torch.testing.assert_close(exported_model.state_dict()[name], saved_tensor, rtol=0, atol=0)
     state = json.loads((config.model_run_dir / "training_state.json").read_text())
-    assert state == {"steps": 50_009, "stopped_early": False, "export_step": 50_005, "export_parent_mean_mse": 90.}
+    assert state == {"steps": 50_009, "stopped_early": False, "export_step": 50_006, "export_parent_mean_mse": 89.}
     train.materialize_trained_maps.assert_called_once()
 
 
