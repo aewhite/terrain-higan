@@ -20,3 +20,5 @@ DEFAULT_DATA_DIR = configured_path("DATA_DIR", PROJECT_ROOT / "data")
 DEFAULT_RUNS_DIR = configured_path("RUNS_DIR", PROJECT_ROOT / "runs")
 DEFAULT_MODELS_DIR = configured_path("MODELS_DIR", DEFAULT_DATA_DIR / "models")
 DEFAULT_ETOPO_VRT = configured_path("ETOPO_VRT", DEFAULT_DATA_DIR / "etopo2022_15s" / "etopo_2022_15s_bedpref.vrt")
+DEFAULT_FABDEM_BASE_DIR = DEFAULT_DATA_DIR / "datasets/fabdem/v1.2"
+DEFAULT_FABDEM_STATS_DIR = DEFAULT_DATA_DIR / "stats/fabdem"

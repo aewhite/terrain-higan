@@ -18,7 +18,7 @@ def _discover_shards(base_dir: Path | str, z_level: int, patch_size: int) -> lis
     data_dir = Path(base_dir) / f"z{z_level}" / f"{patch_size}x{patch_size}"
     shard_paths = sorted(data_dir.glob("shard-*"))
     if not shard_paths:
-        raise FileNotFoundError(f"No ETOPO shards found in {data_dir}")
+        raise FileNotFoundError(f"No patch shards found in {data_dir}")
     return shard_paths
 
 

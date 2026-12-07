@@ -9,6 +9,8 @@
       "backend",
       "threads",
       "seed",
+      "blur",
+      "exaggeration",
       "status",
       "render-indicator",
       "visible-tiles",
@@ -46,6 +48,8 @@
     x: 0,
     y: 0,
     colormap: "elevation",
+    blur: false,
+    exaggeration: 1,
     dragging: false,
     pointer: null,
     measurementStart: null,
@@ -69,6 +73,8 @@
       y: String(Math.round(state.y)),
       map: state.colormap,
     });
+    if (state.blur) hash.set("blur", "1");
+    if (state.exaggeration !== 1) hash.set("exaggeration", String(state.exaggeration));
     if (location.hash !== `#${hash}`) history.replaceState(null, "", `#${hash}`);
   };
   const updateUrl = () => {
@@ -91,6 +97,9 @@
     if (!Number.isFinite(state.y)) state.y = 0;
     if (["realistic", "elevation", "contour"].includes(saved.get("map")))
       state.colormap = saved.get("map");
+    state.blur = saved.get("blur") === "1";
+    ui.exaggeration.value = saved.get("exaggeration") ?? "1";
+    state.exaggeration = Number(ui.exaggeration.value) || 1;
   };
   let modelWorker = null,
     modelBundle = TerrainHiGAN.bundle,
@@ -142,8 +151,9 @@
   let selectionKey = "",
     tileSequence = [],
     viewport = null;
-  const tileKey = (tileX, tileY) =>
-    `${state.seed}:${modelZoom()}:${state.colormap}:${tileX}:${tileY}`;
+  const tileKeyPrefix = () =>
+    `${state.seed}:${modelZoom()}:${state.colormap}:${state.blur}:${state.exaggeration}`;
+  const tileKey = (tileX, tileY) => `${tileKeyPrefix()}:${tileX}:${tileY}`;
   const formatElevation = (value) => `${Math.round(value).toLocaleString()} m`;
   let statsTimer = 0,
     tileRevision = 0,
@@ -287,6 +297,8 @@
   const mapView = () => ({
     seed: state.seed.toString(),
     map: state.colormap,
+    blur: state.blur,
+    exaggeration: state.exaggeration,
     zoom: state.zoom,
     level: modelZoom(),
     left: viewport.left,
@@ -390,6 +402,9 @@
   };
   const updateUi = () => {
     ui.seed.value = state.seed.toString();
+    ui.blur.checked = state.blur;
+    ui.exaggeration.value = String(state.exaggeration);
+    ui.exaggeration.disabled = state.colormap === "contour";
     document.getElementById("globe-link").href =
       `./globe.html#seed=${state.seed}&map=${state.colormap}`;
     ui.resolution.textContent = `${formatDistance(metersPerPixel(state.zoom))} / px`;
@@ -418,7 +433,7 @@
       firstY = Math.floor(viewport.top / tileSize),
       lastX = Math.ceil((viewport.left + canvas.width / displayScale()) / tileSize) - 1,
       lastY = Math.ceil((viewport.top + canvas.height / displayScale()) / tileSize) - 1;
-    const nextSelection = `${state.seed}:${state.colormap}:${modelZoom()}:${firstX}:${firstY}:${lastX}:${lastY}`;
+    const nextSelection = `${tileKeyPrefix()}:${firstX}:${firstY}:${lastX}:${lastY}`;
     const selectionChanged = nextSelection !== selectionKey;
     if (selectionChanged) {
       selectionKey = nextSelection;
@@ -450,6 +465,8 @@
       controller.setView(tileSequence, {
         seed: state.seed.toString(),
         map: state.colormap,
+        blur: state.blur,
+        exaggeration: state.exaggeration,
         zoom: modelZoom(),
       });
     updateProgress();
@@ -668,6 +685,14 @@
       saveUrl();
     }),
   );
+  const updateRelief = () => {
+    state.blur = ui.blur.checked;
+    state.exaggeration = Number(ui.exaggeration.value);
+    render();
+    saveUrl();
+  };
+  ui.blur.addEventListener("change", updateRelief);
+  ui.exaggeration.addEventListener("change", updateRelief);
   ui["clear-measurement"].addEventListener("click", clearMeasurement);
   const shortcuts = ui["shortcuts-dialog"];
   const toggleShortcuts = () => {
@@ -695,7 +720,7 @@
   });
   const setMapOnly = (enabled) => document.body.classList.toggle("map-only", enabled);
   addEventListener("keydown", (event) => {
-    if (event.target.matches("input")) return;
+    if (event.target.matches("input, select")) return;
     if (event.key === "?") {
       event.preventDefault();
       toggleShortcuts();

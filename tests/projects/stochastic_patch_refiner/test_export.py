@@ -54,7 +54,7 @@ def test_checkpoint_rejects_previous_architectures(tmp_path, version):
 
 
 @pytest.mark.export
-@pytest.mark.parametrize("z_level", [1, 3, 5, 10])
+@pytest.mark.parametrize("z_level", [1, 3, 5, 10, 11])
 def test_dynamic_pt2_parity_and_original_state(tmp_path, z_level):
     model = PatchRefiner(z_level, residual_vs=1.5, residual_vh=3).train()
     size = model.parent_size

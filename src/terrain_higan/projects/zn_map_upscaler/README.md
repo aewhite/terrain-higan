@@ -1,10 +1,18 @@
 # Map upscaler training
 
 Train a target zoom from z1 through z20 using materialized predecessor maps
-and the shared z0 elevation normalization. Prepare the predecessor map pool,
-the target zoom's patch-mean PDF, and shared z0 stats first. At z4–z10, the
-default interpolation loss also requires the matching stochastic refiner;
-z11–z20 always require the z10 refiner for references and calibration.
+and the shared z0 elevation normalization. Prepare the predecessor map pool
+and shared z0 stats first. The zoom determines the reference source.
+
+| Target zoom | Reference patches and calibration |
+|---|---|
+| z1–z10 | ETOPO shards at the target zoom. Prepare that zoom's patch-mean PDF. |
+| z11–z14 | Frozen main refiner at the target zoom, applied to predecessor-map crops. |
+| z15–z20 | Frozen z14 main refiner, applied to predecessor-map crops. |
+
+Map and model artifacts for z11–z20 use the names `z11s` through `z20s`.
+At z4–z10, the default interpolation loss also requires the matching stochastic
+refiner.
 
 ```sh
 python -m terrain_higan.projects.zn_map_upscaler.train --z-level 1 --device cuda:0
@@ -43,7 +51,7 @@ fine-grid architecture requires new weights.
 
 Training loads `<data>/stats/zN/calibration.json`. At z1–z10, a missing file
 or residual geometric mean triggers a fit from the level's ETOPO shards.
-At z11–z20, training fits calibration from unblurred z10 refiner outputs
+At z11–z20, training fits calibration from unblurred main refiner outputs
 sampled from the current predecessor maps.
 The high sin/cos frequency comes from
 the JSON in cycles per globally normalized elevation unit. The low frequency
@@ -58,9 +66,10 @@ selects 512 using the patch-mean PDF and the same capped inverse-density policy.
 always have the same count. `--input-maps-per-batch` controls both candidate pools;
 `--patches-per-batch` controls selected patches per population.
 
-Use `--base-dir` to override the ETOPO root and `--analysis-dir` to override the
-stats root. By default, calibration and PDFs live under
-`<data>/stats/zN/`; override the PDF with `--patch-mean-pdf-path`. For z1-z10, real patch selection is independent of selected input means and
+Use `--analysis-dir` to override the stats root. By default, calibration and
+PDFs live under `<data>/stats/zN/`. At z1–z10, use `--base-dir` to override the
+ETOPO root or `--patch-mean-pdf-path` to override the ETOPO PDF. At these zooms,
+real patch selection is independent of selected input means and
 upscaler outputs. Real rotations and reflections are off by default at every zoom.
 Enable them with `--augment-real-patches` (config: `augment_real_patches=True`).
 
@@ -97,10 +106,23 @@ supply gradients for this term.
 Scores are averaged across each patch's critic outputs. TensorBoard logs the
 unweighted loss under `loss/critic_interpolation`.
 
+At each scalar logging step, TensorBoard records signed score changes relative
+to the generated patch under `critic_interpolation/`. The `refiner_delta`
+histogram includes every generated patch. The `toward_delta` and `away_delta`
+histograms include the mirrored points for patches with a higher-scoring
+refiner endpoint. The `eligible_fraction` scalar tracks how often that
+happens. Negative toward changes and positive away changes contribute to the
+loss. A large change in the expected direction appears in the histogram even
+when it contributes zero to the loss.
+
 The refiner checkpoint defaults to
-`<models>/stochastic_patch_refiner/zN/latest/generator.pt` for z1–z10 and
-the z10 checkpoint for z11–z20. Use `--refiner-path` to override it. At z11–z20,
-the refiner also supplies reference patches and calibration.
+`<models>/stochastic_patch_refiner/zN/latest/generator.pt` through z14 and
+to `z14/latest/generator.pt` under the same root at z15–z20. Train and export
+each required main refiner with `stochastic_patch_refiner.train --source main`
+before starting the corresponding upscaler. Training at z11–z20 requires that
+main refiner even when interpolation is disabled, and fails before calibration
+if the checkpoint is missing. The `--refiner-path` option applies to the
+interpolation refiner at z1–z10.
 
 Early stopping compares each completed loss window with the best
 previous window for each of the generator's hyperplane and parent-mean losses.
@@ -110,8 +132,9 @@ Override these defaults with `--minimum-steps`, `--loss-lookback-steps`, and
 `--num-steps`.
 
 Starting at step 50,000, the first finite batch parent-mean MSE saves
-`best_generator.safetensors`. Every strict new best batch replaces that file. The baseline and each batch
-at least 5% better than the last archived score also save a distinct
+`best_generator.safetensors`. Every strict new best batch replaces that file.
+The first checkpoint and each batch at least 5% better than the last archived
+score also save a distinct
 `checkpoints/generator_step_NNNNNN.safetensors`. The snapshot contains the generator
 weights before that batch's optimizer update and records its step and MSE.
 The final safetensors, PT2, and ONNX exports use the absolute-best snapshot when
@@ -120,7 +143,7 @@ records the export step and the selected batch's parent-mean MSE when available.
 
 ## References and diagnostics at z11–z20
 
-The frozen z10 refiner turns one 5×5 crop from each selected predecessor map
+The frozen main refiner turns one 5×5 crop from each selected predecessor map
 into a 10×10 real reference. The generator's patch comes from the same parent
 location. Real rotations and reflections follow `--augment-real-patches`,
 which defaults to off. Training and calibration both use unblurred refiner outputs.
@@ -139,7 +162,7 @@ before adding the bilinear parent baseline. It clips the combined elevation
 to the calibration's global elevation range. Saturated values pass gradients
 that move predictions toward the calibrated interval.
 
-By default, the parent-mean loss compares each aligned 2×2 child block with its input parent
+The parent-mean loss compares each aligned 2×2 child block with its input parent
 across the full metric window. For a 10×10 critic patch, the loss covers the
 entire 12×12 output window and its 6×6 parent window. It divides each elevation
 error by the zoom's residual geometric mean before squaring and averaging,

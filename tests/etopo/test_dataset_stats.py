@@ -1,5 +1,6 @@
 """Training calibration scans complete shards and preserves physical elevations."""
 import json
+from functools import partial
 
 import numpy as np
 import pytest
@@ -149,12 +150,12 @@ def test_generated_calibration_uses_actual_references_and_parents(z, device, sam
 
     monkeypatch.setattr(builder, "reference_patch_batches", references)
     monkeypatch.setattr(builder, "_discover_shards", unexpected_shards)
-    checkpoint = tmp_path / "generator.pt"
-    builder.generate_dataset_stats(z, device=device, maps_dir=tmp_path / "maps",
-                                   refiner_path=checkpoint)
+    teacher = object()
+    monkeypatch.setattr(builder, "load_configured_refiner", lambda config, **_: (teacher, config.refiner_path.resolve()))
+    builder.generate_dataset_stats(z, device=device, maps_dir=tmp_path / "maps")
     config, kwargs = calls[0]
     assert len(calls) == 1
-    assert kwargs == dict(sample_count=sample_count, device=torch.device(device), seed=builder.SAMPLE_SEED)
+    assert kwargs == dict(sample_count=sample_count, device=torch.device(device), seed=builder.SAMPLE_SEED, refiner=teacher)
     predecessor = "z10" if z == 11 else f"z{z - 1}s"
     assert config.input_map_source_dir == tmp_path / "maps" / predecessor
     stats = storage.load_dataset_stats(z)
@@ -178,10 +179,11 @@ def test_generated_calibration_uses_actual_references_and_parents(z, device, sam
     document = json.loads((tmp_path / f"stats/z{z}/stats.json").read_text())
     assert document["reference_source"] == "stochastic_patch_refiner"
     assert document["source_z_level"] == z - 1
+    checkpoint = config.model_dir.parent / f"stochastic_patch_refiner/z{min(z, 14)}/latest/generator.pt"
     assert document["refiner_path"] == str(checkpoint.resolve())
     assert document["input_map_source_dir"] == str(config.input_map_source_dir.resolve())
     assert document["reference_sampling"] == "mean_balanced_5x5"
-    assert document["reference_training_z_level"] == 10
+    assert document["reference_training_z_level"] == min(z, 14)
     assert document["reference_z_level"] == z
     assert document["residual_baseline"] == "nearest(selected 5x5 parent)"
     assert "input_maps_per_batch" not in document
@@ -211,18 +213,18 @@ def test_generated_stats_bootstrap_from_predecessor_maps_without_target_stats(z,
     z0_path = root / "z0" / "stats.json"
     z0_path.parent.mkdir(parents=True)
     z0_path.write_text(json.dumps({"format_version": 3, "stats": z0_stats}))
-    config = ZnUpscalerConfig(z_level=z, maps_dir=tmp_path / "maps", analysis_dir=root,
-                             refiner_path=tmp_path / "generator.pt")
+    model_dir = tmp_path / "models/zn_map_upscaler"
+    monkeypatch.setattr(builder, "ZnUpscalerConfig", partial(ZnUpscalerConfig, model_dir=model_dir))
+    config = ZnUpscalerConfig(z_level=z, maps_dir=tmp_path / "maps", analysis_dir=root, model_dir=model_dir)
     config.input_map_source_dir.mkdir(parents=True)
     maps = np.random.default_rng(42).normal(0.2, 0.03, (4, 1, 8, 8)).astype(np.float32)
     np.save(config.input_map_source_dir / "maps_000000.npy", maps)
-    save_generator(PatchRefiner(), config.refiner_path,
+    save_generator(PatchRefiner(min(z, 14)), config.refiner_path,
                               normalization=asdict(normalization))
     target_stats = root / f"z{z}" / "stats.json"
     assert not target_stats.exists()
 
-    builder.generate_dataset_stats(z, device=device, maps_dir=config.maps_dir,
-                                   refiner_path=config.refiner_path)
+    builder.generate_dataset_stats(z, device=device, maps_dir=config.maps_dir)
 
     document = json.loads(target_stats.read_text())
     assert document["calibration_patch_count"] == 7

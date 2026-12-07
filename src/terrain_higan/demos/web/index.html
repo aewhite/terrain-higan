@@ -121,6 +121,21 @@
               ><button data-map="elevation" aria-pressed="true" type="button">Elevation</button
               ><button data-map="contour" aria-pressed="false" type="button">Contours</button>
             </div>
+            <div class="relief-controls">
+              <label class="blur-control" title="Smooth hillshade and scaling at fractional zoom">
+                <input id="blur" type="checkbox" />
+                Blur
+              </label>
+              <label class="exaggeration-control" title="Multiply slopes for hillshade">
+                Vertical exaggeration
+                <select id="exaggeration">
+                  <option value="1">1×</option>
+                  <option value="2">2×</option>
+                  <option value="4">4×</option>
+                  <option value="6">6×</option>
+                </select>
+              </label>
+            </div>
           </div>
           <div class="measurement">
             <span>Distance</span>

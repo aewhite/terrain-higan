@@ -1,10 +1,10 @@
-"""Research distributions and fit asinh scales for ETOPO patches."""
+"""Analyze distributions and fit asinh scales for ETOPO and FABDEM patches."""
 from __future__ import annotations
 
 import argparse
 import math
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
@@ -14,10 +14,11 @@ import torch.nn.functional as F
 from terrain_higan.etopo.dataloader import DEFAULT_ETOPO_BASE_DIR, _discover_shards, iter_raw_patch_batches
 from terrain_higan.etopo.normalization import (
     apply_sin_cos_filters_at_frequencies,
+    denormalize_elevation,
     normalize_elevation,
 )
 from terrain_higan.models.zn_training_constants import PATCH_SIZES
-from terrain_higan.paths import DEFAULT_DATA_DIR
+from terrain_higan.paths import DEFAULT_DATA_DIR, DEFAULT_FABDEM_BASE_DIR
 from terrain_higan.training.patch_calibration import (
     ASINH_TARGET_PEAK,
     DEFAULT_BATCH_SIZE,
@@ -37,7 +38,8 @@ from terrain_higan.etopo.distributions import Moments, Histogram, Distribution, 
 from terrain_higan.etopo.patch_mean_pdf import load_patch_mean_pdf, save_patch_mean_pdf
 from terrain_higan.visualization.distributions import _pyplot, _format, _draw_distribution, _set_distribution_scale, write_patch_mean_chart, save_patch_mean_chart
 
-ANALYSIS_Z_LEVELS = range(11)
+FABDEM_MIN_Z = 11
+ANALYSIS_Z_LEVELS = range(15)
 DEFAULT_OUTPUT_DIR = DEFAULT_DATA_DIR / "analysis"
 DEFAULT_GRID_SIZE = 4096
 HISTOGRAM_CHUNK_VALUES = 4_194_304
@@ -187,29 +189,43 @@ def _analyze_sample(patches: torch.Tensor, z_level: int) -> SampleStats:
 
 @torch.inference_mode()
 def analyze_patches(
-    *, base_dir: Path = DEFAULT_ETOPO_BASE_DIR, output_dir: Path = DEFAULT_OUTPUT_DIR,
+    *, base_dir: Path | None = None, output_dir: Path = DEFAULT_OUTPUT_DIR,
     sample_size: int = DEFAULT_SAMPLE_SIZE, batch_size: int = DEFAULT_BATCH_SIZE,
     device: torch.device | str = "cuda", z_levels: Iterable[int] | None = None,
+    fabdem_patch_size: int = PATCH_SIZES[FABDEM_MIN_Z],
 ) -> AnalysisResults:
-    """Scan ETOPO patch shards for levels z0 through z10."""
+    """Scan measured patch shards from the default dataset roots or a supplied root."""
     if min(sample_size, batch_size) <= 0:
         raise ValueError("Sample sizes and batch size must be positive")
-    base_dir, output_dir = Path(base_dir), Path(output_dir)
+    if fabdem_patch_size < 4 or fabdem_patch_size % 2:
+        raise ValueError("FABDEM patch size must be even and at least 4 for the 2×2 component analysis")
+    output_dir = Path(output_dir)
     device = torch.device(device)
-    available = [z for z in ANALYSIS_Z_LEVELS if (base_dir / f"z{z}").is_dir()]
-    selected = available if z_levels is None else sorted(set(z_levels))
+    roots = {
+        z: Path(base_dir) if base_dir is not None else (
+            DEFAULT_ETOPO_BASE_DIR if z < FABDEM_MIN_Z else DEFAULT_FABDEM_BASE_DIR
+        )
+        for z in ANALYSIS_Z_LEVELS
+    }
+    sizes = {z: PATCH_SIZES[z] if z < FABDEM_MIN_Z else fabdem_patch_size for z in ANALYSIS_Z_LEVELS}
+    if z_levels is None:
+        selected = [z for z, root in roots.items()
+                    if any((root / f"z{z}" / f"{sizes[z]}x{sizes[z]}").glob("shard-*"))]
+    else:
+        selected = sorted(set(z_levels))
     if not selected:
-        raise FileNotFoundError(f"No z0–z10 patch datasets found in {base_dir}")
+        locations = ", ".join(str(root) for root in dict.fromkeys(roots.values()))
+        raise FileNotFoundError(f"No z0–z14 patch datasets found in {locations}")
     if any(z not in ANALYSIS_Z_LEVELS for z in selected):
-        raise ValueError("Select z-levels between 0 and 10")
-    paths_by_level = {z: _discover_shards(base_dir, z, PATCH_SIZES[z]) for z in selected}
+        raise ValueError("Select z-levels between 0 and 14")
+    paths_by_level = {z: _discover_shards(roots[z], z, sizes[z]) for z in selected}
     omitted = [z for z in ANALYSIS_Z_LEVELS if z not in selected]
     print(f"Levels: {selected}; omitted physical levels: {omitted}", flush=True)
     levels = []
     physical_total = PatchStats()
     z10_source = None
     for z in selected:
-        size = PATCH_SIZES[z]
+        size = sizes[z]
         level = LevelStats(z, size, "physical shards")
         batches = iter_raw_patch_batches(paths_by_level[z], size, batch_size)
         generator = torch.Generator(device=device).manual_seed(NOISE_SEED + z)
@@ -246,7 +262,9 @@ def analyze_patches(
         levels.append(level)
         del sample
     results = AnalysisResults({
-        "base_dir": str(base_dir), "physical_levels": selected, "omitted_physical_levels": omitted,
+        "base_dir": str(base_dir if base_dir is not None else DEFAULT_ETOPO_BASE_DIR),
+        "source_dirs": list(dict.fromkeys(str(roots[z]) for z in selected)),
+        "physical_levels": selected, "omitted_physical_levels": omitted,
         "device": str(device), "batch_size": batch_size,
         "sample_size_requested": sample_size,
         "fit_sampling": "first N patches in sorted shard order",
@@ -345,8 +363,12 @@ def write_level_charts(level: LevelStats):
     """Draw the per-level distributions and component histograms."""
     plt = _pyplot()
     stats, sample = level.dataset, level.sample
+    elevation_m = Distribution(stats.elevation_m, replace(
+        stats.elevation.histogram, edges=denormalize_elevation(stats.elevation.histogram.edges),
+    ))
     charts = [
-        (stats.elevation, "Target elevations (full scan)", "Normalized elevation"),
+        (stats.elevation, "Target elevations (normalized, full scan)", "Normalized elevation"),
+        (elevation_m, "Target elevations (meters, full scan)", "Elevation (m)"),
         (sample.patch_means.distribution, "Target patch means (sampled)", "Mean normalized elevation"),
         (stats.source_deviations, "Source minus source patch mean (full scan)", "Normalized elevation deviation"),
         (sample.patch_ranges, "Target patch ranges (sampled)", "max(patch) - min(patch)"),
@@ -425,7 +447,7 @@ def write_analysis_report(results: AnalysisResults, output_dir: Path) -> None:
             pdf.savefig(figure)
             plt.close(figure)
 
-        summaries = [("physical_dataset", "Pooled physical z0-z10", results.physical_total)]
+        summaries = [("physical_dataset", "Pooled selected levels", results.physical_total)]
         if results.z10_source is not None:
             summaries.append(("z10_source_dataset", "z10 source dataset (full scan)", results.z10_source))
         rows = []
@@ -435,8 +457,9 @@ def write_analysis_report(results: AnalysisResults, output_dir: Path) -> None:
                     _format(value) for value in (moments.minimum, moments.mean, moments.maximum)
                 ]])
         metadata = results.metadata
+        source_roots = "\n".join(metadata["source_dirs"])
         notes = (
-            f"Source: {metadata['base_dir']}\n"
+            f"Source roots:\n{source_roots}\n"
             f"Physical levels: {metadata['physical_levels']}; omitted: {metadata['omitted_physical_levels']}. "
             f"Fit sample limit is the first {metadata['sample_size_requested']:,} patches.\n"
             "Analysis adds independent Gaussian noise with a standard deviation of 1 mm per pixel. "
@@ -526,7 +549,9 @@ def write_analysis_report(results: AnalysisResults, output_dir: Path) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--base-dir", type=Path, default=DEFAULT_ETOPO_BASE_DIR)
+    parser.add_argument("--base-dir", type=Path, help="Read all selected levels from this shard root")
+    parser.add_argument("--fabdem-patch-size", type=int, default=PATCH_SIZES[FABDEM_MIN_Z],
+                        help="Patch side length for z11–z14 (default: 10)")
     parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT_DIR)
     parser.add_argument("--sample-size", type=int, default=DEFAULT_SAMPLE_SIZE)
     parser.add_argument("--batch-size", type=int, default=DEFAULT_BATCH_SIZE)

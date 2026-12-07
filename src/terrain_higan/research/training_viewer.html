@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Terrain HiGAN training diagrams</title>
+<style>
+  * { box-sizing: border-box; }
+
+  body {
+    margin: 0;
+    height: 100vh;
+    height: 100dvh;
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr);
+    font: 15px system-ui, sans-serif;
+    color: #202b39;
+    background: #eef2f7;
+  }
+
+  nav {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 16px;
+    border-bottom: 1px solid #cad4e0;
+    background: #fff;
+  }
+
+  nav :is(a, button) {
+    padding: 6px 12px;
+    border: 1px solid #aab9ca;
+    border-radius: 5px;
+    color: #203855;
+    background: #fff;
+    font: inherit;
+    text-decoration: none;
+    cursor: pointer;
+  }
+
+  nav :is(a, button):hover { background: #e7efff; }
+  nav :is(a, button):focus-visible { outline: 2px solid #40649e; }
+  output { min-width: 5ch; text-align: right; font-variant-numeric: tabular-nums; }
+
+  main {
+    position: relative;
+    overflow: hidden;
+    touch-action: none;
+    user-select: none;
+    cursor: grab;
+  }
+
+  main.dragging { cursor: grabbing; }
+
+  #diagram {
+    position: absolute;
+    inset: 0 auto auto 0;
+    transform-origin: top left;
+  }
+
+  #diagram > svg { display: block; }
+  #diagram a { cursor: pointer; }
+</style>
+</head>
+<body>
+<nav aria-label="Diagram controls">
+  <a href="#index.svg">Overview</a>
+  <button type="button" id="zoom-out" aria-label="Zoom out">−</button>
+  <button type="button" id="zoom-in" aria-label="Zoom in">+</button>
+  <button type="button" id="fit">Fit</button>
+  <output id="zoom-level" aria-label="Zoom level"></output>
+</nav>
+<main aria-label="Training diagram" tabindex="0">
+  <div id="diagram"></div>
+  <noscript>Enable JavaScript to navigate the training diagrams.</noscript>
+</main>
+<!-- D2 BOARDS -->
+<script>
+  const viewport = document.querySelector("main");
+  const diagram = document.getElementById("diagram");
+  const zoomLevel = document.getElementById("zoom-level");
+  const boards = new Map(Array.from(
+    document.querySelectorAll("template[data-board]"),
+    (template) => [template.dataset.board, template],
+  ));
+  const xlink = "http://www.w3.org/1999/xlink";
+  const padding = 20;
+  const zoomStep = 1.25;
+
+  let width;
+  let height;
+  let scale;
+  let fitScale;
+  let x;
+  let y;
+  let gesture;
+  let dragged = false;
+
+  function redraw() {
+    diagram.style.transform = `translate(${x}px, ${y}px) scale(${scale})`;
+    zoomLevel.value = `${Math.round(scale * 100)}%`;
+  }
+
+  function fit() {
+    fitScale = Math.min(
+      Math.max(viewport.clientWidth - 2 * padding, 1) / width,
+      Math.max(viewport.clientHeight - 2 * padding, 1) / height,
+    );
+    scale = fitScale;
+    x = (viewport.clientWidth - width * scale) / 2;
+    y = (viewport.clientHeight - height * scale) / 2;
+    redraw();
+  }
+
+  function zoom(factor, cursorX = viewport.clientWidth / 2, cursorY = viewport.clientHeight / 2) {
+    const nextScale = Math.min(Math.max(8, fitScale * 8), Math.max(fitScale / 4, scale * factor));
+    const ratio = nextScale / scale;
+    x = cursorX - (cursorX - x) * ratio;
+    y = cursorY - (cursorY - y) * ratio;
+    scale = nextScale;
+    redraw();
+  }
+
+  function openBoard() {
+    const board = boards.get(location.hash.slice(1)) || boards.get("index.svg");
+    const svg = board.content.firstElementChild.cloneNode(true);
+    ({ width, height } = svg.viewBox.baseVal);
+    svg.setAttribute("width", width);
+    svg.setAttribute("height", height);
+
+    for (const link of svg.querySelectorAll("a")) {
+      const destination = link.getAttribute("href") || link.getAttributeNS(xlink, "href");
+      if (boards.has(destination)) {
+        link.setAttribute("href", `#${destination}`);
+        link.removeAttributeNS(xlink, "href");
+        link.removeAttribute("target");
+      }
+    }
+
+    diagram.replaceChildren(svg);
+    fit();
+  }
+
+  document.getElementById("zoom-in").addEventListener("click", () => zoom(zoomStep));
+  document.getElementById("zoom-out").addEventListener("click", () => zoom(1 / zoomStep));
+  document.getElementById("fit").addEventListener("click", fit);
+  window.addEventListener("hashchange", openBoard);
+  window.addEventListener("resize", fit);
+
+  viewport.addEventListener("wheel", (event) => {
+    event.preventDefault();
+    const bounds = viewport.getBoundingClientRect();
+    const delta = event.deltaY * [1, 16, viewport.clientHeight][event.deltaMode];
+    zoom(Math.exp(-delta * 0.002), event.clientX - bounds.left, event.clientY - bounds.top);
+  }, { passive: false });
+
+  viewport.addEventListener("dragstart", (event) => event.preventDefault());
+  viewport.addEventListener("pointerdown", (event) => {
+    if (!event.isPrimary || event.button !== 0) return;
+    dragged = false;
+    gesture = { pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, x, y };
+  });
+
+  viewport.addEventListener("pointermove", (event) => {
+    if (event.pointerId !== gesture?.pointerId || (event.buttons & 1) === 0) return;
+    const dx = event.clientX - gesture.startX;
+    const dy = event.clientY - gesture.startY;
+    if (!dragged) {
+      if (Math.hypot(dx, dy) < 5) return;
+      dragged = true;
+      viewport.setPointerCapture(event.pointerId);
+      viewport.classList.add("dragging");
+    }
+    x = gesture.x + dx;
+    y = gesture.y + dy;
+    redraw();
+  });
+
+  function endDrag(event) {
+    if (event.pointerId !== gesture?.pointerId) return;
+    gesture = undefined;
+    viewport.classList.remove("dragging");
+  }
+
+  window.addEventListener("pointerup", endDrag);
+  window.addEventListener("pointercancel", endDrag);
+  viewport.addEventListener("lostpointercapture", endDrag);
+  viewport.addEventListener("click", (event) => {
+    if (dragged && event.detail > 0) {
+      event.preventDefault();
+      dragged = false;
+    }
+  });
+
+  const keys = {
+    "+": () => zoom(zoomStep),
+    "=": () => zoom(zoomStep),
+    "-": () => zoom(1 / zoomStep),
+    "0": fit,
+  };
+  viewport.addEventListener("keydown", (event) => {
+    if (event.metaKey || event.ctrlKey || event.altKey || !Object.hasOwn(keys, event.key)) return;
+    event.preventDefault();
+    keys[event.key]();
+  });
+
+  openBoard();
+</script>
+</body>
+</html>

@@ -78,7 +78,7 @@ importScripts(
         request.assertCurrent();
         reply({ type: "status", message: `Generating z${data.zoom} terrain` });
         const beforeRuns = runtime.metrics.modelRuns;
-        const padding = renderingPadding(data.map);
+        const padding = renderingPadding(data.map, data.blur);
         const region = padRegion(
           { zoom: data.zoom, x: data.x, y: data.y, width: data.width, height: data.height },
           padding,
@@ -88,7 +88,7 @@ importScripts(
         // finish for other requests and populate the cache.
         const generated = await Promise.race([generator.generate(region, request), cancelled]);
         request.assertCurrent();
-        const pixels = renderRegion(generated, data.map, padding);
+        const pixels = renderRegion(generated, data.map, padding, data);
         // Transfer copies, never the cache buffer: transfer detaches the sender's storage.
         const elevations = crop(
           generated.values,

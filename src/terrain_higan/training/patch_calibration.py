@@ -15,9 +15,11 @@ import torch.nn.functional as F
 from terrain_higan.dataset_stats import DEFAULT_STATS_DIR
 from terrain_higan.etopo.dataloader import DEFAULT_ETOPO_BASE_DIR, _discover_shards, iter_raw_patch_batches
 from terrain_higan.etopo.normalization import normalize_elevation
+from terrain_higan.etopo.patch_mean_pdf import fit_patch_mean_pdf, save_patch_mean_pdf
 from terrain_higan.models.zn_training_constants import PATCH_SIZES
+from terrain_higan.paths import DEFAULT_FABDEM_BASE_DIR, DEFAULT_FABDEM_STATS_DIR
 
-CALIBRATION_Z_LEVELS = range(1, 11)
+CALIBRATION_Z_LEVELS = range(1, 15)
 DEFAULT_SAMPLE_SIZE = 2_000_000
 DEFAULT_BATCH_SIZE = 16_384
 NOISE_STD_M = 0.001
@@ -297,14 +299,20 @@ class SinCosStepStats:
 
 @torch.inference_mode()
 def generate_patch_calibration(
-    z_level: int, *, base_dir: Path = DEFAULT_ETOPO_BASE_DIR, stats_dir: Path = DEFAULT_STATS_DIR,
+    z_level: int, *, base_dir: Path | None = None, stats_dir: Path | None = None,
     sample_size: int = DEFAULT_SAMPLE_SIZE, batch_size: int = DEFAULT_BATCH_SIZE,
     device: torch.device | str = "cuda",
     normalized_batches: Iterable[torch.Tensor] | None = None,
+    save_mean_pdf: bool = False,
 ) -> Path:
     """Fit calibration from physical shards or already normalized reference batches."""
     if normalized_batches is None and z_level not in CALIBRATION_Z_LEVELS:
-        raise ValueError("Select a calibration zoom from z1 through z10 for physical shards")
+        raise ValueError("Select a calibration zoom from z1 through z14 for physical shards")
+    fabdem = normalized_batches is None and z_level >= 11
+    if base_dir is None:
+        base_dir = DEFAULT_FABDEM_BASE_DIR if fabdem else DEFAULT_ETOPO_BASE_DIR
+    if stats_dir is None:
+        stats_dir = DEFAULT_FABDEM_STATS_DIR if fabdem else DEFAULT_STATS_DIR
     if min(sample_size, batch_size) <= 0:
         raise ValueError("Sample size and batch size must be positive")
     patch_size = PATCH_SIZES[z_level]
@@ -360,14 +368,18 @@ def generate_patch_calibration(
         range_patch_count=range_patch_count, ranges=ranges, sin_cos=sin_cos_stats.calibration(),
         residual_geometric_mean=math.exp(residual_log_sum.item() / nonzero_count),
     )
+    if save_mean_pdf:
+        pdf = fit_patch_mean_pdf(patches.mean(dim=(1, 2, 3)))
+        save_patch_mean_pdf(pdf, Path(stats_dir) / f"z{z_level}" / "patch_mean_pdf.pt")
     return save_patch_calibration(calibration, stats_dir=stats_dir)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("z_level", type=int, choices=CALIBRATION_Z_LEVELS)
-    parser.add_argument("--base-dir", type=Path, default=DEFAULT_ETOPO_BASE_DIR)
-    parser.add_argument("--stats-dir", type=Path, default=DEFAULT_STATS_DIR)
+    parser.add_argument("--base-dir", type=Path)
+    parser.add_argument("--stats-dir", type=Path)
+    parser.add_argument("--save-mean-pdf", action="store_true", help="Save the sampling PDF from the fit sample")
     parser.add_argument("--sample-size", type=int, default=DEFAULT_SAMPLE_SIZE,
                         help="Cap the asinh fit sample. Ranges, residual scale, and sin/cos use all patches.")
     parser.add_argument("--batch-size", type=int, default=DEFAULT_BATCH_SIZE)

@@ -140,6 +140,26 @@ label,
   display: flex;
   gap: 7px;
 }
+.relief-controls,
+.blur-control,
+.exaggeration-control {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.relief-controls {
+  justify-content: space-between;
+}
+.blur-control {
+  min-height: 24px;
+  cursor: pointer;
+}
+.blur-control input {
+  width: auto;
+  margin: 0;
+  padding: 0;
+  accent-color: #77c7a7;
+}
 input,
 select {
   min-width: 0;
@@ -155,6 +175,11 @@ input:focus,
 select:focus {
   border-color: #77c7a7;
   box-shadow: 0 0 0 2px rgba(119, 199, 167, 0.17);
+}
+.exaggeration-control select {
+  width: auto;
+  padding: 3px 4px;
+  font-size: 12px;
 }
 .icon,
 .command {

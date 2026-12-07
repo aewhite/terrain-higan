@@ -46,8 +46,9 @@ for z in range(1, 21):
 ```
 
 From z11–z20, the upscaler trains with a critic, hyperplanes, and a 2×2
-parent-mean loss. The frozen z10 refiner supplies unblurred reference patches
-from predecessor maps for training and per-zoom calibration. At z1–z10, the
+parent-mean loss. A frozen main refiner supplies unblurred reference patches
+from predecessor maps for training and per-zoom calibration. The refiner zoom
+matches the target through z14, and z15–z20 reuse z14. At z1–z10, the
 trainer selects references from ETOPO shards and uses a matching refiner
 checkpoint for the default critic interpolation loss.
 TensorBoard startup keeps the 25 newest timestamped runs across its log root.
@@ -105,8 +106,8 @@ These extrapolate mean log magnitudes, not coefficient signs or full distributio
 Floored coefficients remain limited by the diagnostic's 1e-12 log floor.
 
 - `process_etopo.py` samples random LAEA-projected patches from an ETOPO2022 VRT, downsamples them into zoom levels `z0` through `z10`, writes binary shard files, and logs preview images to TensorBoard.
-- `analyze_patches.py` scans physical z0–z10 shards and produces statistics, histogram PNGs, a PDF report, and patch-mean PDF tensors.
-- Each analyzed level produces one `zN_analysis.png`. The z1–z10 figures include linear histograms of asinh-transformed structure, residuals, and SI residuals, plus a direct histogram of SI structure. The report PDF includes the fitted scales and aggregate statistics.
+- `analyze_patches.py` scans ETOPO z0–z10 and FABDEM z11–z14 shards and produces statistics, histogram PNGs, a PDF report, and patch-mean PDF tensors.
+- Each analyzed level produces one `zN_analysis.png`. The z1–z14 figures include linear histograms of asinh-transformed structure, residuals, and SI residuals, plus a direct histogram of SI structure. The report PDF includes the fitted scales and aggregate statistics.
 - `shuffle_shards.py` and `fixup_zero_samples.py` are maintenance utilities for generated shards.
 
 To reshuffle only z0 through z4, preview with
@@ -217,7 +218,7 @@ The parent-mean penalty divides the mean squared elevation error by the mean
 absolute reference residual. Both models use LeakyReLU hidden layers.
 
 At z1–z10, the trainer selects ETOPO reference patches with the patch-mean PDF
-with optional rotations and reflections (off by default). At z11+, the frozen z10 refiner
+with optional rotations and reflections (off by default). At z11+, the frozen main refiner
 provides unblurred references, and TensorBoard logs the batch DCT magnitudes
 for real and generated patches.
 See the [upscaler README](../src/terrain_higan/projects/zn_map_upscaler/README.md).
@@ -357,19 +358,20 @@ described in the [refiner README](../src/terrain_higan/projects/stochastic_patch
 ### Generate Dataset Stats
 
 Generate training calibration with `python -m terrain_higan.etopo.generate_dataset_stats N`.
-For z11+, first materialize the predecessor map pool and train/export the
-z10 stochastic patch refiner. Calibration generates a fixed-seed sample of 2,000,000
+For z11+, first materialize the predecessor map pool and train/export the main
+stochastic patch refiner for that zoom, capped at z14. Calibration generates a fixed-seed sample of 2,000,000
 references from mean-balanced predecessor-map 5×5 crops, retaining each
 original parent for residual bounds and divisor fitting. The same outputs supply
 the patch-mean PDF and elevation moments.
-Use `--maps-dir` and `--refiner-path` for custom sources.
-The stats record the selected checkpoint and source map directory.
+Use `--maps-dir` to select a different predecessor map pool.
+The stats record the required main refiner's checkpoint and source map directory.
 
 ### Train the Generator and Upscalers
 
 Prepare shared z0 stats, each target zoom's patch-mean PDF, and the predecessor
 map pool. Z4–z10 also require a matching stochastic refiner for default
-interpolation; z1–z3 default it to off. Z11–z20 always require the z10 refiner.
+interpolation. Z1–z3 default it to off. Z11–z14 require the matching main
+refiner, and z15–z20 require the main z14 refiner.
 
 ```bash
 python -m terrain_higan.projects.z0_generator.train

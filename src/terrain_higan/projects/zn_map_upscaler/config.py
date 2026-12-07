@@ -3,7 +3,7 @@ from datetime import datetime
 from pathlib import Path
 import math
 
-from terrain_higan.constants import DEFAULT_HYPERPLANE_LOSS_WEIGHT
+from terrain_higan.constants import DEFAULT_HYPERPLANE_LOSS_WEIGHT, MAX_ETOPO_PATCH_Z_LEVEL, MAX_MAIN_REFINER_Z_LEVEL
 from terrain_higan.etopo.dataloader import DEFAULT_ETOPO_BASE_DIR
 from terrain_higan.models.zn_training_constants import PATCH_SIZES
 CRITIC_LAYER_SPECS_BY_PATCH_SIZE = {
@@ -32,18 +32,21 @@ class ZnUpscalerLevelConfig:
     """Settings that identify one z(n-1) to zn transition."""
 
     z_level: int
-    super_scaler: bool = False
+
+    @property
+    def uses_main_refiner(self) -> bool:
+        return self.z_level > MAX_ETOPO_PATCH_Z_LEVEL
 
     @property
     def level_name(self) -> str:
-        return f"z{self.z_level}{'s' if self.super_scaler else ''}"
+        return f"z{self.z_level}{'s' if self.uses_main_refiner else ''}"
 
     @property
     def patch_size(self) -> int:
         return PATCH_SIZES[self.z_level]
 
 
-Z_LEVEL_CONFIGS = [ZnUpscalerLevelConfig(z_level, super_scaler=z_level > 10) for z_level in range(1, 21)]
+Z_LEVEL_CONFIGS = tuple(ZnUpscalerLevelConfig(z_level) for z_level in range(1, 21))
 
 
 @dataclass(frozen=True)
@@ -102,9 +105,14 @@ class ZnUpscalerConfig:
             raise ValueError(f"z_level must be in 1..{len(Z_LEVEL_CONFIGS)}, got {self.z_level}")
         if self.critic_interpolation_loss_weight is None:
             object.__setattr__(self, "critic_interpolation_loss_weight", 0.0 if self.z_level <= 3 else 1.0)
+        default_refiner_path = (
+            self.model_dir.parent / "stochastic_patch_refiner" / f"z{self.refiner_z_level}" / "latest/generator.pt"
+        )
+        if self.uses_main_refiner and self.refiner_path not in (None, default_refiner_path):
+            raise ValueError(f"z{self.z_level} requires the z{self.refiner_z_level} main refiner at "
+                             f"{default_refiner_path}. Refiner path overrides are available at z1–z10.")
         if self.refiner_path is None:
-            object.__setattr__(self, "refiner_path", self.model_dir.parent
-                               / "stochastic_patch_refiner" / f"z{self.dataset_z_level}" / "latest/generator.pt")
+            object.__setattr__(self, "refiner_path", default_refiner_path)
         if min(self.generator_hyperplane_loss_weight, self.generator_parent_mean_loss_weight,
                self.critic_center_loss_weight, self.critic_l1_loss_weight) < 0:
             raise ValueError("Loss weights must be nonnegative")
@@ -163,12 +171,12 @@ class ZnUpscalerConfig:
         return PATCH_SIZES[self.z_level]
 
     @property
-    def super_scaler(self) -> bool:
-        return self.level_config.super_scaler
+    def uses_main_refiner(self) -> bool:
+        return self.level_config.uses_main_refiner
 
     @property
-    def dataset_z_level(self) -> int:
-        return min(self.z_level, 10)
+    def refiner_z_level(self) -> int:
+        return min(self.z_level, MAX_MAIN_REFINER_Z_LEVEL)
 
     @property
     def level_name(self) -> str:

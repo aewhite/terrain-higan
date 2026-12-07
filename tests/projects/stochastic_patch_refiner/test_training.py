@@ -229,8 +229,14 @@ def test_logging_intervals_and_fixed_noise_do_not_consume_training_rng():
     assert torch.equal(rng, torch.get_rng_state())
 
 
-@pytest.mark.parametrize(("args", "expected_levels"), [([], list(range(1, 11))), (["--z-level", "4"], [4])])
-def test_main_trains_selected_zooms(monkeypatch, args, expected_levels):
+@pytest.mark.parametrize(("args", "expected_levels", "source"), [
+    ([], list(range(1, 11)), "etopo"),
+    (["--z-level", "4"], [4], "etopo"),
+    (["--z-level", "11"], [11], "fabdem"),
+    (["--source", "fabdem"], [11, 12, 13, 14], "fabdem"),
+    (["--source", "main", "--z-level", "11"], [11], "main"),
+])
+def test_main_trains_selected_zooms(monkeypatch, args, expected_levels, source):
     from terrain_higan.projects.stochastic_patch_refiner import train
 
     configs = []
@@ -238,7 +244,50 @@ def test_main_trains_selected_zooms(monkeypatch, args, expected_levels):
     train.main([*args, "--num-steps", "2"])
 
     assert [config.z_level for config in configs] == expected_levels
+    assert all(config.source == source for config in configs)
     assert all(config.num_steps == 2 for config in configs)
+
+
+def test_cli_defaults_hyperplanes_to_off_with_interpolation(monkeypatch):
+    from terrain_higan.projects.stochastic_patch_refiner import train
+
+    monkeypatch.setattr(train, "train_patch_refiner", lambda config: config)
+    for source, zoom in (("etopo", 10), ("fabdem", 11), ("main", 11)):
+        args = ["--z-level", str(zoom), "--source", source]
+        assert train.main(args).hyperplane_loss_weight == 0
+        assert train.main([*args, "--critic-interpolation-loss-weight", "0"]).hyperplane_loss_weight == 1
+        assert train.main([*args, "--hyperplane-loss-weight", "0.5"]).hyperplane_loss_weight == 0.5
+
+
+def test_fabdem_training_calibration_uses_separate_paths_and_creates_pdf(tmp_path, monkeypatch):
+    from terrain_higan.etopo.sampling import PatchMeanSampler
+    from terrain_higan.projects.stochastic_patch_refiner import config as refiner_config, train
+
+    monkeypatch.setattr(refiner_config, "DEFAULT_FABDEM_BASE_DIR", tmp_path / "datasets/fabdem/v1.2")
+    monkeypatch.setattr(refiner_config, "DEFAULT_FABDEM_STATS_DIR", tmp_path / "stats/fabdem")
+    monkeypatch.setattr(refiner_config, "DEFAULT_MODELS_DIR", tmp_path / "models")
+    monkeypatch.setattr(refiner_config, "DEFAULT_RUNS_DIR", tmp_path / "runs")
+    config = PatchRefinerConfig(z_level=11)
+    assert config.model_level_dir == tmp_path / "models/stochastic_patch_refiner/fabdem/z11"
+    assert config.run_dir.parent == tmp_path / "runs/stochastic_patch_refiner/fabdem/z11"
+    shard_dir = config.base_dir / "z11/10x10"
+    shard_dir.mkdir(parents=True)
+    targets = torch.randn(12, 1, 10, 10, generator=torch.Generator().manual_seed(5)) * 100
+    targets.numpy().tofile(shard_dir / "shard-000000")
+
+    calibration, pdf = train._load_training_calibration(config, "cpu")
+    assert calibration.z_level == 11 and calibration.sample_count == len(targets)
+    assert calibration.noise_std_m > 0
+    assert calibration.asinh.si_residual is not None
+    PatchMeanSampler(pdf)
+    assert (tmp_path / "stats/fabdem/z11/patch_mean_pdf.pt").is_file()
+    assert (tmp_path / "stats/fabdem/z11/calibration.json").is_file()
+    assert not (tmp_path / "stats/z11").exists()
+    with patch.object(train, "generate_patch_calibration") as regenerate:
+        reused_calibration, reused_pdf = train._load_training_calibration(config, "cpu")
+    regenerate.assert_not_called()
+    assert reused_calibration == calibration
+    torch.testing.assert_close(reused_pdf, pdf)
 
 
 @pytest.mark.parametrize("device", ["cpu", "cuda"])
@@ -248,7 +297,7 @@ def test_training_requires_explicit_cuda_index(device):
         train_patch_refiner(PatchRefinerConfig(device=device))
 
 
-@pytest.mark.parametrize(("z_level", "fail_export"), [(1, False), (10, False), (10, True)])
+@pytest.mark.parametrize(("z_level", "fail_export"), [(1, False), (10, False), (10, True), (11, False)])
 @pytest.mark.cuda
 @pytest.mark.export
 def test_full_shard_training_and_publication(tmp_path, monkeypatch, z_level, fail_export):
@@ -280,9 +329,10 @@ def test_full_shard_training_and_publication(tmp_path, monkeypatch, z_level, fai
     real = torch.randn(24, 1, size, size) * 100
     real[:4] = 100
     real.numpy().tofile(shard_dir / "shard-000.bin")
-    pdf_dir = config.analysis_dir / f"z{z_level}"
-    pdf_dir.mkdir(parents=True)
-    torch.save(torch.tensor([[-3., 3.], [1., 1.]]), pdf_dir / "patch_mean_pdf.pt")
+    if config.source == "etopo":
+        pdf_dir = config.analysis_dir / f"z{z_level}"
+        pdf_dir.mkdir(parents=True)
+        torch.save(torch.tensor([[-3., 3.], [1., 1.]]), pdf_dir / "patch_mean_pdf.pt")
     if fail_export:
         train.generate_patch_calibration(
             z_level, base_dir=config.base_dir, stats_dir=config.analysis_dir, device=config.device,
@@ -329,6 +379,7 @@ def test_full_shard_training_and_publication(tmp_path, monkeypatch, z_level, fai
         assert json.loads(paths["metadata"].read_text())["training_z_levels"] == [z_level]
     events = EventAccumulator(str(config.run_dir)).Reload()
     assert events.Scalars("loss/generator_hyperplane")[-1].step == 2
+    assert events.Scalars("loss/generator_hyperplane")[-1].value == 0
     assert events.Scalars("diversity/fixed_parent_rms")[-1].value > 0
     assert "images/generated_b" in events.Tags()["images"]
     assert "images/local_comparison" in events.Tags()["images"]
@@ -337,10 +388,4 @@ def test_full_shard_training_and_publication(tmp_path, monkeypatch, z_level, fai
     assert "elevations/log_std" in events.Tags()["histograms"]
     histogram_tags = events.Tags()["histograms"]
     assert not any(tag.startswith(("loss/", "hyperplanes/")) for tag in histogram_tags)
-    probe_indices = {tag.split("/")[1] for tag in histogram_tags if tag.startswith("probes/")}
-    assert probe_indices
-    for index in probe_indices:
-        for population in ("real", "generated"):
-            histogram = events.Histograms(f"probes/{index}/{population}")[-1]
-            assert histogram.step == 2
-            assert histogram.histogram_value.num == config.patches_per_batch
+    assert not any(tag.startswith("probes/") for tag in histogram_tags)

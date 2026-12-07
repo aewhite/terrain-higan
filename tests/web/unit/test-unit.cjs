@@ -146,6 +146,14 @@ const plain = (value) => JSON.parse(JSON.stringify(value));
     );
     assert.deepEqual(spacedSlope, east, "the same physical slope has the same hillshade");
   }
+  const slope = Float32Array.from({ length: 64 }, (_, index) => (index % 8) / 8);
+  const steepSlope = Float32Array.from(slope, (height) => height * 6);
+  const trueSlopeShade = api.computeHillshade(slope, 8, 8, 1, "elevation");
+  const exaggeratedShade = api.computeHillshade(slope, 8, 8, 1, "elevation", {
+    exaggeration: 6,
+  });
+  assert.notDeepEqual(exaggeratedShade, trueSlopeShade);
+  assert.deepEqual(exaggeratedShade, api.computeHillshade(steepSlope, 8, 8, 1, "elevation"));
   for (const map of ["realistic", "elevation"]) {
     const renderSlope = (zoom) => {
       const spacing = api.metersPerPixel(zoom);
@@ -191,8 +199,14 @@ const plain = (value) => JSON.parse(JSON.stringify(value));
     sumSquares: 1,
     count: 2,
   });
-  for (const map of ["realistic", "elevation", "contour"]) {
-    const padding = api.renderingPadding(map);
+  for (const [map, blur] of [
+    ["realistic", true],
+    ["elevation", true],
+    ["realistic", false],
+    ["elevation", false],
+    ["contour", false],
+  ]) {
+    const padding = api.renderingPadding(map, blur);
     const size = 2 * padding + 9;
     const zoom = 10;
     const flat = new Float32Array(size ** 2).fill(normalized(100));
@@ -200,7 +214,7 @@ const plain = (value) => JSON.parse(JSON.stringify(value));
     const center = Math.floor(size / 2);
     peak[center * size + center] = normalized(1600);
     const render = (values, width = size) =>
-      api.renderRegion({ values, width, height: size, zoom }, map, padding);
+      api.renderRegion({ values, width, height: size, zoom }, map, padding, { blur });
     const baseline = render(flat);
     const rendered = render(peak);
     assert.notDeepEqual(rendered, baseline, `${map} preserves an isolated peak`);
@@ -287,7 +301,10 @@ const plain = (value) => JSON.parse(JSON.stringify(value));
       request.assertCurrent();
       return {
         ...region,
-        values: new Float32Array(region.width * region.height),
+        values: Float32Array.from(
+          { length: region.width * region.height },
+          (_, index) => 1000 + 50 * Math.sin(((region.x + (index % region.width)) * Math.PI) / 2),
+        ),
         model: "z0",
         provider: { label: "test" },
       };
@@ -339,6 +356,46 @@ const plain = (value) => JSON.parse(JSON.stringify(value));
     "stale cancellation cannot stop a newer request",
   );
   assert.equal(replies[replies.length - 1].id, 3);
+
+  let styleRequestId = 3;
+  const renderTile = async (map, options = {}) => {
+    await handler({
+      data: {
+        type: "generate",
+        id: ++styleRequestId,
+        key: String(styleRequestId),
+        seed: "1",
+        zoom: 12,
+        x: 0,
+        y: 0,
+        width: 8,
+        height: 8,
+        map,
+        ...options,
+      },
+    });
+    const tile = replies.at(-1);
+    assert.equal(tile.type, "tile");
+    return tile;
+  };
+  for (const map of ["realistic", "elevation", "contour"]) {
+    const smooth = await renderTile(map, { blur: true });
+    const sharp = await renderTile(map);
+    const exaggerated = await renderTile(map, { exaggeration: 6 });
+    assert.deepEqual(sharp.elevations, smooth.elevations, "blur only affects presentation");
+    assert.deepEqual(
+      sharp.elevations,
+      exaggerated.elevations,
+      "exaggeration only affects lighting",
+    );
+    if (map === "contour") {
+      assert.deepEqual(sharp.pixels, smooth.pixels);
+      assert.deepEqual(sharp.pixels, exaggerated.pixels);
+    } else {
+      assert.notDeepEqual(sharp.pixels, smooth.pixels, `${map} uses unblurred hillshade when off`);
+      assert.notDeepEqual(sharp.pixels, exaggerated.pixels, `${map} uses the selected slope scale`);
+    }
+  }
 
   for (const stage of ["session", "noise", "run"]) {
     const isolated = loadModules();

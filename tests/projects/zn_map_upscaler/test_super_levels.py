@@ -17,7 +17,7 @@ from terrain_higan.projects.zn_map_upscaler.stages import (
 )
 
 
-def test_super_config_keeps_real_target_calibration_and_map_series_separate(tmp_path) -> None:
+def test_level_configs_keep_map_and_model_paths_aligned(tmp_path) -> None:
     paths = {
         "model_dir": tmp_path / "models",
         "maps_dir": tmp_path / "maps",
@@ -30,14 +30,15 @@ def test_super_config_keeps_real_target_calibration_and_map_series_separate(tmp_
 
     assert len(PATCH_SIZES) == 21
     assert PATCH_SIZES[11:] == [10] * 10
-    assert [(level.level_name, level.super_scaler, level.patch_size) for level in Z_LEVEL_CONFIGS[:10]] == [
+    assert [(level.level_name, level.uses_main_refiner, level.patch_size) for level in Z_LEVEL_CONFIGS[:10]] == [
         (f"z{z_level}", False, PATCH_SIZES[z_level]) for z_level in range(1, 11)
     ]
-    assert [(level.level_name, level.super_scaler, level.patch_size) for level in Z_LEVEL_CONFIGS[10:]] == [
+    assert [(level.level_name, level.uses_main_refiner, level.patch_size) for level in Z_LEVEL_CONFIGS[10:]] == [
         (f"z{z_level}s", True, 10) for z_level in range(11, 21)
     ]
     assert ZnUpscalerLevelConfig(3).level_name == "z3"
-    assert ZnUpscalerLevelConfig(3).super_scaler is False
+    assert ZnUpscalerLevelConfig(3).uses_main_refiner is False
+    assert ZnUpscalerLevelConfig(11).uses_main_refiner is True
     assert normal.model_run_dir.parent == paths["model_dir"] / "z10"
     assert normal.output_map_dir == paths["maps_dir"] / "z10"
     assert first.patch_size == 10

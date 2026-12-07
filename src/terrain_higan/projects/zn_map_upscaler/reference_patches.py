@@ -1,4 +1,4 @@
-"""Sample frozen z10 refiner references from random predecessor-map crops."""
+"""Sample frozen refiner references from random predecessor-map crops."""
 
 from dataclasses import asdict
 
@@ -52,9 +52,24 @@ def load_reference_refiner(path, *, device):
     return load_generator(path, device=device, expected_normalization=asdict(load_elevation_normalization()))
 
 
+def load_configured_refiner(config, *, device):
+    path = config.refiner_path
+    zoom = config.refiner_z_level
+    kind = "main refiner" if config.uses_main_refiner else "refiner"
+    if not path.is_file():
+        raise FileNotFoundError(
+            f"z{config.z_level} requires a trained z{zoom} {kind} at {path}. Train and export it first."
+        )
+    path = path.resolve(strict=True)
+    refiner = load_reference_refiner(path, device=device)
+    if refiner.z_level != zoom or refiner.patch_size != config.patch_size:
+        raise ValueError(f"Expected a z{zoom} {kind} for {config.patch_size}x{config.patch_size} patches at {path}")
+    return refiner, path
+
+
 @torch.inference_mode()
 def reference_patch_batches(config, *, sample_count, device, seed, refiner=None):
-    if config.z_level <= 10 or sample_count <= 0:
+    if not config.uses_main_refiner or sample_count <= 0:
         raise ValueError("Reference sampling requires z11+ and a positive sample_count")
     with torch.random.fork_rng(devices=[device] if device.type == "cuda" else []):
         torch.random.default_generator.manual_seed(seed)
@@ -62,6 +77,6 @@ def reference_patch_batches(config, *, sample_count, device, seed, refiner=None)
             with torch.cuda.device(device):
                 torch.cuda.manual_seed(seed)
         if refiner is None:
-            refiner = load_reference_refiner(config.refiner_path.resolve(strict=True), device=device)
+            refiner, _ = load_configured_refiner(config, device=device)
         for parents in parent_patch_batches(config, sample_count=sample_count, device=device, seed=seed):
             yield frozen_refinement(refiner, parents), parents

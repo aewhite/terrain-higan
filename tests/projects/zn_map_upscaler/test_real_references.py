@@ -138,7 +138,7 @@ def test_reference_statistics_sampling_is_seeded_and_keeps_the_partial_batch(tmp
     config.input_map_source_dir.mkdir(parents=True)
     maps = np.random.default_rng(42).normal(0.2, 0.01, (4, 1, 6, 7)).astype(np.float32)
     np.save(config.input_map_source_dir / "maps_000000.npy", maps)
-    save_generator(PatchRefiner(), config.refiner_path,
+    save_generator(PatchRefiner(config.refiner_z_level), config.refiner_path,
                               normalization=asdict(load_elevation_normalization()))
     teachers = []
     actual_load = reference_patches.load_generator
@@ -180,7 +180,8 @@ def test_reference_statistics_balance_skewed_parent_means_and_keep_flats(tmp_pat
     from terrain_higan.projects.zn_map_upscaler import reference_patches
 
     config = ZnUpscalerConfig(z_level=z_level, maps_dir=tmp_path / "maps", patches_per_batch=128,
-                              refiner_path=tmp_path / "generator.pt")
+                              model_dir=tmp_path / "models/zn_map_upscaler")
+    config.refiner_path.parent.mkdir(parents=True)
     config.refiner_path.touch()
     config.input_map_source_dir.mkdir(parents=True)
     # Different shard sizes must not give a map in the smaller shard more weight.
@@ -192,6 +193,7 @@ def test_reference_statistics_balance_skewed_parent_means_and_keep_flats(tmp_pat
     np.save(other_level / "maps_000000.npy", np.full((1, 1, 5, 5), -999., dtype=np.float32))
 
     teacher = Mock(side_effect=AssertionError("Flat parents need no refiner forward"))
+    teacher.z_level, teacher.patch_size = config.refiner_z_level, config.patch_size
 
     with patch.object(reference_patches, "load_generator", return_value=teacher):
         batches = list(reference_patches.reference_patch_batches(
@@ -237,15 +239,24 @@ def test_selected_reals_are_unchanged_by_training_and_have_matching_counts(z_lev
 def test_statistics_rejects_incompatible_checkpoint_before_reading_maps(tmp_path):
     from terrain_higan.projects.zn_map_upscaler.reference_patches import reference_patch_batches
 
-    config = ZnUpscalerConfig(z_level=11, maps_dir=tmp_path / "maps",
-                              refiner_path=tmp_path / "old.pt")
+    config = ZnUpscalerConfig(z_level=11, maps_dir=tmp_path / "maps", model_dir=tmp_path / "models/zn_map_upscaler")
     config.input_map_source_dir.mkdir(parents=True)
     np.save(config.input_map_source_dir / "maps_000000.npy", np.zeros((1, 1, 20, 20), dtype=np.float32))
+    config.refiner_path.parent.mkdir(parents=True)
     torch.save({"format_version": 3}, config.refiner_path)
     with (patch("terrain_higan.projects.zn_map_upscaler.reference_patches.np.load") as sample,
           pytest.raises(ValueError, match="Unsupported stochastic patch refiner checkpoint")):
         list(reference_patch_batches(config, sample_count=2, device=torch.device("cpu"), seed=123))
     sample.assert_not_called()
+
+
+def test_statistics_rejects_a_checkpoint_for_the_wrong_refiner_zoom(tmp_path):
+    from terrain_higan.projects.zn_map_upscaler.reference_patches import reference_patch_batches
+
+    config = ZnUpscalerConfig(z_level=14, maps_dir=tmp_path / "maps", model_dir=tmp_path / "models/zn_map_upscaler")
+    save_generator(PatchRefiner(10), config.refiner_path, normalization=asdict(load_elevation_normalization()))
+    with pytest.raises(ValueError, match="Expected a z14 main refiner"):
+        list(reference_patch_batches(config, sample_count=2, device=torch.device("cpu"), seed=123))
 
 
 def test_optimizer_updates_do_not_cross_model_or_real_target_boundaries():
@@ -318,12 +329,13 @@ def test_elevation_histograms_use_identical_population_counts():
         torch.testing.assert_close(histograms[f"probes/{index}/generated"], context.step_data.generated_probe_scores[:, index])
 
 
-@pytest.mark.parametrize("z_level", [1, 3, 5, 10, 11, 20])
+@pytest.mark.parametrize("z_level", [1, 3, 5, 10, 11, 12, 13, 14, 15, 20])
 def test_artifact_dataset_and_critic_selection_follow_target_level(tmp_path, z_level):
     config = ZnUpscalerConfig(z_level=z_level, model_dir=tmp_path / "models/zn_map_upscaler", analysis_dir=tmp_path)
     assert config.patch_mean_pdf_path == tmp_path / f"z{z_level}" / "patch_mean_pdf.pt"
-    assert config.refiner_path == tmp_path / f"models/stochastic_patch_refiner/z{min(z_level, 10)}/latest/generator.pt"
-    assert config.dataset_z_level == min(z_level, 10)
+    assert config.refiner_z_level == min(z_level, 14)
+    assert config.refiner_path == tmp_path / f"models/stochastic_patch_refiner/z{min(z_level, 14)}/latest/generator.pt"
+    assert config.uses_main_refiner == (z_level >= 11)
     assert config.critic_layer_specs == CRITIC_LAYER_SPECS_BY_PATCH_SIZE[config.patch_size]
 
 
@@ -347,7 +359,7 @@ def test_training_etopo_references_use_calibration(tmp_path, z_level, write_cali
     )
     object.__setattr__(config, "run_dir", tmp_path / "run")
     size = config.patch_size
-    shard = config.base_dir / f"z{config.dataset_z_level}" / f"{size}x{size}" / "shard-000000"
+    shard = config.base_dir / f"z{z_level}" / f"{size}x{size}" / "shard-000000"
     calibration = write_calibration(config)
     if config.critic_interpolation_loss_weight:
         save_generator(PatchRefiner(z_level), config.refiner_path, normalization=asdict(load_elevation_normalization()))
@@ -507,7 +519,8 @@ def test_refiner_noise_reuses_the_aligned_patch_and_distinct_surrounding_values(
 
 
 @pytest.mark.parametrize("device", ["cpu", pytest.param("cuda:0", marks=pytest.mark.cuda)])
-def test_refiner_interpolation_preserves_block_means_and_trains_only_neighbor_scores(device):
+@pytest.mark.parametrize("score_case", ["violation", "satisfied", "no_eligible"])
+def test_refiner_interpolation_preserves_block_means_and_trains_only_neighbor_scores(device, score_case):
     if device == "cuda:0" and not torch.cuda.is_available():
         pytest.skip("CUDA host required")
     fit = AsinhFit(vs=1.5, vh=3.0, stddev=1.0, peak=5.0)
@@ -518,8 +531,10 @@ def test_refiner_interpolation_preserves_block_means_and_trains_only_neighbor_sc
     fake = (torch.arange(48., device=device).reshape(3, 1, 4, 4) / 16).requires_grad_()
     means = fake.mean(dim=(2, 3), keepdim=True)
     fake_scores = fake.new_tensor([[4., -4.], [2., 4.], [1., 1.]], requires_grad=True)
-    refined_scores = fake.new_tensor([[-4., 6.], [9., -5.], [2., 0.]], requires_grad=True)
-    neighbor_scores = fake.new_tensor([[-4., 2.], [4., 0.]], requires_grad=True)
+    first_refined = [-4., 4.] if score_case == "no_eligible" else [-4., 6.]
+    refined_scores = fake.new_tensor([first_refined, [9., -5.], [2., 0.]], requires_grad=True)
+    neighbors = [[4., 0.], [-4., 2.]] if score_case == "satisfied" else [[-4., 2.], [4., 0.]]
+    neighbor_scores = fake.new_tensor(neighbors, requires_grad=True)
     parents = torch.nn.functional.avg_pool2d(fake.detach(), 2)
     refiner_noise = torch.arange(3 * 9 * 2 * 2, device=device, dtype=fake.dtype).reshape(3, 9, 2, 2)
 
@@ -548,12 +563,25 @@ def test_refiner_interpolation_preserves_block_means_and_trains_only_neighbor_sc
         patch.object(torch, "rand_like", return_value=fake.new_tensor([0.25])),
         patch.object(critic, "forward", side_effect=score) as score_patch,
     ):
-        loss = stage._refiner_interpolation_loss(fake, means, fake_scores, refiner_noise)
+        loss, changes = stage._refiner_interpolation_loss(fake, means, fake_scores, refiner_noise)
     refine_frozen.assert_called_once()
+    if score_case == "no_eligible":
+        score_patch.assert_called_once()
+        torch.testing.assert_close(changes.refiner, fake.new_tensor([0., -1., 0.]))
+        assert changes.toward.numel() == changes.away.numel() == 0
+        assert loss.item() == 0 and not loss.requires_grad
+        return
     assert score_patch.call_count == 2
-    torch.testing.assert_close(loss, fake.new_tensor(1.5))
+    torch.testing.assert_close(changes.refiner, fake.new_tensor([1., -1., 0.]))
+    toward, away = (2., -1.) if score_case == "satisfied" else (-1., 2.)
+    torch.testing.assert_close(changes.toward, fake.new_tensor([toward]))
+    torch.testing.assert_close(changes.away, fake.new_tensor([away]))
+    assert all(not delta.requires_grad for delta in (changes.refiner, changes.toward, changes.away))
+    violated = score_case == "violation"
+    torch.testing.assert_close(loss, fake.new_tensor(1.5 if violated else 0.))
     loss.backward()
-    torch.testing.assert_close(neighbor_scores.grad, fake.new_tensor([[-0.25, -0.25], [0.25, 0.25]]))
+    expected_grad = fake.new_tensor([[-0.25, -0.25], [0.25, 0.25]]) if violated else torch.zeros_like(neighbor_scores)
+    torch.testing.assert_close(neighbor_scores.grad, expected_grad)
     assert all(value.grad is None for value in (fake, fake_scores, refined_scores))
 
 
@@ -593,6 +621,24 @@ def test_cli_keeps_explicit_counts_and_resolves_pdf_to_selected_level():
     assert config.critic_interpolation_loss_weight == 0.5 and str(config.refiner_path) == "models/refiner.pt"
 
 
+@pytest.mark.parametrize(("z_level", "refiner_zoom"), [(11, 11), (14, 14), (15, 14), (20, 14)])
+def test_high_zoom_rejects_a_fabdem_refiner_override(tmp_path, z_level, refiner_zoom):
+    model_dir = tmp_path / "models/zn_map_upscaler"
+    fabdem_refiner = model_dir.parent / f"stochastic_patch_refiner/fabdem/z{refiner_zoom}/latest/generator.pt"
+    with pytest.raises(ValueError, match=f"requires the z{refiner_zoom} main refiner"):
+        ZnUpscalerConfig(z_level=z_level, model_dir=model_dir, refiner_path=fabdem_refiner)
+
+
+def test_cli_rejects_a_high_zoom_refiner_override(capsys):
+    from terrain_higan.projects.zn_map_upscaler import train
+
+    with patch.object(train, "train_zn_map_upscaler") as launch, pytest.raises(SystemExit) as error:
+        train.main(["--z-level", "15", "--refiner-path", "models/alternate.pt"])
+    assert error.value.code == 2
+    assert "z15 requires the z14 main refiner" in capsys.readouterr().err
+    launch.assert_not_called()
+
+
 @pytest.mark.parametrize("field", [
     "generator_hyperplane_loss_weight", "critic_center_loss_weight", "critic_l1_loss_weight",
     "critic_interpolation_loss_weight",
@@ -614,6 +660,27 @@ def test_missing_reals_fail_before_input_analysis(tmp_path):
     error = FileNotFoundError
     with patch.object(train, "analyze_training_input_maps") as analyze, pytest.raises(error):
         train._train_and_save(config)
+    analyze.assert_not_called()
+
+
+@pytest.mark.parametrize(("z_level", "refiner_zoom"), [(11, 11), (15, 14)])
+def test_missing_main_refiner_fails_before_calibration_even_without_interpolation(tmp_path, z_level, refiner_zoom):
+    from terrain_higan.projects.zn_map_upscaler import train
+
+    config = ZnUpscalerConfig(z_level=z_level, device="cpu", model_dir=tmp_path / "models/zn_map_upscaler",
+                              analysis_dir=tmp_path / "stats", critic_interpolation_loss_weight=0.0)
+    root = config.model_dir.parent / "stochastic_patch_refiner"
+    for alternative in (root / "z10", root / f"fabdem/z{refiner_zoom}"):
+        checkpoint = alternative / "latest/generator.pt"
+        save_generator(PatchRefiner(10 if alternative.name == "z10" else refiner_zoom), checkpoint,
+                       normalization=asdict(load_elevation_normalization()))
+
+    with (patch.object(train, "generate_patch_calibration") as calibrate,
+          patch.object(train, "analyze_training_input_maps") as analyze,
+          pytest.raises(FileNotFoundError, match=f"requires a trained z{refiner_zoom} main refiner") as error):
+        train._train_and_save(config)
+    assert str(config.refiner_path) in str(error.value)
+    calibrate.assert_not_called()
     analyze.assert_not_called()
 
 
@@ -646,7 +713,8 @@ def test_high_zoom_uses_unblurred_refiner_references_and_logs_both_spectra(
     maps = np.random.default_rng(42).normal(0.2, 0.01, (4, 1, 20, 20)).astype(np.float32)
     np.save(config.input_map_source_dir / "maps_000000.npy", maps)
     write_calibration(config)
-    save_generator(PatchRefiner(), config.refiner_path, normalization=asdict(load_elevation_normalization()))
+    save_generator(PatchRefiner(config.refiner_z_level), config.refiner_path,
+                   normalization=asdict(load_elevation_normalization()))
 
     for name in ("PatchLoaderStage", "_discover_shards"):
         monkeypatch.setattr(train, name, Mock(side_effect=AssertionError(name)))
@@ -670,7 +738,7 @@ def test_high_zoom_uses_unblurred_refiner_references_and_logs_both_spectra(
     assert refine.call_count == 2
     reference_call, interpolation_call = refine.call_args_list
     assert reference_call.args[0] is interpolation_call.args[0] is options["refiner"]
-    assert options["refiner"].z_level == 10
+    assert options["refiner"].z_level == min(z_level, 14)
     assert not options["refiner"].training and all(not parameter.requires_grad for parameter in options["refiner"].parameters())
     assert reference_call.args[1].shape == (2, 1, 5, 5)
     assert interpolation_call.kwargs["noise"].shape == (2, 9, 5, 5)
@@ -678,11 +746,25 @@ def test_high_zoom_uses_unblurred_refiner_references_and_logs_both_spectra(
     assert calibration.range_patch_count == 12 and calibration.noise_std_m == 0
     settings = json.loads((config.model_run_dir / "training_config.json").read_text())
     assert settings["reference_source"] == "refiner"
+    assert settings["refiner_z_level"] == min(z_level, 14)
     events = EventAccumulator(str(config.run_dir)).Reload()
     scalars = {tag: events.Scalars(tag)[0].value for tag in events.Tags()["scalars"]}
     assert scalars["loss/generator_hyperplane"] > 0
-    assert scalars["loss/generator_parent_mean_weighted"] > 0
+    assert scalars["loss/generator_parent_mean_mse"] > 0
+    assert scalars["loss/generator_parent_mean_weighted"] == pytest.approx(
+        scalars["loss/generator_parent_mean"] * config.generator_parent_mean_loss_weight,
+    )
     assert "loss/critic_interpolation" in scalars
+    changes = batches[0].interpolation_score_changes
+    assert scalars["critic_interpolation/eligible_fraction"] == changes.toward.numel() / config.patches_per_batch
+    for name, values in (("refiner", changes.refiner), ("toward", changes.toward), ("away", changes.away)):
+        tag = f"critic_interpolation/{name}_delta"
+        if values.numel():
+            histogram = events.Histograms(tag)[0].histogram_value
+            assert histogram.num == values.numel()
+            assert histogram.sum == pytest.approx(values.double().sum().item())
+        else:
+            assert tag not in events.Tags()["histograms"]
     assert "features/high_frequency" not in scalars
     assert {"images/real_patches", "images/generated_patches"} <= set(events.Tags()["images"])
     for population, patches in (("real", batches[0].real_patches), ("generated", batches[0].generated_patches)):

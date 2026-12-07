@@ -3,7 +3,7 @@ import argparse
 import torch
 
 from terrain_higan.projects.z0_generator.train import train_z0_generator
-from terrain_higan.projects.zn_map_upscaler.config import Z_LEVEL_CONFIGS, ZnUpscalerConfig
+from terrain_higan.projects.zn_map_upscaler.config import Z_LEVEL_CONFIGS, ZnUpscalerConfig, ZnUpscalerLevelConfig
 from terrain_higan.projects.zn_map_upscaler.train import train_zn_map_upscaler
 from terrain_higan.tensorboard_utils import tensorboard_helpers
 
@@ -27,9 +27,10 @@ def main(argv: list[str] | None = None):
     setup_pytorch()
     tensorboard_helpers.start_tensorboard_detached(host=args.tensorboard_host, port=args.tensorboard_port)
 
-    train_z0_generator()
-    for level in Z_LEVEL_CONFIGS:
-        train_zn_map_upscaler(ZnUpscalerConfig(z_level=level.z_level))
+    # train_z0_generator()
+    for z in range(11, 13):
+        train_zn_map_upscaler(ZnUpscalerConfig(z_level=z))
+
 
 if __name__ == "__main__":
     main()

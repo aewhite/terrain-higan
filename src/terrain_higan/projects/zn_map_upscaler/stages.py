@@ -50,6 +50,15 @@ from terrain_higan.visualization.terrain import DEFAULT_MAX_ELEV_M, DEFAULT_MIN_
 NORMALIZED_PATCH_LIMIT = 5.0
 
 
+@dataclass(frozen=True)
+class CriticInterpolationScoreChanges:
+    """Signed changes from the generated patch's mean critic score."""
+
+    refiner: torch.Tensor
+    toward: torch.Tensor
+    away: torch.Tensor
+
+
 @dataclass
 class ZnUpscalerStepData:
     """Maps/patches use shared z0-normalized elevations; residuals are differences,
@@ -87,6 +96,7 @@ class ZnUpscalerStepData:
     output_metric_rows: torch.Tensor = field(init=False)
     output_metric_columns: torch.Tensor = field(init=False)
     output_patch_offsets: tuple[torch.Tensor, torch.Tensor] | None = None
+    interpolation_score_changes: CriticInterpolationScoreChanges | None = None
 
 
 class MaterializedInputMapStage:
@@ -508,17 +518,18 @@ class ZnUpscalerTrainStage:
     def _refiner_interpolation_loss(
         self, generated_patches: torch.Tensor, generated_means: torch.Tensor, fake_scores: torch.Tensor,
         refiner_noise: torch.Tensor,
-    ) -> torch.Tensor:
+    ) -> tuple[torch.Tensor, CriticInterpolationScoreChanges]:
         with torch.no_grad():
             fake = generated_patches.detach()
             refined = frozen_refinement(self._refiner, F.avg_pool2d(fake, 2), noise=refiner_noise)
             refined_normalized = self._structure_fit.transform(refined - generated_means)
             refined_scores = self._critic(refined_normalized, generated_means.flatten(1)).mean(dim=1)
             baseline = fake_scores.mean(dim=1)
+            refiner_change = refined_scores - baseline
             indices = (baseline < refined_scores).nonzero(as_tuple=True)[0]
-            if indices.numel() == 0:
-                return fake_scores.new_zeros(())
             baseline = baseline[indices]
+            if indices.numel() == 0:
+                return fake_scores.new_zeros(()), CriticInterpolationScoreChanges(refiner_change, baseline, baseline)
             fraction = torch.rand_like(baseline)[:, None, None, None]
             fake = fake[indices]
             # The refiner shares the fake patch's 2x2 block means.
@@ -529,7 +540,9 @@ class ZnUpscalerTrainStage:
             normalized = self._structure_fit.transform(neighbors)
             mean_context = torch.cat((means, means)).flatten(1)
         toward, away = self._critic(normalized, mean_context).mean(dim=1).chunk(2)
-        return 0.5 * (F.relu(baseline - toward) + F.relu(away - baseline)).mean()
+        toward_change, away_change = toward - baseline, away - baseline
+        loss = 0.5 * (F.relu(-toward_change) + F.relu(away_change)).mean()
+        return loss, CriticInterpolationScoreChanges(refiner_change, toward_change.detach(), away_change.detach())
 
     def run(self, context: TrainingContext[ZnUpscalerStepData]) -> None:
         data = context.step_data
@@ -603,7 +616,7 @@ class ZnUpscalerTrainStage:
                 noise_rows = patch_rows + (2 * noise.shape[-2] - output_maps.shape[-2]) // 2
                 noise_columns = patch_columns + (2 * noise.shape[-1] - output_maps.shape[-1]) // 2
                 refiner_noise = _extract_refiner_noise(noise, noise_rows, noise_columns, self._patch_size)
-                interpolation = self._refiner_interpolation_loss(
+                interpolation, data.interpolation_score_changes = self._refiner_interpolation_loss(
                     generated_patches, generated_means, fake_scores, refiner_noise,
                 )
                 critic_loss = critic_loss + self._critic_interpolation_loss_weight * interpolation
@@ -688,6 +701,11 @@ class ZnUpscalerTensorBoardStage:
         for tag, loss in losses:
             self._writer.add_scalar(tag, loss.item(), step_number)
 
+        if (changes := step_data.interpolation_score_changes) is not None:
+            self._writer.add_scalar(
+                "critic_interpolation/eligible_fraction", changes.toward.numel() / changes.refiner.numel(), step_number,
+            )
+
         block_means_meters = F.avg_pool2d(step_data.denormalized_residuals, 2, 2) * load_elevation_normalization().std_m
         parent_height, parent_width = (size // 2 for size in step_data.output_map.shape[-2:])
         row_start = (step_data.input_metric_patches.shape[-2] - parent_height) // 2
@@ -736,6 +754,11 @@ class ZnUpscalerTensorBoardStage:
         )
         for tag, values in histograms:
             self._writer.add_histogram(tag, values, step_number)
+        if (changes := step_data.interpolation_score_changes) is not None:
+            self._writer.add_histogram("critic_interpolation/refiner_delta", changes.refiner, step_number)
+            if changes.toward.numel():
+                self._writer.add_histogram("critic_interpolation/toward_delta", changes.toward, step_number)
+                self._writer.add_histogram("critic_interpolation/away_delta", changes.away, step_number)
         for index in range(step_data.real_probe_scores.shape[1]):
             self._writer.add_histogram(f"probes/{index}/real", step_data.real_probe_scores[:, index], step_number)
             self._writer.add_histogram(f"probes/{index}/generated", step_data.generated_probe_scores[:, index], step_number)

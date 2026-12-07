@@ -29,8 +29,10 @@ plus `zn_map_upscaler/z1/latest/upscaler.onnx` through `z10`,
 
 The map starts in **Elevation**, with green lowlands, brown highlands, pale
 peaks, and blue depth tints. **Terrain** uses muted land and ocean colors.
-Both palettes blend broad landforms with finer slopes and use 6× vertical
-exaggeration for lighting at the current sample spacing. Elevation follows the
+Both palettes default to unblurred lighting at the model's true slope (1×).
+Enable **Blur** to blend broad and fine hillshade and smooth fractional zooms.
+The **Vertical exaggeration** menu strengthens lighting on shallow slopes.
+Both settings are saved in shared view URLs. Elevation follows the
 [Terrain Diffusion relief renderer](https://github.com/xandergos/terrain-diffusion/blob/master/terrain_diffusion/inference/relief_map.py)
 and the published figure's row orientation. The Elevation palette uses a fixed
 range from sea level to 9,000 m on land and a fixed depth scale at sea.
@@ -271,8 +273,9 @@ WASM parents to WebGPU can change the generated world for an existing seed;
 results are reproducible within the chosen backend, not identical across providers.
 
 Z11 through z20 use their corresponding z11s through z20s checkpoints.
-Current super-level training references come from the frozen z10 stochastic
-patch refiner applied to selected 5×5 predecessor-map crops.
+Super-level training references come from the frozen main patch refiner applied
+to selected 5×5 predecessor-map crops. The refiner matches the target zoom
+through z14, and z15–z20 reuse z14.
 Each export embeds its
 own measured residual scale and stats-derived fixed bounds, initialized from the level's
 `data/stats/zN/stats.json`. ONNX receives `input_map` and `noise` in the model's
@@ -283,7 +286,8 @@ nearest-upscaled 5x5 parent. New z1 through z20 exports use bilinear parent
 upsampling and add the learned residual directly. Responsive clipping applies
 fixed dataset-derived residual and pixel bounds.
 
-Zoom changes reuse cached model tiles, with one filtered draw for fractional scales.
+Zoom changes reuse cached model tiles, with one filtered draw at fractional
+scales when **Blur** is enabled.
 Small pans crop the existing native-pixel mosaic instead of rebuilding it, and
 elevation statistics wait until interaction pauses. Mobile display density is
 bounded to reduce canvas and geometry work during gestures. The 2D viewer keeps

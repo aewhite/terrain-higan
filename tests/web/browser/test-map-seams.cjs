@@ -15,13 +15,13 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
       page.on("pageerror", (e) => errors.push(e.message));
       await page.addInitScript(() => {
         // Continuous, non-flat colors expose any gaps or blending at tile boundaries.
-        globalThis.terrainPixels = (x, y, width, height) => {
+        globalThis.terrainPixels = (x, y, width, height, blur, exaggeration) => {
           const pixels = new Uint8ClampedArray(width * height * 4);
           for (let row = 0; row < height; row++)
             for (let col = 0; col < width; col++) {
               const i = (row * width + col) * 4;
-              pixels[i] = 120 + 80 * Math.sin((x + col) / 13);
-              pixels[i + 1] = 140 + 70 * Math.cos((y + row) / 17);
+              pixels[i] = (blur ? 120 : 160) + 80 * Math.sin((x + col) / 13);
+              pixels[i + 1] = 130 + 7 * exaggeration + 70 * Math.cos((y + row) / 17);
               pixels[i + 2] = 100 + 60 * Math.sin((x + col + y + row) / 23);
               pixels[i + 3] = 255;
             }
@@ -30,6 +30,8 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
         globalThis.Worker = class {
           postMessage(r) {
             if (r.type !== "generate" || globalThis.holdTiles) return;
+            globalThis.lastTileBlur = r.blur;
+            globalThis.lastTileExaggeration = r.exaggeration;
             const values = Float32Array.from(
               { length: r.width * r.height },
               (_, index) => 3000 + r.x + (index % r.width),
@@ -40,7 +42,8 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
                   data: {
                     ...r,
                     type: "tile",
-                    pixels: terrainPixels(r.x, r.y, r.width, r.height).buffer,
+                    pixels: terrainPixels(r.x, r.y, r.width, r.height, r.blur, r.exaggeration)
+                      .buffer,
                     elevations: values.buffer,
                     model: "z" + r.zoom,
                     provider: { name: "wasm", label: "Test" },
@@ -53,16 +56,44 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
           }
         };
       });
-      for (const zoom of [1, 1.25, 1.75, 7.37]) {
-        await page.goto(
-          baseUrl + "?seam=" + zoom + "#seed=1&z=" + zoom + "&x=-12345&y=23456&map=elevation",
-        );
+      const blurControl = page.getByRole("checkbox", { name: "Blur" });
+      const exaggerationControl = page.getByRole("combobox", { name: "Vertical exaggeration" });
+      for (const [zoom, blur, exaggeration, action] of [
+        [1, false, 1, "navigate"],
+        [1.25, true, 1, "navigate"],
+        [1.75, true, 1, "navigate"],
+        [7.37, true, 1, "navigate"],
+        [7.37, false, 1, "blur"],
+        [7.37, false, 6, "exaggeration"],
+      ]) {
+        if (action === "navigate")
+          await page.goto(
+            baseUrl +
+              "?seam=" +
+              zoom +
+              "#seed=1&z=" +
+              zoom +
+              "&x=-12345&y=23456&map=elevation" +
+              (blur ? "&blur=1" : ""),
+          );
+        else if (action === "blur") await blurControl.uncheck();
+        else await exaggerationControl.selectOption(String(exaggeration));
         await page.waitForFunction(() => document.querySelector("#status").textContent === "Ready");
         await page.waitForFunction(() =>
           document.querySelector("#view-min").textContent.endsWith(" m"),
         );
+        assert.equal(await blurControl.isChecked(), blur);
+        assert.equal(await exaggerationControl.inputValue(), String(exaggeration));
+        assert.equal(await page.evaluate(() => lastTileBlur), blur, "tiles use the selected blur");
+        assert.equal(
+          await page.evaluate(() => lastTileExaggeration),
+          exaggeration,
+          "tiles use the selected exaggeration",
+        );
         const report = await page.evaluate(() => {
           const params = new URLSearchParams(location.hash.slice(1));
+          const blur = params.get("blur") === "1";
+          const exaggeration = Number(params.get("exaggeration") ?? 1);
           const z = Number(params.get("z")),
             model = Math.ceil(z),
             ratio = 2 ** (z - model);
@@ -78,12 +109,16 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
           source.height = height;
           source
             .getContext("2d")
-            .putImageData(new ImageData(terrainPixels(x, y, width, height), width, height), 0, 0);
+            .putImageData(
+              new ImageData(terrainPixels(x, y, width, height, blur, exaggeration), width, height),
+              0,
+              0,
+            );
           const reference = document.createElement("canvas");
           reference.width = world.width;
           reference.height = world.height;
           const ctx = reference.getContext("2d");
-          ctx.imageSmoothingEnabled = ratio !== 1;
+          ctx.imageSmoothingEnabled = blur && ratio !== 1;
           ctx.drawImage(
             source,
             (x - left) * ratio,
@@ -108,9 +143,21 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
         });
         assert(
           report.maximum <= 1,
-          `DPR ${deviceScaleFactor}, zoom ${zoom}: tiled viewport differs from continuous image: ${JSON.stringify(report)}`,
+          `DPR ${deviceScaleFactor}, zoom ${zoom}, blur ${blur}, exaggeration ${exaggeration}: ${JSON.stringify(report)}`,
         );
       }
+      await page.reload();
+      await page.waitForFunction(() => document.querySelector("#status").textContent === "Ready");
+      assert.equal(await blurControl.isChecked(), false, "the saved view keeps blur off");
+      assert.equal(
+        await exaggerationControl.inputValue(),
+        "6",
+        "the saved view keeps exaggeration",
+      );
+      await blurControl.check();
+      await page.waitForFunction(() => document.querySelector("#status").textContent === "Ready");
+      assert.equal(await page.evaluate(() => lastTileBlur), true);
+      await blurControl.blur();
       await page.evaluate(() => (globalThis.holdTiles = true));
       const before = Number(await page.locator("#world").getAttribute("data-mosaic-builds"));
       const minimum = await page.locator("#view-min").textContent();

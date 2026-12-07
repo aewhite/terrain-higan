@@ -83,6 +83,38 @@ Each worker defaults to a 64 MiB GDAL cache; exported `GDAL_CACHEMAX`,
 `GDAL_BLOCK_CACHE_SIZE`, and `GDAL_DISABLE_READDIR_ON_OPEN` override the defaults.
 Dataset maintenance scripts accept `--base-dir` and share the same dataset root.
 
+### FABDEM patches
+
+Generate measured terrain patches for one zoom from z11 through z14 at a time:
+
+```sh
+python -m terrain_higan.fabdem.process_fabdem --z-level 11 --target-patches 10000 --seed 42
+```
+
+`--source-dir` accepts a FABDEM v1.2 directory containing
+`FABDEM_v1-2_tiles.geojson` and `tiles/`. It defaults to `<data>/fabdem_v12`
+and can also be set with `FABDEM_SOURCE_DIR` in `src/overrides.py`.
+
+The defaults are 30 million 10×10 patches, 2,048×2,048 source maps, and a
+262,144-patch shuffle buffer. Adjust them with `--target-patches`, `--patch-size`,
+`--map-size`, and `--shuffle-buffer-size`. CPU workers default to the available
+physical core count, with `--prefetch-factor 2`. Reduce `--workers` or prefetch
+on memory-constrained machines, or use `--workers 0` for inline processing.
+
+The extractor randomly rotates local equal-area maps at about 32.5 m per source
+pixel, removes all-NoData outer rows and columns, and selects non-overlapping
+patches per map. The shuffle buffer mixes patches across maps before writing.
+Outputs are raw `float32` meters in `zN/PxP/shard-*` under
+`<data>/datasets/fabdem/v1.2` by default. Set `--base-dir` for a separate run.
+Each finished dataset includes `sampling.json` and requires a fresh output
+directory. The default output size is 12 GB per zoom level.
+
+TensorBoard records patch counts and terrain previews under
+`<runs>/fabdem_patches/zN/<run-id>` by default. Use `--runs-dir` to change the
+log root. The command prints the run directory and saves it in `sampling.json`.
+
+### Training
+
 The training shard reader requires exactly one DataLoader worker and uses CUDA
 prefetching.
 Z0 uses capped inverse-PDF selection from ETOPO shards. It requires the
@@ -105,8 +137,8 @@ the default loss requires a matching stochastic refiner checkpoint; set
 `--critic-interpolation-loss-weight 0` to disable it. Real rotations and
 reflections default to off in all model groups; use `--augment-real-patches`
 to enable them.
-At z11–z20, training uses unblurred references from the frozen z10 refiner for
-calibration and training.
+At z11–z14, training and calibration use unblurred references from the frozen
+main refiner at the target zoom. At z15–z20, they use the main z14 refiner.
 See the [upscaler README](../src/terrain_higan/projects/zn_map_upscaler/README.md)
 for artifact overrides and objectives. Analysis and map generation also expose
 batch-size and device options.
@@ -218,9 +250,11 @@ in batches; the two sampled calibration populations stay on the selected device
 processed in chunks.
 The data root follows `DATA_DIR` in the local override file. Physical levels
 read their configured patch shards. To analyze z11–z20, first materialize the
-predecessor maps and train the stochastic patch refiner at z10. The stats command
-samples 5×5 parent crops and uses the frozen refiner to generate references.
-Use `--maps-dir` or `--refiner-path` to override those inputs.
+predecessor maps and train the required main stochastic patch refiner. Use the
+target zoom through z14 and z14 thereafter. The stats command samples 5×5
+parent crops and uses the frozen refiner to generate references.
+Use `--maps-dir` to select a different predecessor map pool. The refiner
+checkpoint comes from the configured model root at the required zoom.
 
 Stats format version 3 adds full-scan patch-deviation bounds for responsive
 clipping. Regenerate all stats and retrain/re-export models when migrating from
@@ -231,7 +265,8 @@ use every patch, including the final partial batch. Divisors and the smoothed
 patch-mean PDF use a deterministic uniform sample of up to 2,000,000 patches.
 Divisors calibrate the population standard deviation of asinh-transformed values
 to one. Z0 residuals are deviations from each patch mean; other levels measure
-residuals against the nearest-upsampled pooled target. For z11–z20, the frozen z10 stochastic patch refiner produces 10×10 targets.
+residuals against the nearest-upsampled pooled target. For z11–z20, the selected
+main stochastic patch refiner produces 10×10 targets.
 Residual analysis compares each target with its nearest-upsampled 5×5 parent.
 
 All levels use z0's elevation mean/std for normalization. Per-level files retain

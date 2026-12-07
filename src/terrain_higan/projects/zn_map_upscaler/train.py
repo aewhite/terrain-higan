@@ -16,7 +16,7 @@ from terrain_higan.projects.zn_map_upscaler.analyze_input_maps import analyze_in
 from terrain_higan.projects.zn_map_upscaler.config import Z_LEVEL_CONFIGS, ZnUpscalerConfig
 from terrain_higan.projects.zn_map_upscaler.generate_input_maps import generate_maps
 from terrain_higan.projects.zn_map_upscaler.models import UpscalerCalibration, ZnPatchCritic, ZnUpscalerModel
-from terrain_higan.projects.zn_map_upscaler.reference_patches import load_reference_refiner, reference_patch_batches
+from terrain_higan.projects.zn_map_upscaler.reference_patches import load_configured_refiner, reference_patch_batches
 from terrain_higan.training.patch_calibration import (
     DEFAULT_SAMPLE_SIZE, NOISE_SEED, generate_patch_calibration, load_patch_calibration,
 )
@@ -61,37 +61,32 @@ def train_zn_map_upscaler(config: ZnUpscalerConfig) -> None:
 def _train_and_save(config: ZnUpscalerConfig) -> None:
     validate_profile_device(config)
     device = torch.device(config.device)
-    probes = RandomHyperplanes(patch_size=config.patch_size).to(device)
     reference_config = {}
     refiner = None
-    if config.super_scaler or config.critic_interpolation_loss_weight:
-        refiner_path = config.refiner_path.resolve(strict=True)
-        refiner = load_reference_refiner(refiner_path, device=device)
-        if refiner.z_level != config.dataset_z_level or refiner.patch_size != config.patch_size:
-            raise ValueError(f"Expected a z{config.dataset_z_level} refiner for {config.patch_size}x{config.patch_size} patches")
-        reference_config["refiner_path"] = refiner_path
+    if config.uses_main_refiner or config.critic_interpolation_loss_weight:
+        refiner, refiner_path = load_configured_refiner(config, device=device)
+        reference_config.update(refiner_path=refiner_path, refiner_z_level=config.refiner_z_level)
+    probes = RandomHyperplanes(patch_size=config.patch_size).to(device)
 
     patch_mean_pdf = None
-    if config.super_scaler:
+    if config.uses_main_refiner:
         reference_config["reference_source"] = "refiner"
         references = reference_patch_batches(
             config, sample_count=DEFAULT_SAMPLE_SIZE, device=device,
             seed=NOISE_SEED + config.z_level + 100, refiner=refiner,
         )
-        print(f"Generating patch calibration from z10 refiner outputs for z{config.z_level}", flush=True)
+        print(f"Generating patch calibration from the z{config.refiner_z_level} main refiner for z{config.z_level}", flush=True)
         generate_patch_calibration(
             config.z_level, stats_dir=config.analysis_dir, device=device, batch_size=config.patches_per_batch,
             normalized_batches=(patches for patches, _ in references),
         )
+        calibration = load_patch_calibration(config.z_level, stats_dir=config.analysis_dir)
     else:
         base_dir = config.base_dir.resolve(strict=True)
         pdf_path = config.patch_mean_pdf_path.resolve(strict=True)
-        _discover_shards(base_dir, config.dataset_z_level, config.patch_size)
+        _discover_shards(base_dir, config.z_level, config.patch_size)
         patch_mean_pdf = load_patch_mean_pdf(pdf_path, device=device)
         reference_config.update(reference_source="real", base_dir=base_dir, patch_mean_pdf_path=pdf_path)
-    if config.super_scaler:
-        calibration = load_patch_calibration(config.z_level, stats_dir=config.analysis_dir)
-    else:
         try:
             calibration = load_patch_calibration(config.z_level, stats_dir=config.analysis_dir)
         except FileNotFoundError:
@@ -153,12 +148,12 @@ def _train_and_save(config: ZnUpscalerConfig) -> None:
             device=device,
         )
         stages = [input_map_stage]
-        if config.super_scaler:
+        if config.uses_main_refiner:
             stages.append(RefineReferencePatchesStage(refiner, augment_real_patches=config.augment_real_patches))
         else:
             stages.extend([
                 PatchLoaderStage(
-                    z_level=config.dataset_z_level, patch_size=config.patch_size,
+                    z_level=config.z_level, patch_size=config.patch_size,
                     patches_per_batch=config.input_maps_per_batch, target_attr="candidate_patches",
                     base_dir=base_dir, device=device,
                 ),
@@ -194,7 +189,7 @@ def _train_and_save(config: ZnUpscalerConfig) -> None:
                 log_every_steps=config.log_every_steps,
                 image_every_steps=config.image_every_steps,
                 critic_extreme_patch_count=config.critic_extreme_patch_count,
-                dct_patch_size=config.patch_size if config.super_scaler else None,
+                dct_patch_size=config.patch_size if config.uses_main_refiner else None,
             ),
             ZnUpscalerLargeMapPreviewStage(
                 writer,
@@ -333,7 +328,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--profile-stacks", action="store_true", help="Record operator source call stacks")
     parser.add_argument("--profile-only", action="store_true", help="Stop after capture without saving trained models or rebuilding maps")
     parser.add_argument("--base-dir", type=Path, default=defaults.base_dir)
-    parser.add_argument("--refiner-path", type=Path, help="Frozen SPR checkpoint for z11+ references and critic interpolation")
+    parser.add_argument("--refiner-path", type=Path, help="Override the critic interpolation refiner at z1–z10")
     parser.add_argument("--patch-mean-pdf-path", type=Path)
     parser.add_argument("--analysis-dir", type=Path, default=defaults.analysis_dir,
                         help="Stats root containing zN/calibration.json")
@@ -345,10 +340,8 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--augment-real-patches", action=argparse.BooleanOptionalAction, default=defaults.augment_real_patches)
     args = parser.parse_args(argv)
 
-    if torch.device(args.device).type != "cuda" or not torch.cuda.is_available():
-        parser.error("Upscaler training requires CUDA; inference and map generation also support CPU")
-    train_zn_map_upscaler(
-        ZnUpscalerConfig(
+    try:
+        config = ZnUpscalerConfig(
             device=args.device,
             num_steps=args.num_steps,
             input_maps_per_batch=args.input_maps_per_batch,
@@ -378,7 +371,11 @@ def main(argv: list[str] | None = None) -> None:
             profile_stacks=args.profile_stacks,
             profile_only=args.profile_only,
         )
-    )
+    except ValueError as error:
+        parser.error(str(error))
+    if torch.device(config.device).type != "cuda" or not torch.cuda.is_available():
+        parser.error("Upscaler training requires CUDA; inference and map generation also support CPU")
+    train_zn_map_upscaler(config)
 
 
 if __name__ == "__main__":
