@@ -223,22 +223,33 @@ def test_upscaler_cli_uses_config_defaults_and_explicit_level_overrides(monkeypa
     config = launch.call_args.args[0]
     assert config.z_level == 4
     assert config.minimum_steps == 12345
+    assert config.critic_interpolation_loss_weight == 0
+    train.main(["--z-level", "11"])
+    assert launch.call_args.args[0].critic_interpolation_loss_weight == 0
 
 
-def test_training_cli_forwards_tensorboard_options_and_trains_all_levels(monkeypatch):
+def test_training_cli_forwards_tensorboard_options_and_builds_chain_in_order(monkeypatch):
     from terrain_higan import main
 
     monkeypatch.setattr(main, "setup_pytorch", Mock())
     training = Mock()
     monkeypatch.setattr(main, "train_z0_generator", training.z0)
     monkeypatch.setattr(main, "train_zn_map_upscaler", training.upscaler)
+    monkeypatch.setattr(main, "train_router", training.router)
+    monkeypatch.setattr(main, "train_patch_refiner", training.refiner)
     launch = Mock()
     monkeypatch.setattr(main.tensorboard_helpers, "start_tensorboard_detached", launch)
     main.main(["--tensorboard-host", "127.0.0.1", "--tensorboard-port", "6013"])
     launch.assert_called_once_with(host="127.0.0.1", port=6013)
     main.train_z0_generator.assert_called_once_with()
-    assert [call[0] for call in training.mock_calls] == ["z0"] + ["upscaler"] * 20
-    assert [call.args[0].z_level for call in main.train_zn_map_upscaler.call_args_list] == list(range(1, 21))
+    assert [(call[0], call.args[0].z_level if call.args else 0) for call in training.mock_calls] == (
+        [("z0", 0)] + [("upscaler", z) for z in range(1, 11)] + [
+            ("refiner", 10),
+            ("router", 11), ("refiner", 11), ("upscaler", 11),
+            ("router", 12), ("refiner", 12), ("upscaler", 12),
+        ]
+    )
+    assert [call.args[0].source for call in training.refiner.call_args_list] == ["etopo", "main", "main"]
 
 
 def test_tensorboard_prunes_to_25_runs_across_project_directories(tmp_path):

@@ -62,7 +62,7 @@ def test_inference_loader_preserves_current_checkpoint(tmp_path, layer_specs) ->
     })
 
     loaded = load_upscaler(path)
-    torch.testing.assert_close(loaded.log_pixel_step, training_model.log_pixel_step)
+    torch.testing.assert_close(loaded.cardinal_difference_asinh_divisor, training_model.cardinal_difference_asinh_divisor)
 
     input_map = torch.randn(2, 1, 13, 15) * 0.01
     noise = torch.randn(2, 4, 13, 15)
@@ -77,7 +77,7 @@ def test_inference_loader_uses_complete_layer_metadata(tmp_path) -> None:
     layer_specs = "c8/k3/d2 c4/k5 c3/k5 c1/k3"
     training = ZnUpscalerModel(layer_specs=layer_specs, calibration=TEST_UPSCALER_CALIBRATION).eval()
     with torch.no_grad():
-        training.log_pixel_step.fill_(-2.0)
+        training.cardinal_difference_asinh_divisor.fill_(0.2)
         training.residual_clipper.min_x.fill_(-0.1)
         training.residual_clipper.max_x.fill_(0.1)
         training.global_clipper.min_x.fill_(-0.05)
@@ -89,7 +89,7 @@ def test_inference_loader_uses_complete_layer_metadata(tmp_path) -> None:
         "layers": json.dumps(upscaler_layers(training)),
     })
     loaded = load_upscaler(path)
-    torch.testing.assert_close(loaded.log_pixel_step, training.log_pixel_step)
+    torch.testing.assert_close(loaded.cardinal_difference_asinh_divisor, training.cardinal_difference_asinh_divisor)
     assert isinstance(training._network[-1], torch.nn.Conv2d)
     assert training._network[-1].out_channels == 1
     parents = torch.randn(2, 1, 13, 15) * 0.01

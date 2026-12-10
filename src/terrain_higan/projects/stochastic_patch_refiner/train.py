@@ -158,12 +158,10 @@ def main(argv=None):
                         help="Train one zoom. Defaults to all levels for the selected source.")
     parser.add_argument("--source", choices=SOURCE_Z_LEVELS,
                         help="Use main for routed z11–z14 refiners. Defaults to FABDEM at z11–z14 and ETOPO otherwise.")
-    parser.add_argument("--hyperplane-loss-weight", type=float,
-                        help="Defaults to zero with critic interpolation, or one without it.")
     for name in PATH_OPTIONS:
         parser.add_argument("--" + name.replace("_", "-"), type=Path)
     for item in fields(defaults):
-        if item.name in ("z_level", "source", "hyperplane_loss_weight", *PATH_OPTIONS):
+        if item.name in ("z_level", "source", *PATH_OPTIONS):
             continue
         value = getattr(defaults, item.name)
         if isinstance(value, bool):

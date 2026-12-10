@@ -82,7 +82,7 @@ class ZnUpscalerTrainingCropsTest(unittest.TestCase):
                     actual = render_preview_tiled(model, input_map, noise)
                 torch.testing.assert_close(actual, expected, rtol=1e-10, atol=1e-12)
                 self.assertEqual(len(tile_shapes), 6)
-                self.assertTrue(all(height <= 64 and width <= 64 for height, width in tile_shapes))
+                self.assertTrue(all(height <= 68 and width <= 68 for height, width in tile_shapes))
 
     def test_selected_context_crops_match_full_map_values_and_gradients(self):
         for z_level, metric_size in ((1, 3), (10, 6), (11, 6), (20, 6)):
@@ -152,7 +152,7 @@ class ZnUpscalerTrainingCropsTest(unittest.TestCase):
                 values = torch.full((1, 1, 10, 12), 100.0)
                 values[..., 2:8, 3:9] = torch.linspace(-0.4, 0.7, 36).reshape(6, 6)
                 self.values = torch.nn.Parameter(values)
-                self.register_buffer("log_pixel_step", torch.tensor(0.0))
+                self.register_buffer("cardinal_difference_asinh_divisor", torch.tensor(1.0))
 
             def forward(self, input_map, noise):
                 residuals = self.values.expand(input_map.shape[0], -1, -1, -1)
@@ -223,7 +223,6 @@ class ZnUpscalerTrainingCropsTest(unittest.TestCase):
         data.output_map = center_crop(output, 12).detach()
         for name in (
             "generator_loss", "generator_adversarial_loss", "generator_hyperplane_loss",
-            "log_pixel_step",
             "raw_output", "real_normalized", "critic_loss",
             "generator_parent_mean_mse", "generator_parent_mean_loss", "generator_parent_mean_contribution",
             "critic_adversarial_loss", "critic_center_loss", "critic_l1_loss", "critic_interpolation_loss",

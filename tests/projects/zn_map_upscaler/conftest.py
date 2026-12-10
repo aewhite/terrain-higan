@@ -20,6 +20,7 @@ def write_calibration():
             ranges=PatchValueRanges(elevation, bounds, bounds, bounds, bounds),
             sin_cos=SinCosCalibration(log_pixel_step=None, high_frequency=2.5, nonzero_step_count=4),
             residual_geometric_mean=0.125,
+            cardinal_difference_asinh_divisor=0.2,
         )
         save_patch_calibration(calibration, stats_dir=config.analysis_dir)
         return calibration

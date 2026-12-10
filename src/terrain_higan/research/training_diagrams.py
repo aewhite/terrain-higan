@@ -149,13 +149,16 @@ def _z0_flow(diagram, cfg):
     diagram.box("noise", "Spatial Gaussian noise", "artifact")
     diagram.box("generator", "Valid convolutions and stats-derived clipping\nCrop generated fields for patch scoring", "model")
     diagram.box("comparison", "Calibrated patch structure and patch mean\nShared real and generated critic forward")
+    diagram.box("elevation", "Sort uniform pixel samples\nETOPO candidates and generated fields")
     diagram.box("generator_loss", "Generator update\nELU adversarial, sorted hyperplanes,\nand sorted pixel-elevation loss", "loss")
     diagram.box("critic_loss", _critic_label(cfg), "loss")
     diagram.box("output", "Export generator weights and graphs\nMaterialize maps/z0", "artifact")
     for source, target in (
         (shards, "real"), (pdf, "real"), ("normalization", "real"), ("noise", "generator"),
         ("real", "comparison"), ("generator", "comparison"),
-        ("comparison", "generator_loss"), ("comparison", "critic_loss"), ("generator_loss", "output"),
+        (shards, "elevation"), ("normalization", "elevation"), ("generator", "elevation"),
+        ("comparison", "generator_loss"), ("comparison", "critic_loss"),
+        ("elevation", "generator_loss"), ("generator_loss", "output"),
     ):
         diagram.connect(source, target)
 
@@ -169,7 +172,7 @@ def _upscaler_flow(diagram, cfg):
     source_maps = _input_with_prefix(diagram, "maps_")
     refiner = _input_with_prefix(diagram, "main_refiner_" if cfg.uses_main_refiner else "etopo_refiner_")
     diagram.box("parents", "Crop predecessor maps in z0 units\nSelect by fitted parent-mean PDF")
-    diagram.box("generator", "2× bilinear baseline, elevation sin/cos and noise\n"
+    diagram.box("generator", "2× bilinear baseline, calibrated cardinal differences and noise\n"
                              "Convolutions predict a calibrated sinh residual", "model")
     diagram.box("reference", f"{cfg.patch_size}×{cfg.patch_size} reference patches")
     diagram.box("comparison", "Mean-center and apply calibrated asinh\nCritic also sees the original mean")

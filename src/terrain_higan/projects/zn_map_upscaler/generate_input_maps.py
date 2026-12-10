@@ -96,9 +96,10 @@ def generate_maps(
     output_dir.mkdir(parents=True, exist_ok=True)
     remaining_samples = total_samples - existing_samples
     batch_number = _next_batch_number(output_dir)
-    input_size = (map_size + UPSCALER_SHRINK + 1) // 2
+    # Retain at least one fine output pixel of context per side around a crop.
+    input_size = (map_size + UPSCALER_SHRINK + 2 + 1) // 2
     # Match the source parity so centered input/output crops retain their pixel phase.
-    input_size += (map_size - input_size) % 2
+    input_size = min(map_size, input_size + (map_size - input_size) % 2)
     with torch.inference_mode():
         progress_bar = _make_progress_bar(level_name, remaining_samples, progress)
         generated_samples = 0

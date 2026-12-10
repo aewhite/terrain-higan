@@ -11,8 +11,6 @@ and shared z0 stats first. The zoom determines the reference source.
 | z15–z20 | Frozen z14 main refiner, applied to predecessor-map crops. |
 
 Map and model artifacts for z11–z20 use the names `z11s` through `z20s`.
-At z4–z10, the default interpolation loss also requires the matching stochastic
-refiner.
 
 ```sh
 python -m terrain_higan.projects.zn_map_upscaler.train --z-level 1 --device cuda:0
@@ -32,14 +30,17 @@ Set the complete architecture on `ZnUpscalerConfig.model_layer_specs` in `config
 model_layer_specs = "c128/k5 c128/k3/d2 c64/k5 c32/k3 c16/k1 c4/k1 c1/k1"
 ```
 
-The six input features are the bilinear elevation, four sin/cos features
-computed from that elevation, and one noise value per fine pixel. The four
-packed noise channels unpack into the four child positions of each parent
-cell. Trimming the outermost fine pixel on each edge keeps bilinear tile-edge
-samples out of the network. Before each convolution after the first, the
-original six features are center-cropped and concatenated with the activations.
+The six input features are the bilinear elevation, four signed `neighbor − center`
+differences (north, east, south, west), and one noise value per fine
+pixel. A fixed, unpadded 3×3 convolution produces the four differences and
+drops the outermost fine pixel on each edge from the feature centers. The four
+packed noise channels unpack into the four child positions of each parent cell.
+Cardinal differences at those centers can still read the edge-padded bilinear
+samples, so independently cropped inputs can differ at the outermost output
+pixel. Before each convolution after the first, the original six features are
+center-cropped and concatenated with the activations.
 
-The first four convolutions use 5×5, 3×3, 5×5, and 3×3 kernels with dilations
+The first four learned convolutions use 5×5, 3×3, 5×5, and 3×3 kernels with dilations
 1, 2, 1, and 1. They reduce a 15×15 window to one pixel. Three 1×1 convolutions
 then produce one residual value per pixel. Hidden layers use LeakyReLU and the final
 convolution is linear. The output size stays `(2H-16) x (2W-16)`. Custom
@@ -47,16 +48,20 @@ convolution is linear. The output size stays `(2H-16) x (2W-16)`. Custom
 in addition to the one-pixel border trim on each side.
 
 The layer spec and loss weights are saved in `training_config.json`. The
-fine-grid architecture requires new weights.
+cardinal features require newly trained upscaler weights.
 
-Training loads `<data>/stats/zN/calibration.json`. At z1–z10, a missing file
-or residual geometric mean triggers a fit from the level's ETOPO shards.
+Training loads `<data>/stats/zN/calibration.json`. At z1–z10, a missing file,
+residual geometric mean, or cardinal difference asinh divisor triggers a fit
+from the level's ETOPO shards.
 At z11–z20, training fits calibration from unblurred main refiner outputs
 sampled from the current predecessor maps.
-The high sin/cos frequency comes from
-the JSON in cycles per globally normalized elevation unit. The low frequency
-is one eighth of it. The checkpoint embeds the frequency for inference and
-exports.
+The feature transform is `asinh(difference / cardinal_difference_asinh_divisor)`
+in shared z0-normalized elevation units. It preserves the sign and compresses
+large differences logarithmically. Calibration 2×2-average-pools up to 32,768
+unjittered target patches, interpolates 2×, and fits the divisor for unit
+population standard deviation over the valid horizontal and vertical edges,
+including zeros. Each edge contributes two opposite signed differences.
+The checkpoint embeds the divisor for inference and exports.
 
 The trainer rebuilds the input-map PDF from the predecessor pool, samples metric
 crops with their convolution context, and performs the existing capped inverse-PDF
@@ -90,9 +95,10 @@ residuals using `sinh(raw / vs) / vh` from the regular residual fit. Its
 objective combines adversarial ELU, sorted hyperplane MSE, and the aligned
 parent-mean loss.
 
-The upscaler adds a critic loss using the frozen stochastic patch refiner.
-The default weight is zero at z1–z3 and 1.0 at z4–z20. Set `--critic-interpolation-loss-weight 0` to disable it. The
-refiner takes the 2×2-pooled generated patch and returns a refinement with the
+Critic interpolation defaults to a weight of zero at every zoom. Set
+`--critic-interpolation-loss-weight` to a positive value to enable it. At
+z1–z10, interpolation uses the matching stochastic patch refiner by default.
+The refiner takes the 2×2-pooled generated patch and returns a refinement with the
 same block means. Its nine noise channels reuse the upscaler's noise from the
 same forward pass. The four patch-aligned values occupy the corners of each
 3×3 noise group, and distinct values from the surrounding noise fill the other
@@ -157,10 +163,12 @@ These measurements are diagnostics. The trainer reads no DCT projection file.
 
 ## Reconstruction and parent means
 
-The generator clips its residuals to the calibration's regular residual range
-before adding the bilinear parent baseline. It clips the combined elevation
-to the calibration's global elevation range. Saturated values pass gradients
-that move predictions toward the calibrated interval.
+The generator maps the calibrated residual bounds into the decoder's input
+space and clips before applying `sinh`. This evaluates the inward gradient at
+the clipping boundary. The decoded residual is added to the bilinear parent
+baseline and the combined elevation is clipped to the calibrated elevation
+range. Training checks raw activations, losses, and parameter gradients for
+nonfinite values before applying either optimizer update.
 
 The parent-mean loss compares each aligned 2×2 child block with its input parent
 across the full metric window. For a 10×10 critic patch, the loss covers the

@@ -11,6 +11,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
+from terrain_higan.dataset_stats import load_elevation_normalization
 from terrain_higan.etopo.dataloader import DEFAULT_ETOPO_BASE_DIR, _discover_shards, iter_raw_patch_batches
 from terrain_higan.etopo.normalization import (
     apply_sin_cos_filters_at_frequencies,
@@ -21,6 +22,7 @@ from terrain_higan.models.zn_training_constants import PATCH_SIZES
 from terrain_higan.paths import DEFAULT_DATA_DIR, DEFAULT_FABDEM_BASE_DIR
 from terrain_higan.training.patch_calibration import (
     ASINH_TARGET_PEAK,
+    CARDINAL_SAMPLE_SIZE,
     DEFAULT_BATCH_SIZE,
     DEFAULT_SAMPLE_SIZE,
     NOISE_SEED,
@@ -29,6 +31,8 @@ from terrain_higan.training.patch_calibration import (
     SinCosCalibration,
     SinCosStepStats,
     add_patch_noise,
+    cardinal_edge_magnitudes,
+    fit_cardinal_asinh_divisor,
     fit_patch_asinh,
     iter_patch_components,
     pooled_patch_std,
@@ -43,6 +47,7 @@ ANALYSIS_Z_LEVELS = range(15)
 DEFAULT_OUTPUT_DIR = DEFAULT_DATA_DIR / "analysis"
 DEFAULT_GRID_SIZE = 4096
 HISTOGRAM_CHUNK_VALUES = 4_194_304
+CARDINAL_FEATURE_BINS = np.linspace(-5, 5, 152)
 ELEVATION_BINS = np.linspace(-8, 8, 257)
 RESIDUAL_BINS = np.concatenate(
     (-np.geomspace(1e3, 1e-8, 140), [0.0], np.geomspace(1e-8, 1e3, 140))
@@ -89,6 +94,25 @@ class PatchComponentAnalysis:
 
 
 @dataclass
+class CardinalDifferenceFit:
+    divisor: float
+    stddev: float
+    percentiles: tuple[float, ...]
+    histogram: Histogram
+
+
+@dataclass
+class CardinalDifferenceAnalysis:
+    patch_count: int
+    edge_count: int
+    zero_count: int
+    raw_histogram: Histogram | None = None
+    percentiles: tuple[float, ...] = ()
+    linear: CardinalDifferenceFit | None = None
+    asinh: CardinalDifferenceFit | None = None
+
+
+@dataclass
 class SampleStats:
     sample_count: int
     patch_means: PatchMeanAnalysis
@@ -106,6 +130,7 @@ class LevelStats:
     dataset: PatchStats = field(default_factory=PatchStats)
     sample: SampleStats | None = None
     sin_cos: SinCosCalibration | None = None
+    cardinal_differences: CardinalDifferenceAnalysis | None = None
 
 
 @dataclass
@@ -166,6 +191,41 @@ def _analyze_patch_components(patches: torch.Tensor) -> PatchComponentAnalysis:
                 fit = analysis.fit
                 analysis.histogram.update(fit.transform(values).clamp(-fit.peak, fit.peak))
     return PatchComponentAnalysis(structure_analysis, residual_analysis, si_structure, si_residual_analysis)
+
+
+def _analyze_cardinal_differences(patches: torch.Tensor) -> CardinalDifferenceAnalysis:
+    magnitudes = cardinal_edge_magnitudes(patches, load_elevation_normalization().std_m)
+    nonzero = magnitudes[magnitudes > 0]
+    edge_count = magnitudes.numel()
+    zero_count = edge_count - nonzero.numel()
+    result = CardinalDifferenceAnalysis(len(patches), edge_count, zero_count)
+    asinh_divisor = fit_cardinal_asinh_divisor(magnitudes)
+    if asinh_divisor is None:
+        return result
+
+    percentiles = torch.quantile(nonzero, nonzero.new_tensor((0.5, 0.95, 0.99)), interpolation="nearest")
+    result.percentiles = tuple(percentiles.tolist())
+    low, high = (value.item() for value in torch.aminmax(nonzero))
+    decade = math.floor(math.log10(low))
+    raw_bins = np.logspace(decade, max(decade + 1, math.ceil(math.log10(high))), 101)
+    result.raw_histogram = Histogram.empty(raw_bins)
+    result.raw_histogram.update(nonzero)
+
+    linear_divisor = magnitudes.square().mean().sqrt().item()
+    nonzero_fraction = nonzero.numel() / edge_count
+    fits = []
+    for divisor, values, quantiles in (
+        (linear_divisor, nonzero / linear_divisor, percentiles / linear_divisor),
+        (asinh_divisor, (nonzero / asinh_divisor).asinh(), (percentiles / asinh_divisor).asinh()),
+    ):
+        histogram = Histogram.empty(CARDINAL_FEATURE_BINS)
+        histogram.update(values)
+        histogram.update(-values)
+        histogram.counts[len(histogram.counts) // 2] += 2 * zero_count
+        stddev = math.sqrt(values.square().mean().item() * nonzero_fraction)
+        fits.append(CardinalDifferenceFit(divisor, stddev, tuple(quantiles.tolist()), histogram))
+    result.linear, result.asinh = fits
+    return result
 
 
 def _analyze_sample(patches: torch.Tensor, z_level: int) -> SampleStats:
@@ -231,6 +291,8 @@ def analyze_patches(
         generator = torch.Generator(device=device).manual_seed(NOISE_SEED + z)
         sin_cos_stats = SinCosStepStats(device) if z else None
         sample_batches = []
+        cardinal_batches = []
+        cardinal_limit = min(sample_size, CARDINAL_SAMPLE_SIZE) if z else 0
         sampled_count = 0
         print(f"Scanning z{z} ({size}x{size})...", flush=True)
         for batch_index, raw in enumerate(batches):
@@ -240,6 +302,8 @@ def analyze_patches(
             if sampled_count < sample_size:
                 sample = patches[:sample_size - sampled_count].cpu().clone()
                 sample_batches.append(sample)
+                if sampled_count < cardinal_limit:
+                    cardinal_batches.append(raw[:cardinal_limit - sampled_count].to(device="cpu", copy=True))
                 sampled_count += len(sample)
             _update_patch_stats(level.dataset, patches, raw, raw_patches=noisy_raw, sin_cos_stats=sin_cos_stats)
             if (batch_index + 1) % 128 == 0:
@@ -252,6 +316,10 @@ def analyze_patches(
         sample = torch.cat(sample_batches).to(device)
         del sample_batches
         level.sample = _analyze_sample(sample, z)
+        del sample
+        if cardinal_batches:
+            level.cardinal_differences = _analyze_cardinal_differences(torch.cat(cardinal_batches).to(device))
+            del cardinal_batches
         if sin_cos_stats is not None:
             level.sin_cos = sin_cos_stats.calibration()
         print(
@@ -260,7 +328,6 @@ def analyze_patches(
             flush=True,
         )
         levels.append(level)
-        del sample
     results = AnalysisResults({
         "base_dir": str(base_dir if base_dir is not None else DEFAULT_ETOPO_BASE_DIR),
         "source_dirs": list(dict.fromkeys(str(roots[z]) for z in selected)),
@@ -326,6 +393,52 @@ def _draw_asinh_chart(axis, analysis: AsinhAnalysis | None, *, component: str) -
     axis.set_title(f"{component} asinh fit\nvs = {fit.vs:.9g}, vh = {fit.vh:.9g}, peak = {fit.peak:.9g}")
 
 
+def _draw_cardinal_histogram(axis, histogram: Histogram) -> None:
+    percentages = 100 * histogram.counts / histogram.counts.sum()
+    axis.stairs(np.where(percentages > 0, percentages, np.nan), histogram.edges, color="#206e82", baseline=None)
+    axis.set(xlim=(histogram.edges[0], histogram.edges[-1]), yscale="log")
+    axis.grid(alpha=0.2)
+
+
+def _draw_cardinal_charts(axes, analysis: CardinalDifferenceAnalysis) -> None:
+    raw_axis, linear_axis, asinh_axis, summary = axes
+    raw_axis.set(title="Bilinear cardinal step magnitudes", xlabel="|Difference| (normalized elevation)",
+                 ylabel="Nonzero edges per bin (%)", xscale="log")
+    summary.set_title("Bilinear cardinal difference sample")
+    summary.axis("off")
+    summary.text(0, 0.93, f"{analysis.patch_count:,} unjittered patches · {analysis.edge_count:,} edges\n"
+                 f"{analysis.zero_count / analysis.edge_count:.2%} zero steps · |d| percentiles among nonzero steps",
+                 transform=summary.transAxes, va="top", fontsize=9)
+    asinh_axis.sharey(linear_axis)
+    for axis, name, formula, fit in (
+        (linear_axis, "Linear", "d / s", analysis.linear),
+        (asinh_axis, "Asinh", "asinh(d / s)", analysis.asinh),
+    ):
+        axis.set(title=f"Cardinal differences · {name}", xlabel=formula, ylabel="Signed differences per bin (%)",
+                 xlim=(CARDINAL_FEATURE_BINS[0], CARDINAL_FEATURE_BINS[-1]))
+        if fit is not None:
+            histogram = fit.histogram
+            _draw_cardinal_histogram(axis, histogram)
+            outside = (histogram.below_range + histogram.above_range) / histogram.counts.sum()
+            axis.set_title(f"Cardinal differences · {name}\ns = {fit.divisor:.4g}, std = {fit.stddev:.4g}", fontsize=10)
+            axis.text(0.02, 0.95, f"{outside:.2%} beyond ±5, included in end bins",
+                      transform=axis.transAxes, va="top", fontsize=8)
+    if analysis.raw_histogram is None:
+        for axis in (raw_axis, linear_axis, asinh_axis):
+            axis.text(0.5, 0.5, "All sampled steps are zero", transform=axis.transAxes, ha="center")
+        return
+
+    _draw_cardinal_histogram(raw_axis, analysis.raw_histogram)
+    table = summary.table(
+        colLabels=["Scale", "P50", "P95", "P99"], cellLoc="right", bbox=[0, 0.17, 1, 0.52],
+        cellText=[[label, *(f"{value:.4g}" for value in percentiles)] for label, percentiles in (
+            ("Raw", analysis.percentiles), ("Linear", analysis.linear.percentiles), ("Asinh", analysis.asinh.percentiles),
+        )],
+    )
+    table.auto_set_font_size(False)
+    table.set_fontsize(9)
+
+
 def _draw_sin_cos_curve(axis, frequency: float | None) -> None:
     axis.set(title="High-frequency sin/cos", xlabel="Globally normalized elevation", ylabel="Feature value")
     if frequency is None:
@@ -377,6 +490,9 @@ def write_level_charts(level: LevelStats):
         charts.append((stats.training_residuals, "Training residuals (full scan)", "Target minus nearest parent"))
     components = sample.components
     panel_count = 2 * len(charts) + (4 if components else 0)
+    cardinal = level.cardinal_differences
+    if cardinal is not None:
+        panel_count += 4
     frequency = level.sin_cos.high_frequency if level.sin_cos else None
     examples = sample.example_patches if frequency is not None else ()
     distribution_rows = math.ceil((panel_count + int(level.sin_cos is not None)) / 4)
@@ -418,6 +534,8 @@ def write_level_charts(level: LevelStats):
             ylabel="Observations per bin (%)",
         )
         _draw_linear_histogram(si_axis, si_structure.histogram)
+    if cardinal is not None:
+        _draw_cardinal_charts(axes.flat[panel_count - 4:panel_count], cardinal)
     if level.sin_cos is not None:
         _draw_sin_cos_curve(axes.flat[panel_count], frequency)
         panel_count += 1

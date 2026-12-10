@@ -34,13 +34,15 @@ class ZnUpscalerExportTest(unittest.TestCase):
                 config = ZnUpscalerConfig(z_level=z_level, model_dir=Path(directory))
                 model = ZnUpscalerModel(layer_specs=layer_specs, calibration=TEST_UPSCALER_CALIBRATION)
                 with torch.no_grad():
-                    model.log_pixel_step.fill_(-2.0)
+                    model.cardinal_difference_asinh_divisor.fill_(0.2)
                     model.residual_clipper.min_x.fill_(-0.1)
                     model.residual_clipper.max_x.fill_(0.1)
                     model.global_clipper.min_x.fill_(-0.05)
                     model.global_clipper.max_x.fill_(0.05)
                     model.output_response.vs.fill_(0.7)
                     model.output_response.vh.fill_(2.5)
+                    if z_level == 11:
+                        model._network[-1].bias.fill_(1000.0)
                 for parameter in model.parameters():
                     parameter.grad = torch.full_like(parameter, 0.01)
                 original = {name: tensor.detach().clone() for name, tensor in model.state_dict().items()}
@@ -77,11 +79,14 @@ class ZnUpscalerExportTest(unittest.TestCase):
                 loaded = load_zn_map_upscaler(paths[0])
                 portable = load_upscaler(paths[0])
                 self.assertEqual(upscaler_layers(loaded), upscaler_layers(model))
-                torch.testing.assert_close(loaded.log_pixel_step, model.log_pixel_step)
+                torch.testing.assert_close(loaded.cardinal_difference_asinh_divisor, model.cardinal_difference_asinh_divisor)
                 self.assertFalse(loaded.training)
                 exported = torch.export.load(paths[1]).module()
                 graph = onnx.load(paths[2])
                 onnx.checker.check_model(graph)
+                difference_weights = {value.name for value in graph.graph.initializer if tuple(value.dims) == (4, 1, 3, 3)}
+                self.assertTrue(any(node.op_type == "Conv" and node.input[1] in difference_weights
+                                    for node in graph.graph.node))
                 self.assertEqual([value.name for value in graph.graph.input], ["input_map", "noise"])
                 self.assertEqual([value.name for value in graph.graph.output], ["elevation_normalized"])
                 for first, second in zip(graph.graph.input[0].type.tensor_type.shape.dim, graph.graph.input[1].type.tensor_type.shape.dim):

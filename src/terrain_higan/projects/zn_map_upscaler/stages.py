@@ -12,10 +12,7 @@ from torch.utils.tensorboard import SummaryWriter
 
 from terrain_higan.etopo.sampling import select_pdf_weighted_values
 from terrain_higan.etopo.dct_scaling import MAGNITUDE_FLOOR, dct_basis
-from terrain_higan.etopo.normalization import (
-    apply_sin_cos_filters_at_frequencies,
-    denormalize_elevation,
-)
+from terrain_higan.etopo.normalization import denormalize_elevation
 from terrain_higan.inference.units import meters_per_pixel
 from terrain_higan.projects.z0_generator.config import GENERATOR_SHRINK
 from terrain_higan.projects.z0_generator.export import EXPORT_MINIMUM_INPUT_SIZE
@@ -31,9 +28,9 @@ from terrain_higan.projects.zn_map_upscaler.geometry import center_crop
 from terrain_higan.projects.zn_map_upscaler.models import (
     _CONVOLUTION_SHRINK,
     UNIT_FIT,
+    CardinalDifferences,
     ZnUpscalerModel,
     ZnPatchCritic,
-    upscaler_sin_cos_frequencies,
 )
 from terrain_higan.projects.zn_map_upscaler.save import load_zn_map_upscaler
 from terrain_higan.projects.zn_map_upscaler.profiling import profile_range
@@ -85,7 +82,7 @@ class ZnUpscalerStepData:
     critic_l1_loss: torch.Tensor = field(init=False)
     critic_interpolation_loss: torch.Tensor = field(init=False)
     raw_output: torch.Tensor = field(init=False)
-    log_pixel_step: torch.Tensor = field(init=False)
+    cardinal_difference_asinh_divisor: torch.Tensor = field(init=False)
     generator_parent_mean_mse: torch.Tensor = field(init=False)
     generator_parent_mean_loss: torch.Tensor = field(init=False)
     generator_parent_mean_contribution: torch.Tensor = field(init=False)
@@ -413,18 +410,21 @@ def render_preview_tiled(
     scale = 1 if noise is None else 2
     shrink = GENERATOR_SHRINK if noise is None else _CONVOLUTION_SHRINK
     minimum_input_size = EXPORT_MINIMUM_INPUT_SIZE if noise is None else shrink // scale + 1
-    height, width = (scale * size - shrink for size in input_map.shape[-2:])
+    # Interior upscaler tiles need a parent neighbor beyond the usual convolution context.
+    context = int(noise is not None)
+    input_height, input_width = input_map.shape[-2:]
+    height, width = scale * input_height - shrink, scale * input_width - shrink
     output = input_map.new_empty((input_map.shape[0], 1, height, width))
     for row in range(0, height, 64):
         row_end = min(row + 64, height)
-        input_row_end = (row_end + shrink) // scale
-        input_row_start = min(row // scale, input_row_end - minimum_input_size)
+        input_row_end = min(input_height, (row_end + shrink) // scale + context)
+        input_row_start = min(max(0, row // scale - context), input_row_end - minimum_input_size)
         input_rows = slice(input_row_start, input_row_end)
         tile_row_start = row - scale * input_row_start
         for column in range(0, width, 64):
             column_end = min(column + 64, width)
-            input_column_end = (column_end + shrink) // scale
-            input_column_start = min(column // scale, input_column_end - minimum_input_size)
+            input_column_end = min(input_width, (column_end + shrink) // scale + context)
+            input_column_start = min(max(0, column // scale - context), input_column_end - minimum_input_size)
             input_columns = slice(input_column_start, input_column_end)
             tile_column_start = column - scale * input_column_start
             tile_input = input_map[..., input_rows, input_columns]
@@ -608,8 +608,6 @@ class ZnUpscalerTrainStage:
             hyperplane = sorted_hyperplane_loss(generated_probes, real_probes)
             generator_loss = (adversarial + self._hyperplane_loss_weight * hyperplane
                               + parent_contribution)
-        if self._checkpoint is not None:
-            self._checkpoint.consider(context.step_number, parent_mse)
         interpolation = critic_loss.new_zeros(())
         if self._critic_interpolation_loss_weight:
             with profile_range("train/critic_interpolation"):
@@ -624,6 +622,16 @@ class ZnUpscalerTrainStage:
             model_gradients = torch.autograd.grad(generator_loss, self._model_parameters, retain_graph=True)
         with profile_range("train/critic_gradients"):
             critic_gradients = torch.autograd.grad(critic_loss, self._critic_parameters)
+        with profile_range("train/check_finite"):
+            gradient_maximum = torch.nn.utils.get_total_norm(model_gradients + critic_gradients, norm_type=math.inf)
+            checks = torch.stack((raw.detach().abs().amax(), generator_loss.detach(),
+                                  critic_loss.detach(), gradient_maximum)).isfinite()
+            if not checks.all().item():
+                names = ("raw residual activations", "generator loss", "critic loss", "parameter gradients")
+                bad = ", ".join(name for name, finite in zip(names, checks.tolist()) if not finite)
+                raise FloatingPointError(f"Step {context.step_number}: nonfinite {bad} before optimizer updates")
+        if self._checkpoint is not None:
+            self._checkpoint.consider(context.step_number, parent_mse)
         with profile_range("train/assign_gradients"):
             assign_gradients(self._model_parameters, model_gradients)
             assign_gradients(self._critic_parameters, critic_gradients)
@@ -635,7 +643,7 @@ class ZnUpscalerTrainStage:
             self._critic_optimizer.zero_grad(set_to_none=True)
 
         data.denormalized_residuals, data.output_map = metric_outputs.detach().split(1, dim=1)
-        data.log_pixel_step = self._model.log_pixel_step.detach().clone()
+        data.cardinal_difference_asinh_divisor = self._model.cardinal_difference_asinh_divisor.detach().clone()
         for name, value in (
             ("denormalized_residual_patches", residual_patches), ("real_patches", real_patches),
             ("generated_patches", generated_patches),
@@ -668,6 +676,7 @@ class ZnUpscalerTensorBoardStage:
         self._log_every_steps = log_every_steps
         self._image_every_steps = image_every_steps
         self._critic_extreme_patch_count = critic_extreme_patch_count
+        self._cardinal_differences = CardinalDifferences()
         self._dct_basis = torch.from_numpy(dct_basis(dct_patch_size)) if dct_patch_size is not None else None
 
     def run(self, context: TrainingContext[ZnUpscalerStepData]) -> None:
@@ -780,35 +789,20 @@ class ZnUpscalerTensorBoardStage:
                 step_number,
             )
 
-        frequencies = upscaler_sin_cos_frequencies(step_data.log_pixel_step)
-        output_map_high_pass, output_map_low_pass = calculate_sincos_filters(
-            step_data.output_map[:16], frequencies,
-        )
-        output_features = (
-            ("images/output_map_high_pass_features", output_map_high_pass),
-            ("images/output_map_low_pass_features", output_map_low_pass),
-        )
-        for tag, features in output_features:
-            self._writer.add_image(
-                tag,
-                _make_logging_rgb_image_grid(features, max_images=16, upscale_factor=2).cpu(),
-                step_number,
-            )
-
-        input_map_high_pass, input_map_low_pass = calculate_sincos_filters(
-            step_data.input_map[:16],
-            frequencies,
-        )
-        input_features = (
-            ("images/input_map_high_pass_features", input_map_high_pass),
-            ("images/input_map_low_pass_features", input_map_low_pass),
-        )
-        for tag, features in input_features:
-            self._writer.add_image(
-                tag,
-                _make_logging_rgb_image_grid(features, max_images=16, upscale_factor=4).cpu(),
-                step_number,
-            )
+        fine_input = F.interpolate(step_data.input_map[:16], scale_factor=2, mode="bilinear", align_corners=False)
+        self._cardinal_differences.to(fine_input)
+        for name, grid in (("input_map", fine_input), ("output_map", step_data.output_map[:16])):
+            center = grid[..., 1:-1, 1:-1]
+            differences = (self._cardinal_differences(grid) / step_data.cardinal_difference_asinh_divisor).asinh()
+            north, east, south, west = ((differences.clamp(-1, 1) + 1) / 2).split(1, dim=1)
+            height = _display_height(center)
+            for directions, first, second in (("north_south", north, south), ("east_west", east, west)):
+                features = torch.cat((height, first, second), dim=1)
+                self._writer.add_image(
+                    f"images/{name}_cardinal_{directions}",
+                    _make_logging_rgb_image_grid(features, max_images=16, upscale_factor=2).cpu(),
+                    step_number,
+                )
 
         self._writer.add_image(
             "images/real_patches",
@@ -844,23 +838,6 @@ class ZnUpscalerTensorBoardStage:
                     make_scored_patch_grid(patches[indices], selected_scores),
                     step_number,
                 )
-
-
-def calculate_sincos_filters(
-        normalized_height: torch.Tensor,
-        frequencies: tuple[torch.Tensor, torch.Tensor],
-) -> tuple[torch.Tensor, torch.Tensor]:
-    features = apply_sin_cos_filters_at_frequencies(normalized_height, frequencies)
-    height = _display_height(normalized_height)
-    high_pass = torch.cat(
-        (height, (features[:, 2:3] + 1.0) / 2.0, (features[:, 3:4] + 1.0) / 2.0),
-        dim=1,
-    )
-    low_pass = torch.cat(
-        (height, (features[:, 0:1] + 1.0) / 2.0, (features[:, 1:2] + 1.0) / 2.0),
-        dim=1,
-    )
-    return high_pass, low_pass
 
 
 def calculate_large_map_z0_noise_size(

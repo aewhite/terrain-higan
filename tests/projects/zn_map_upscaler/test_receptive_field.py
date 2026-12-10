@@ -51,7 +51,9 @@ class UpscalerReceptiveFieldTest(unittest.TestCase):
                                 output[0, channel, row, column], (parents, noise), retain_graph=True,
                             )
                             parent_support = torch.zeros_like(parents, dtype=torch.bool)
-                            parent_support[..., row // 2:row // 2 + 9, column // 2:column // 2 + 9] = True
+                            top, left = (row - 1) // 2, (column - 1) // 2
+                            parent_support[..., top:top + 10, left:left + 10] = True
+                            parent_support[..., top + 9 * (row % 2), left + 9 * (column % 2)] = False
                             self.assertTrue(torch.equal(parent_gradient != 0, parent_support))
                             fine_support = torch.zeros(1, 1, 30, 34, dtype=torch.uint8)
                             fine_support[..., row + 1:row + 16, column + 1:column + 16] = 1
@@ -67,7 +69,8 @@ class UpscalerReceptiveFieldTest(unittest.TestCase):
                 for row in (2, 3):
                     for column in (4, 5):
                         parent_support = torch.zeros_like(parents, dtype=torch.bool)
-                        parent_support[..., row // 2:row // 2 + 9, column // 2:column // 2 + 9] = True
+                        top, left = (row - 1) // 2, (column - 1) // 2
+                        parent_support[..., top:top + 10, left:left + 10] = True
                         changed_parents = torch.where(parent_support, parents, 0.02)
                         changed_noise = torch.where(parent_support.expand_as(noise), noise, -0.02)
                         for change, parent_input, noise_input in (
@@ -95,4 +98,6 @@ class UpscalerReceptiveFieldTest(unittest.TestCase):
                             noise[..., row:row + 21, column:column + 23], **arguments,
                         )
                         expected = full[..., 2 * row:2 * row + 26, 2 * column:2 * column + 30]
-                        torch.testing.assert_close(patch, expected, rtol=1e-10, atol=1e-10)
+                        torch.testing.assert_close(patch[..., 1:-1, 1:-1], expected[..., 1:-1, 1:-1],
+                                                   rtol=1e-10, atol=1e-10)
+                        self.assertTrue(torch.any(patch[..., 0, :] != expected[..., 0, :]))

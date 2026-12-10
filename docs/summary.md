@@ -37,20 +37,20 @@ data/datasets/etopo2022/15s/z{zoom}/{patch_size}x{patch_size}/shard-*
 
 ### Entry Point
 
-`src/terrain_higan/main.py` configures PyTorch print/autograd settings, starts detached TensorBoard for `runs`, trains and exports z0, rebuilds its map pool, and trains the full upscaler chain.
-
-```python
-train_z0_generator()
-for z in range(1, 21):
-    train_zn_map_upscaler(ZnUpscalerConfig(z_level=z))
-```
+`src/terrain_higan/main.py` configures PyTorch, starts TensorBoard, and trains
+z0 followed by the z1–z10 upscalers. Each stage exports its model and rebuilds
+its map pool. The entry point then retrains the canonical z10 refiner on ETOPO.
+At z11 and z12, it trains the router from the new predecessor maps and FABDEM
+shards, trains the main refiner with the new router and existing FABDEM teacher,
+and trains the upscaler with that main refiner. The z11 upscaler rebuilds the
+maps used to start the z12 sequence.
 
 From z11–z20, the upscaler trains with a critic, hyperplanes, and a 2×2
 parent-mean loss. A frozen main refiner supplies unblurred reference patches
 from predecessor maps for training and per-zoom calibration. The refiner zoom
 matches the target through z14, and z15–z20 reuse z14. At z1–z10, the
-trainer selects references from ETOPO shards and uses a matching refiner
-checkpoint for the default critic interpolation loss.
+trainer selects references from ETOPO shards. Critic interpolation is off by
+default at all map upscaler zooms.
 TensorBoard startup keeps the 25 newest timestamped runs across its log root.
 
 ### ETOPO Data Loading
@@ -157,6 +157,7 @@ This is the coarse generator required before training the upscaler chain.
   - `Z0Generator`: a single odd-kernel convolution stack that concatenates center-cropped input noise before every convolution after the first. It has a 17x17 receptive field and 16-pixel shrink.
   - `PatchCritic` (project-local): an elevation-conditioned convolutional critic with unnormalized weights for `3x3` crops.
 - `train.py` builds the field generator and project-local critic on CUDA. It selects ETOPO reference patches using capped inverse-PDF weights with optional rotations and reflections (off by default).
+- The z0 elevation loss and checkpoint score compare uniform pixel samples from unweighted ETOPO candidates and the generated fields.
 - Z0 trains for at least 30,000 steps, up to a 100,000-step cap. Adjacent
   10,000-step loss windows continue training if critic total loss rises, generator
   adversarial loss falls, or elevation loss falls by at least 1% relative to the
@@ -191,18 +192,19 @@ and the exporter writes the instantiated layers into safetensors metadata for lo
 
 `ZnUpscalerModel` upsamples elevation 2× with bilinear interpolation before the
 convolutions. The fine grid has six features per pixel (elevation, its four
-sine/cosine features, and one unpacked noise value). The network trims one fine
-pixel per edge and concatenates a center crop of the six features before each
+signed cardinal differences, and one unpacked noise value). The network trims
+one fine pixel per edge and concatenates a center crop of the six features before each
 convolution after the first. The default layer spec is
 `c128/k5 c128/k3/d2 c64/k5 c32/k3 c16/k1 c4/k1 c1/k1`. These valid, stride-1
 convolutions preserve the
 `(2H - 16) × (2W - 16)` output geometry. Training previews and standalone
 inference rebuild the network from the saved layer descriptions in safetensors metadata.
 
-Upscalers learn the mean log magnitude of nonzero neighboring parent-pixel
-differences. The high sin/cos frequency gives a quarter-cycle per typical step,
-and the low frequency is one eighth of the high frequency. Checkpoints store
-the learned scalar for inference and feature previews.
+Upscalers transform signed differences with `asinh(difference / divisor)`.
+The per-zoom divisor targets unit standard deviation on valid bilinear neighbor
+pairs from pooled target patches. Checkpoints store the divisor for inference
+and feature previews. The outermost fine-grid centers can
+read edge-padded bilinear samples through their neighbor differences.
 The generator adds a sinh response to its bilinear parent baseline.
 The response uses the zoom's residual calibration.
 The raw output before ScaledSinh is trained toward zero mean and unit population
@@ -344,8 +346,10 @@ nonzero horizontal and vertical steps on each noisy 2×2-pooled grid, which
 represents the input resolution for the upscaler at the calibrated zoom.
 It saves their count, their mean log magnitude `log_pixel_step`, and
 `high_frequency = 0.25 * exp(-log_pixel_step)` in cycles per global normalized
-elevation unit. This gives a quarter-cycle per geometric-mean step, as in
-online training. `--sample-size` limits only the curve fits. The report
+elevation unit for the research plots. The `cardinal_difference_asinh_divisor`
+uses up to 32,768 unjittered patches within `--sample-size` and includes all
+valid horizontal and vertical steps after 2× bilinear interpolation of the
+pooled targets, including zero steps. The report
 command uses those fitting routines in memory. The calibration command can
 write to a different stats root with `--stats-dir`.
 
@@ -369,9 +373,8 @@ The stats record the required main refiner's checkpoint and source map directory
 ### Train the Generator and Upscalers
 
 Prepare shared z0 stats, each target zoom's patch-mean PDF, and the predecessor
-map pool. Z4–z10 also require a matching stochastic refiner for default
-interpolation. Z1–z3 default it to off. Z11–z14 require the matching main
-refiner, and z15–z20 require the main z14 refiner.
+map pool. Z11–z14 use the matching main refiner for reference patches. Z15–z20
+use the main z14 refiner.
 
 ```bash
 python -m terrain_higan.projects.z0_generator.train
@@ -438,12 +441,12 @@ Before training begins, `train_zn_map_upscaler()` rebuilds the z(n) input-map
 PDF from the existing z(n-1) materialized map pool. After the model is saved, it
 closes the loaders and writer and releases training state before rebuilding the
 current z(n) map pool from that checkpoint for the next level. Materialization
-crops parent maps and noise to the context needed by the saved output: 24×24
-inputs for 32×32 maps. Centered crops preserve pixel phase and the full noise
-draw, so saved maps and random-number progression match full-context inference.
+crops parent maps and noise to the context needed by the saved output: 26×26
+inputs for 32×32 maps. The extra context preserves the cardinal differences at
+the saved edges. Centered crops preserve pixel phase and the full noise draw.
 
 Map upscaler training loads the zoom's `calibration.json` for the fixed asinh
-fits, clipping bounds, residual geometric mean, and sin/cos frequency. It
+fits, clipping bounds, residual geometric mean, and cardinal difference divisor. It
 scales the aligned parent error by the residual geometric mean before squaring.
 Starting at step 50,000, a finite per-batch parent MSE saves a generator snapshot
 when it improves on the last snapshot by at least 5%, or establishes the first

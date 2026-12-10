@@ -259,8 +259,10 @@ alongside the existing inference metrics.
 
 Mobile retains 128px map display tiles, a 16 MiB terrain cache, at most four model
 sessions, and bounded dependency preparation. WebGPU runs whole inference blocks.
-Only the mobile WASM fallback splits output into 32px patches and disables CPU
-memory arenas. Its windows preserve the model halo and pixel-shuffle phase.
+The mobile WASM fallback disables CPU memory arenas and splits large outputs
+into 32px z0 or 28px upscaler patches. The smaller upscaler patches leave room
+for cardinal neighbors within the 24px parent input window. These windows
+preserve the model's pixel-shuffle phase.
 Generated mobile loaders cap the shared-memory reservation at 256 MiB for both
 the CPU and WebGPU/JSEP builds, replacing the upstream 4 GiB maximum. The loader
 transformation is checked against the pinned ONNX Runtime package.

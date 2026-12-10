@@ -41,9 +41,9 @@ IMAGE_TAGS = [
     "images/critic_real_highest", "images/critic_real_lowest",
     "images/critic_fake_highest", "images/critic_fake_lowest",
     "images/input_maps", "images/input_metric_patches", "images/output_maps",
-    "images/generated_patches", "images/output_map_high_pass_features",
-    "images/output_map_low_pass_features", "images/input_map_high_pass_features",
-    "images/input_map_low_pass_features", "images/real_patches",
+    "images/generated_patches", "images/input_map_cardinal_north_south",
+    "images/input_map_cardinal_east_west", "images/output_map_cardinal_north_south",
+    "images/output_map_cardinal_east_west", "images/real_patches",
     "images/real_patches_normalized", "images/generated_patches_normalized",
 ]
 
@@ -194,6 +194,20 @@ class ZnUpscalerTrainingTest(unittest.TestCase):
         for z_level in (1, 3, 4, 5, 11, 20):
             with self.subTest(z_level=z_level):
                 _check_training(z_level, "cpu")
+
+    def test_nonfinite_critic_gradient_stops_both_optimizers(self) -> None:
+        stage, data = _check_training(1, "cpu")
+        with (
+            stage._critic_parameters[-1].register_hook(lambda gradient: torch.full_like(gradient, torch.nan)),
+            patch.object(stage._model_optimizer, "step") as update_generator,
+            patch.object(stage._critic_optimizer, "step") as update_critic,
+            patch.object(stage._checkpoint, "consider") as checkpoint,
+        ):
+            with self.assertRaisesRegex(FloatingPointError, "Step 50001: nonfinite parameter gradients"):
+                stage.run(TrainingContext(step_number=50_001, step_data=data))
+        update_generator.assert_not_called()
+        update_critic.assert_not_called()
+        checkpoint.assert_not_called()
 
     @pytest.mark.cuda
     @unittest.skipUnless(torch.cuda.is_available(), "CUDA is unavailable")

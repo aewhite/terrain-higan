@@ -86,7 +86,7 @@ const ort = demoRequire("onnxruntime-node");
   );
   assert(released.every((file) => !file.endsWith("z7.onnx")));
   console.log(
-    "Mobile inference: bounded 32px output patches match full z0/z1/z9/z10/z11/z12/z19/z20 runs, including edges; disabled memory arenas and released LRU sessions",
+    "Mobile inference: bounded input patches match full z0/z1/z9/z10/z11/z12/z19/z20 runs, including edges; disabled memory arenas and released LRU sessions",
   );
 })().catch((e) => {
   console.error(e);

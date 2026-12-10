@@ -248,14 +248,18 @@ def test_main_trains_selected_zooms(monkeypatch, args, expected_levels, source):
     assert all(config.num_steps == 2 for config in configs)
 
 
-def test_cli_defaults_hyperplanes_to_off_with_interpolation(monkeypatch):
+def test_cli_enables_hyperplanes_with_critic_interpolation(monkeypatch):
     from terrain_higan.projects.stochastic_patch_refiner import train
 
     monkeypatch.setattr(train, "train_patch_refiner", lambda config: config)
     for source, zoom in (("etopo", 10), ("fabdem", 11), ("main", 11)):
         args = ["--z-level", str(zoom), "--source", source]
-        assert train.main(args).hyperplane_loss_weight == 0
-        assert train.main([*args, "--critic-interpolation-loss-weight", "0"]).hyperplane_loss_weight == 1
+        config = train.main(args)
+        assert config.critic_interpolation_loss_weight > 0
+        assert config.hyperplane_loss_weight > 0
+        without_interpolation = train.main([*args, "--critic-interpolation-loss-weight", "0"])
+        assert without_interpolation.hyperplane_loss_weight == config.hyperplane_loss_weight
+        assert train.main([*args, "--hyperplane-loss-weight", "0"]).hyperplane_loss_weight == 0
         assert train.main([*args, "--hyperplane-loss-weight", "0.5"]).hyperplane_loss_weight == 0.5
 
 
@@ -379,7 +383,7 @@ def test_full_shard_training_and_publication(tmp_path, monkeypatch, z_level, fai
         assert json.loads(paths["metadata"].read_text())["training_z_levels"] == [z_level]
     events = EventAccumulator(str(config.run_dir)).Reload()
     assert events.Scalars("loss/generator_hyperplane")[-1].step == 2
-    assert events.Scalars("loss/generator_hyperplane")[-1].value == 0
+    assert events.Scalars("loss/generator_hyperplane")[-1].value > 0
     assert events.Scalars("diversity/fixed_parent_rms")[-1].value > 0
     assert "images/generated_b" in events.Tags()["images"]
     assert "images/local_comparison" in events.Tags()["images"]
@@ -388,4 +392,4 @@ def test_full_shard_training_and_publication(tmp_path, monkeypatch, z_level, fai
     assert "elevations/log_std" in events.Tags()["histograms"]
     histogram_tags = events.Tags()["histograms"]
     assert not any(tag.startswith(("loss/", "hyperplanes/")) for tag in histogram_tags)
-    assert not any(tag.startswith("probes/") for tag in histogram_tags)
+    assert {"probes/0/real", "probes/0/generated"} <= set(histogram_tags)

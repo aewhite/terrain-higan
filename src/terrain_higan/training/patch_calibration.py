@@ -5,14 +5,14 @@ import argparse
 import json
 import math
 from collections.abc import Iterable, Iterator
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 import torch
 import torch.nn.functional as F
 
-from terrain_higan.dataset_stats import DEFAULT_STATS_DIR
+from terrain_higan.dataset_stats import DEFAULT_STATS_DIR, load_elevation_normalization
 from terrain_higan.etopo.dataloader import DEFAULT_ETOPO_BASE_DIR, _discover_shards, iter_raw_patch_batches
 from terrain_higan.etopo.normalization import normalize_elevation
 from terrain_higan.etopo.patch_mean_pdf import fit_patch_mean_pdf, save_patch_mean_pdf
@@ -22,6 +22,7 @@ from terrain_higan.paths import DEFAULT_FABDEM_BASE_DIR, DEFAULT_FABDEM_STATS_DI
 CALIBRATION_Z_LEVELS = range(1, 15)
 DEFAULT_SAMPLE_SIZE = 2_000_000
 DEFAULT_BATCH_SIZE = 16_384
+CARDINAL_SAMPLE_SIZE = 32_768
 NOISE_STD_M = 0.001
 NOISE_SEED = 0
 COMPONENT_CHUNK_VALUES = 4_194_304
@@ -86,6 +87,7 @@ class PatchCalibration:
     ranges: PatchValueRanges
     sin_cos: SinCosCalibration
     residual_geometric_mean: float | None = None
+    cardinal_difference_asinh_divisor: float | None = None
 
 
 def add_patch_noise(
@@ -259,7 +261,8 @@ def load_patch_calibration(z_level: int, *, stats_dir: Path = DEFAULT_STATS_DIR)
             asinh[name] = AsinhFit(**asinh[name])
     ranges = PatchValueRanges(**{name: ValueRange(**bounds) for name, bounds in document.pop("ranges").items()})
     sin_cos = SinCosCalibration(**document.pop("sin_cos"))
-    return PatchCalibration(asinh=PatchAsinhFits(**asinh), ranges=ranges, sin_cos=sin_cos, **document)
+    scalars = {field.name: document[field.name] for field in fields(PatchCalibration) if field.name in document}
+    return PatchCalibration(asinh=PatchAsinhFits(**asinh), ranges=ranges, sin_cos=sin_cos, **scalars)
 
 
 def _patch_batch_bounds(
@@ -297,6 +300,40 @@ class SinCosStepStats:
         return SinCosCalibration(log_step.item(), high_frequency.item(), count)
 
 
+def bilinear_cardinal_steps(parent: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return differences along each unique edge between valid bilinear samples."""
+    # Interpolate relative elevations so a constant patch stays exactly zero.
+    parent = parent - parent[..., :1, :1]
+    fine = F.interpolate(parent, scale_factor=2, mode="bilinear", align_corners=False)[..., 1:-1, 1:-1]
+    return fine[..., 1:] - fine[..., :-1], fine[..., 1:, :] - fine[..., :-1, :]
+
+
+def cardinal_edge_magnitudes(patches: torch.Tensor, elevation_scale: float) -> torch.Tensor:
+    """Read each valid bilinear edge once, in z0-normalized elevation units."""
+    dx, dy = bilinear_cardinal_steps(F.avg_pool2d(patches.double(), 2))
+    return torch.cat((dx.flatten(), dy.flatten())).abs_().div_(elevation_scale)
+
+
+def fit_cardinal_asinh_divisor(magnitudes: torch.Tensor) -> float | None:
+    """Fit unit population std for signed pairs, including zero edges."""
+    nonzero = magnitudes[magnitudes > 0]
+    if not nonzero.numel():
+        return None
+
+    nonzero_fraction = nonzero.numel() / magnitudes.numel()
+    # Keep the divisor usable by the float32 feature transform for very sparse samples.
+    minimum = math.log(torch.finfo(torch.float32).tiny) / 2
+    low = (nonzero.min().log() - 1 / math.sqrt(nonzero_fraction)).clamp_min(minimum)
+    high = torch.maximum(nonzero.max().log(), low)
+    for _ in range(40):
+        middle = (low + high) / 2
+        transformed = (nonzero / middle.exp()).asinh()
+        above = transformed.square().mean() * nonzero_fraction > 1
+        low = torch.where(above, middle, low)
+        high = torch.where(above, high, middle)
+    return ((low + high) / 2).exp().item()
+
+
 @torch.inference_mode()
 def generate_patch_calibration(
     z_level: int, *, base_dir: Path | None = None, stats_dir: Path | None = None,
@@ -318,26 +355,35 @@ def generate_patch_calibration(
     patch_size = PATCH_SIZES[z_level]
     device = torch.device(device)
     noise_seed = NOISE_SEED + z_level
-    if normalized_batches is None:
+    from_shards = normalized_batches is None
+    if from_shards:
         paths = _discover_shards(base_dir, z_level, patch_size)
         generator = torch.Generator(device=device).manual_seed(noise_seed)
         noise_std_m = NOISE_STD_M
-        normalized_batches = (
-            normalize_elevation(add_patch_noise(raw.to(device), stddev=noise_std_m, generator=generator))
-            for raw in iter_raw_patch_batches(paths, patch_size, batch_size)
-        )
+        batches = iter_raw_patch_batches(paths, patch_size, batch_size)
+        cardinal_unit = load_elevation_normalization().std_m
     else:
         noise_std_m = 0.0
+        batches = normalized_batches
+        cardinal_unit = 1.0
     samples = []
     remaining = sample_size
+    cardinal_samples = []
+    cardinal_remaining = min(sample_size, CARDINAL_SAMPLE_SIZE)
     range_patch_count = 0
     minimums = torch.full((5,), math.inf, device=device, dtype=torch.float64)
     maximums = torch.full_like(minimums, -math.inf)
     sin_cos_stats = SinCosStepStats(device)
     residual_log_sum = torch.zeros((), device=device, dtype=torch.float64)
     residual_count = torch.zeros((), device=device, dtype=torch.int64)
-    for reference in normalized_batches:
+    for reference in batches:
         patches = reference.to(device=device, dtype=torch.float64)
+        if cardinal_remaining:
+            sample = patches[:cardinal_remaining].to(device="cpu", copy=True)
+            cardinal_samples.append(sample)
+            cardinal_remaining -= len(sample)
+        if from_shards:
+            patches = normalize_elevation(add_patch_noise(patches, stddev=noise_std_m, generator=generator))
         structure, residual = patch_components(patches)
         batch_minimums, batch_maximums = _patch_batch_bounds(patches, structure, residual)
         minimums = torch.minimum(minimums, batch_minimums)
@@ -361,12 +407,16 @@ def generate_patch_calibration(
         raise ValueError(f"No nonzero residuals found for z{z_level}")
     patches = torch.cat(samples)
     del samples
+    magnitudes = cardinal_edge_magnitudes(torch.cat(cardinal_samples).to(device), cardinal_unit)
+    cardinal_divisor = fit_cardinal_asinh_divisor(magnitudes)
+    del cardinal_samples, magnitudes
     ranges = PatchValueRanges(*(ValueRange(low, high) for low, high in zip(minimums.tolist(), maximums.tolist())))
     calibration = PatchCalibration(
         z_level=z_level, patch_size=patch_size, sample_count=len(patches), batch_size=batch_size,
         noise_std_m=noise_std_m, noise_seed=noise_seed, asinh=fit_patch_asinh(patches.to(device)),
         range_patch_count=range_patch_count, ranges=ranges, sin_cos=sin_cos_stats.calibration(),
         residual_geometric_mean=math.exp(residual_log_sum.item() / nonzero_count),
+        cardinal_difference_asinh_divisor=cardinal_divisor,
     )
     if save_mean_pdf:
         pdf = fit_patch_mean_pdf(patches.mean(dim=(1, 2, 3)))
@@ -381,7 +431,7 @@ def main() -> None:
     parser.add_argument("--stats-dir", type=Path)
     parser.add_argument("--save-mean-pdf", action="store_true", help="Save the sampling PDF from the fit sample")
     parser.add_argument("--sample-size", type=int, default=DEFAULT_SAMPLE_SIZE,
-                        help="Cap the asinh fit sample. Ranges, residual scale, and sin/cos use all patches.")
+                        help="Cap the asinh fit samples. Ranges, sin/cos steps, and residual scale use all patches.")
     parser.add_argument("--batch-size", type=int, default=DEFAULT_BATCH_SIZE)
     parser.add_argument("--device", default="cuda")
     path = generate_patch_calibration(**vars(parser.parse_args()))

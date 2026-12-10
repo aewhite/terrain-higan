@@ -17,6 +17,15 @@ FABDEM shards default to `<data>/datasets/fabdem/v1.2`. Use `--base-dir` for a
 custom shard root and `--fabdem-patch-size` for another even size of at least 4.
 Analysis uses the shared ETOPO z0 normalization.
 
+At z1–z14, the report compares linear and asinh scaling for cardinal differences
+on the 2× bilinear grid of each average-pooled target patch. The analysis drops
+the outermost bilinear samples before collecting neighbor pairs. It uses up to
+the first 32,768 patches per level within `--sample-size`, before adding noise.
+Both fits use all sampled edges, including zeros, and target unit population
+standard deviation over both directions of each pair. The charts show raw
+nonzero magnitudes, the two signed distributions on a shared scale, and
+P50/P95/P99 among nonzero magnitudes for each transform.
+
 ## Training diagrams
 
 On macOS, install the D2 CLI with `brew install d2`. From the configured

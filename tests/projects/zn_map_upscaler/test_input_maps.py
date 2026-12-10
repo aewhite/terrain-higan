@@ -95,7 +95,8 @@ class MapMaterializationTest(unittest.TestCase):
                 for size in observed_sizes:
                     self.assertEqual((map_size - size) % 2, 0)
                     self.assertLessEqual(size, map_size)
-                    self.assertIn(2 * size - 16, range(map_size, map_size + 4))
+                    if size < map_size:
+                        self.assertIn(2 * size - 16, range(map_size + 2, map_size + 6))
 
     def test_training_resources_are_collected_before_materialization(self) -> None:
         class TrainingResource:

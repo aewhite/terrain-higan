@@ -183,9 +183,13 @@ def _check_training(device_name: str, constant_field: bool, interpolation_weight
     real_patches = context.step_data.real_patches.clone()
     critic_forwards = []
     handle = discriminator.register_forward_hook(lambda module, inputs, output: critic_forwards.append(output.detach().clone()))
-    with patch.object(stage._probes, "refresh", wraps=stage._probes.refresh) as refresh:
+    with (patch.object(stage._probes, "refresh", wraps=stage._probes.refresh) as refresh,
+          patch.object(stage, "_compute_elevation_loss", wraps=stage._compute_elevation_loss) as elevation_loss):
         stage.run(context)
     refresh.assert_called_once()
+    elevation_loss.assert_called_once()
+    torch.testing.assert_close(elevation_loss.call_args.args[1], candidates)
+    assert elevation_loss.call_args.kwargs["sample_size"] == real_patches.numel()
     handle.remove()
     data = context.step_data
 
@@ -259,13 +263,17 @@ def make_probes(device="cpu"):
 
 
 def test_elevation_loss_preserves_sorted_distribution_formula():
-    field = torch.tensor([0., 1., 3.], requires_grad=True)
-    reference = torch.tensor([2., 0., 0.])
+    field = torch.tensor([0., 1., 99., 3.], requires_grad=True)
+    reference = torch.tensor([2., 99., 0., 0.])
     errors = torch.tensor([0., 1., 1.])
-    loss = GANTrainStage._compute_elevation_loss(field, reference)
+    permutations = (torch.tensor([2, 0, 3, 1]), torch.tensor([1, 3, 0, 2]))
+    with patch("torch.randperm", side_effect=permutations) as permute:
+        loss = GANTrainStage._compute_elevation_loss(field, reference, sample_size=3)
+    assert permute.call_count == 2
     torch.testing.assert_close(loss, errors.mean() + errors.std(unbiased=False))
     loss.backward()
     assert torch.isfinite(field.grad).all() and field.grad.abs().sum() > 0
+    assert field.grad[2].item() == 0
 
 
 def test_hyperplane_loss_reaches_field_without_constraining_its_mean():
@@ -343,8 +351,9 @@ def test_updates_isolate_critic_weights():
             generator_adversarial_loss_weight=1., generator_elevation_loss_weight=0.1,
             device=torch.device("cpu"),
         )
+        real = torch.randn(4, 1, 3, 3)
         stage.run(TrainingContext(step_number=1, step_data=Z0GeneratorStepData(
-            real_patches=torch.randn(4, 1, 3, 3),
+            candidate_patches=real, real_patches=real,
         )))
     handle.remove()
     assert forwards == [(True, True)]
@@ -518,7 +527,8 @@ def test_mean_conditioning_supplies_adversarial_gradients_to_generator_elevation
         generator_adversarial_loss_weight=1., generator_elevation_loss_weight=0.,
         generator_hyperplane_loss_weight=0., device=torch.device("cpu"),
     )
-    context = TrainingContext(step_number=1, step_data=Z0GeneratorStepData(real_patches=torch.ones(4, 1, 3, 3)))
+    real = torch.ones(4, 1, 3, 3)
+    context = TrainingContext(step_number=1, step_data=Z0GeneratorStepData(candidate_patches=real, real_patches=real))
     stage.run(context)
     assert generator.bias.item() > 0
     assert context.step_data.generated_norm_field.shape == (2, 1, 7, 7)
@@ -596,7 +606,8 @@ def test_cuda_generator_training_smoke():
         device=device,
     )
     for step in range(3):
-        data = Z0GeneratorStepData(real_patches=torch.randn(4, 1, 3, 3, device=device))
+        real = torch.randn(4, 1, 3, 3, device=device)
+        data = Z0GeneratorStepData(candidate_patches=real, real_patches=real)
         stage.run(TrainingContext(step_number=step, step_data=data))
         for loss in (data.generator_loss, data.discriminator_loss, data.critic_interpolation_loss):
             assert torch.isfinite(loss)

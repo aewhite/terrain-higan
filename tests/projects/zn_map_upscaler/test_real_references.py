@@ -12,7 +12,7 @@ from terrain_higan.dataset_stats import load_elevation_normalization
 from terrain_higan.etopo.normalization import normalize_elevation
 from terrain_higan.projects.zn_map_upscaler.config import CRITIC_LAYER_SPECS_BY_PATCH_SIZE
 from terrain_higan.training.patch_calibration import AsinhFit, load_patch_calibration
-from terrain_higan.projects.zn_map_upscaler.models import ZnPatchCritic, upscaler_sin_cos_frequencies
+from terrain_higan.projects.zn_map_upscaler.models import ZnPatchCritic
 from terrain_higan.projects.stochastic_patch_refiner.models import PatchRefiner, frozen_refinement
 from terrain_higan.projects.stochastic_patch_refiner.export import save_generator
 from terrain_higan.projects.zn_map_upscaler.config import ZnUpscalerConfig
@@ -29,7 +29,7 @@ from terrain_higan.training.real_patches import SelectRealPatchesStage
 class FieldModel(torch.nn.Module):
     def __init__(self, size):
         super().__init__()
-        self.register_buffer("log_pixel_step", torch.tensor(0.0))
+        self.register_buffer("cardinal_difference_asinh_divisor", torch.tensor(1.0))
         self.values = torch.nn.Parameter(torch.linspace(-0.1, 0.1, (size + 2)**2).reshape(1, 1, size + 2, size + 2))
 
     def forward(self, inputs, noise):
@@ -336,6 +336,7 @@ def test_artifact_dataset_and_critic_selection_follow_target_level(tmp_path, z_l
     assert config.refiner_z_level == min(z_level, 14)
     assert config.refiner_path == tmp_path / f"models/stochastic_patch_refiner/z{min(z_level, 14)}/latest/generator.pt"
     assert config.uses_main_refiner == (z_level >= 11)
+    assert config.critic_interpolation_loss_weight == 0
     assert config.critic_layer_specs == CRITIC_LAYER_SPECS_BY_PATCH_SIZE[config.patch_size]
 
 
@@ -366,20 +367,21 @@ def test_training_etopo_references_use_calibration(tmp_path, z_level, write_cali
     if z_level == 10:
         calibration_path = config.analysis_dir / "z10/calibration.json"
         old_calibration = json.loads(calibration_path.read_text())
-        del old_calibration["residual_geometric_mean"]
+        del old_calibration["cardinal_difference_asinh_divisor"]
+        old_calibration["cardinal_difference_rms"] = 0.2
         calibration_path.write_text(json.dumps(old_calibration))
     config.patch_mean_pdf_path.parent.mkdir(parents=True, exist_ok=True)
     torch.save(torch.tensor([[-1., 1.], [1., 1.]]), config.patch_mean_pdf_path)
     shard.parent.mkdir(parents=True)
     np.linspace(-3000., -1000., 4 * size * size, dtype=np.float32).tofile(shard)
 
-    log_steps_before_update = []
+    divisors_before_update = []
 
     class Inputs:
         def run(self, context):
             metric = config.input_metric_patch_size
             model = train_stage.call_args.kwargs["model"]
-            log_steps_before_update.append(model.log_pixel_step.item())
+            divisors_before_update.append(model.cardinal_difference_asinh_divisor.item())
             context.step_data.input_map = torch.zeros(2, 1, metric + 8, metric + 8)
             if context.step_number == 1:
                 context.step_data.input_map[..., 1::2] = 0.125
@@ -418,7 +420,7 @@ def test_training_etopo_references_use_calibration(tmp_path, z_level, write_cali
                                                      stats_dir=config.analysis_dir, device=torch.device("cpu"))
     else:
         generate_calibration.assert_not_called()
-    assert all(step == log_steps_before_update[0] for step in log_steps_before_update)
+    assert divisors_before_update == [pytest.approx(calibration.cardinal_difference_asinh_divisor)] * config.num_steps
     load.assert_called_once()
     assert load.call_args.kwargs["z_level"] == z_level
     assert load.call_args.kwargs["patches_per_batch"] == config.input_maps_per_batch
@@ -441,7 +443,7 @@ def test_training_etopo_references_use_calibration(tmp_path, z_level, write_cali
     model = kwargs["model"]
     assert model.output_response.vs.item() == pytest.approx(calibration.asinh.residual.vs)
     assert model.output_response.vh.item() == pytest.approx(calibration.asinh.residual.vh)
-    assert upscaler_sin_cos_frequencies(model.log_pixel_step)[1].item() == pytest.approx(calibration.sin_cos.high_frequency)
+    assert model.cardinal_difference_asinh_divisor.item() == pytest.approx(calibration.cardinal_difference_asinh_divisor)
     for optimizer in (kwargs["model_optimizer"], kwargs["critic_optimizer"]):
         for parameter in optimizer.param_groups[0]["params"]:
             assert optimizer.state[parameter]["step"].item() == 2
@@ -668,7 +670,7 @@ def test_missing_main_refiner_fails_before_calibration_even_without_interpolatio
     from terrain_higan.projects.zn_map_upscaler import train
 
     config = ZnUpscalerConfig(z_level=z_level, device="cpu", model_dir=tmp_path / "models/zn_map_upscaler",
-                              analysis_dir=tmp_path / "stats", critic_interpolation_loss_weight=0.0)
+                              analysis_dir=tmp_path / "stats")
     root = config.model_dir.parent / "stochastic_patch_refiner"
     for alternative in (root / "z10", root / f"fabdem/z{refiner_zoom}"):
         checkpoint = alternative / "latest/generator.pt"

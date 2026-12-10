@@ -91,7 +91,8 @@ def _train_and_save(config: ZnUpscalerConfig) -> None:
             calibration = load_patch_calibration(config.z_level, stats_dir=config.analysis_dir)
         except FileNotFoundError:
             calibration = None
-        if calibration is None or calibration.residual_geometric_mean is None:
+        if (calibration is None or calibration.residual_geometric_mean is None
+                or calibration.cardinal_difference_asinh_divisor is None):
             print(f"Generating patch calibration for z{config.z_level}", flush=True)
             generate_patch_calibration(config.z_level, base_dir=config.base_dir, stats_dir=config.analysis_dir, device=device)
             calibration = load_patch_calibration(config.z_level, stats_dir=config.analysis_dir)
@@ -336,7 +337,7 @@ def main(argv: list[str] | None = None) -> None:
     for name in ("generator_hyperplane_loss_weight",
                  "critic_center_loss_weight", "critic_l1_loss_weight",
                  "critic_interpolation_loss_weight"):
-        parser.add_argument("--" + name.replace("_", "-"), type=float, default=None if name == "critic_interpolation_loss_weight" else getattr(defaults, name))
+        parser.add_argument("--" + name.replace("_", "-"), type=float, default=getattr(defaults, name))
     parser.add_argument("--augment-real-patches", action=argparse.BooleanOptionalAction, default=defaults.augment_real_patches)
     args = parser.parse_args(argv)
 

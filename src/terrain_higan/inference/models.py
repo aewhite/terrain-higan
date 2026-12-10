@@ -4,8 +4,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from ._layers import ElevationClipper, ScaledSinh, build_conv_network, upscaler_features
-from .constants import DEFAULT_UPSCALER_LOG_PIXEL_STEP, UPSCALER_SHRINK
+from ._layers import CardinalDifferences, ElevationClipper, ScaledSinh, build_conv_network, upscaler_features
+from .constants import UPSCALER_SHRINK
 from .units import ElevationNormalization
 
 
@@ -47,14 +47,16 @@ class Upscaler(nn.Module):
         self.output_response = ScaledSinh()
         self.residual_clipper = ElevationClipper()
         self.global_clipper = ElevationClipper()
-        self.register_buffer("log_pixel_step", torch.tensor(DEFAULT_UPSCALER_LOG_PIXEL_STEP, dtype=torch.float32))
+        self.cardinal_differences = CardinalDifferences()
+        self.register_buffer("cardinal_difference_asinh_divisor", torch.tensor(1.0))
 
     def forward(self, input_map: torch.Tensor, noise: torch.Tensor) -> torch.Tensor:
         if noise.shape[1] != 4:
             raise ValueError("noise must have four channels")
         upscaled_input = F.interpolate(input_map, scale_factor=2, mode="bilinear", align_corners=False)
-        raw = self._network(upscaler_features(upscaled_input, noise, self.log_pixel_step))
-        residual = self.residual_clipper(self.output_response(raw))
+        differences = (self.cardinal_differences(upscaled_input) / self.cardinal_difference_asinh_divisor).asinh()
+        raw = self._network(upscaler_features(upscaled_input, noise, differences))
+        residual = self.output_response(raw, self.residual_clipper.min_x, self.residual_clipper.max_x)
         halo = UPSCALER_SHRINK // 2
         parent = upscaled_input[..., halo:-halo, halo:-halo]
         output = self.global_clipper(parent + residual)

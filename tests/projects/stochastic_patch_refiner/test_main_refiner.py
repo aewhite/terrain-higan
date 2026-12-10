@@ -160,7 +160,13 @@ def test_main_training_uses_map_pdf_and_publishes_both_critics(tmp_path):
     events = EventAccumulator(str(config.run_dir)).Reload()
     for name in ("predecessor", "fabdem"):
         assert events.Scalars(f"loss/{name}/critic_interpolation")[-1].step == 2
-    assert events.Scalars("loss/generator_hyperplane")[-1].value == 0
+    hyperplane = events.Scalars("loss/generator_hyperplane")[-1]
+    assert hyperplane.step == 2 and hyperplane.value > 0
+    adversarial = events.Scalars("loss/generator_adversarial")[-1].value
+    parent_mean = events.Scalars("loss/generator_parent_mean")[-1].value
+    assert events.Scalars("loss/generator")[-1].value == pytest.approx(
+        adversarial + config.hyperplane_loss_weight * hyperplane.value + config.parent_mean_loss_weight * parent_mean
+    )
     assert events.Scalars("diversity/fixed_parent_rms")[-1].step == 2
     for name in ("parent", "generated_a", "generated_b", "local_comparison", "residual_comparison"):
         assert events.Images(f"images/{name}")[-1].step == 2

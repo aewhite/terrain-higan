@@ -19,9 +19,11 @@ Each step loads 16,384 candidates by default from the ETOPO root
 existing capped inverse-PDF weights to approximately balance patch mean elevations.
 Configure the pool with `--real-candidates-per-batch`, and the weighting with
 `--inverse-pdf-weight-central-fraction` and `--inverse-pdf-weight-cap-stddevs`.
-The selected patches retain their actual pixel elevations; they are not shifted
-or regenerated. Every real distribution, including the elevation loss, uses this
-selected batch. The shared selection stage also serves upscaler training.
+The selected patches retain their original pixel elevations and supply the
+critic and hyperplane losses. The elevation loss draws pixels uniformly without
+replacement from the full candidate pool and from the generated fields. It
+compares as many pixels per side as the selected patch batch contains.
+The shared selection stage also serves upscaler training.
 Real rotations and reflections are off by default. Enable the eight square
 symmetries with `--augment-real-patches` (config: `augment_real_patches=True`).
 
@@ -103,8 +105,9 @@ Set `--elevation-min-improvement-percent` to change the elevation threshold
 (default `1.0`; `0` accepts any strict decrease). A zero or flat elevation loss
 does not qualify. Critic and adversarial improvements have no percentage threshold.
 
-From step 30,000, every batch is checked using its unweighted elevation-distribution
-loss. `best_generator.safetensors` retains each strict new best; the baseline and
+From step 30,000, every batch is checked using its elevation-distribution loss
+on the uniform pixel samples. `best_generator.safetensors` retains each strict
+new best. The baseline and
 each improvement of at least 5% over the last archived score also go into
 `checkpoints/generator_step_NNNNNN.safetensors`. Weights are captured before the
 optimizer update that follows the scored forward pass. Final exports and map
@@ -113,8 +116,8 @@ materialization use the absolute best eligible weights, including gains below 5%
 
 Runs retain the resolved source paths in `training_config.json` and export
 metadata, along with copies of the PDF and hyperplane calibration. TensorBoard
-compares equal-sized reference/generated training patch batches in
-`elevations/real` and `elevations/generated`, rather than logging every field pixel.
+compares equal-sized critic patch batches in `elevations/real` and
+`elevations/generated`. The elevation loss uses the uniform pixel samples.
 It keeps separate objective components, elevation and score histograms, and calibrated
 hyperplane histograms under `probes/<index>/real` and `probes/<index>/generated`
 at the normal logging interval. Probe values come from the same pre-update batch

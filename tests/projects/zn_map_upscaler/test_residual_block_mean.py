@@ -44,7 +44,7 @@ class ParentMeanTest(unittest.TestCase):
         input_map[..., 4, 4] = 2 * TERRAIN_STATS[20].dataset_maximum_value
         _, residuals, output_map = model(input_map, torch.zeros(1, 4, 12, 15)).split(1, dim=1)
         parent_map = input_map[..., 4:-4, 4:-4]
-        learned_residual = model.output_response(torch.tensor(1.0))
+        learned_residual = model.output_response(torch.tensor(1.0), *model.residual_clipper.ordered_bounds())
         expected_parent = F.interpolate(
             input_map, scale_factor=2, mode="bilinear", align_corners=False,
         )[..., 8:-8, 8:-8]
@@ -65,7 +65,6 @@ class ParentMeanTest(unittest.TestCase):
         data.output_map = output_map.detach()
         for name in (
                 "generator_loss", "generator_adversarial_loss", "generator_hyperplane_loss",
-                "log_pixel_step",
                 "raw_output", "real_normalized", "critic_loss",
                 "generator_parent_mean_mse", "generator_parent_mean_loss", "generator_parent_mean_contribution",
                 "critic_adversarial_loss", "critic_center_loss", "critic_l1_loss", "critic_interpolation_loss",

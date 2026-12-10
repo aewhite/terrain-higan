@@ -24,7 +24,7 @@ class PatchRefinerConfig:
     patches_per_batch: int = 512
     num_steps: int = 100_000
     learning_rate: float = 1e-4
-    hyperplane_loss_weight: float | None = None
+    hyperplane_loss_weight: float = 1.0
     parent_mean_loss_weight: float = 1.0
     critic_center_loss_weight: float = 0.001
     critic_l1_loss_weight: float = 1e-5
@@ -57,8 +57,6 @@ class PatchRefinerConfig:
             object.__setattr__(self, "source", source)
         if source not in SOURCE_Z_LEVELS or self.z_level not in SOURCE_Z_LEVELS[source]:
             raise ValueError("Patch refiner source must be ETOPO for z1–z10 or FABDEM/main for z11–z14")
-        if self.hyperplane_loss_weight is None:
-            object.__setattr__(self, "hyperplane_loss_weight", 0.0 if self.critic_interpolation_loss_weight else 1.0)
         fabdem = source == "fabdem"
         model_root = DEFAULT_MODELS_DIR / "stochastic_patch_refiner"
         run_root = DEFAULT_RUNS_DIR / "stochastic_patch_refiner"

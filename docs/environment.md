@@ -132,9 +132,9 @@ divisibility constraints. `--input-maps-per-batch` controls predecessor-map cand
 not exceed the candidate count. Defaults are two loading workers and separate
 post-training map-generation batches of 512; smaller GPUs may require smaller values.
 At z1–z10, training selects references from ETOPO shards using the matching
-zN patch-mean PDF. Critic interpolation defaults to off at z0–z3. At z4–z10,
-the default loss requires a matching stochastic refiner checkpoint; set
-`--critic-interpolation-loss-weight 0` to disable it. Real rotations and
+zN patch-mean PDF. Critic interpolation is off by default at all map upscaler
+zooms. If enabled at z1–z10, it uses the matching stochastic refiner checkpoint
+by default. Real rotations and
 reflections default to off in all model groups; use `--augment-real-patches`
 to enable them.
 At z11–z14, training and calibration use unblurred references from the frozen

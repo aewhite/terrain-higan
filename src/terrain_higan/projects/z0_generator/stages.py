@@ -18,7 +18,7 @@ from terrain_higan.visualization.grids import make_logging_image_grid
 
 @dataclass
 class Z0GeneratorStepData:
-    """Real patches are PDF-selected ETOPO targets in normalized elevation units."""
+    """Unweighted ETOPO candidates and PDF-selected training patches in z0 units."""
 
     candidate_patches: torch.Tensor | None = None
     real_patches: torch.Tensor | None = None
@@ -113,8 +113,9 @@ class GANTrainStage:
     def run(self, context: TrainingContext[Z0GeneratorStepData]) -> None:
         data = context.step_data
         real = data.real_patches
-        if real is None:
-            raise ValueError("GANTrainStage requires PDF-selected real patches")
+        candidates = data.candidate_patches
+        if real is None or candidates is None:
+            raise ValueError("GANTrainStage requires ETOPO candidates and PDF-selected real patches")
         field = self._generator(torch.randn(
             self._generated_images_per_batch, 1, self._noise_size, self._noise_size, device=self._device,
         ))
@@ -140,7 +141,7 @@ class GANTrainStage:
         generated_probes = self._probes(normalized)
         real_probes = self._probes(real_normalized).detach()
         hyperplane = sorted_hyperplane_loss(generated_probes, real_probes)
-        elevation = self._compute_elevation_loss(field, real)
+        elevation = self._compute_elevation_loss(field, candidates, sample_size=real.numel())
         generator_loss = (
             self._generator_adversarial_loss_weight * generator_adversarial
             + self._generator_hyperplane_loss_weight * hyperplane
@@ -188,11 +189,12 @@ class GANTrainStage:
     @staticmethod
     def _compute_elevation_loss(
             generated_norm_field: torch.Tensor,
-            real_patches: torch.Tensor,
+            candidate_patches: torch.Tensor,
+            *, sample_size: int,
     ) -> torch.Tensor:
-        real_values = real_patches.flatten()
+        real_values = candidate_patches.flatten()
         generated_values = generated_norm_field.flatten()
-        sample_size = min(real_values.shape[0], generated_values.shape[0])
+        sample_size = min(sample_size, real_values.numel(), generated_values.numel())
         if sample_size <= 0:
             raise ValueError("Need at least one real and generated elevation value for elevation loss")
 

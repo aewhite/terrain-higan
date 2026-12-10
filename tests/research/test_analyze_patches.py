@@ -44,6 +44,25 @@ class AnalyzePatchesTests(unittest.TestCase):
                 batch_size=2, sample_size=4, **kwargs,
             )
 
+    def test_cardinal_differences_use_only_valid_bilinear_edges(self):
+        parent = torch.tensor([[[[0., 8.], [16., 32.]]]], dtype=torch.float64)
+        varied = parent.repeat_interleave(2, -2).repeat_interleave(2, -1)
+        patches = torch.cat((varied, torch.full_like(varied, 123.45)))
+        std_m = analysis.load_elevation_normalization().std_m
+        expected = torch.tensor([5., 0., 7., 0., 9., 0., 11., 0.], dtype=torch.float64).sort().values / std_m
+        actual = analysis.cardinal_edge_magnitudes(patches, std_m)
+        torch.testing.assert_close(actual.sort().values, expected)
+
+        result = analysis._analyze_cardinal_differences(patches)
+        self.assertEqual((result.patch_count, result.edge_count, result.zero_count), (2, 8, 4))
+        self.assertEqual(result.raw_histogram.counts.sum(), 4)
+        signed = torch.cat((expected, -expected))
+        self.assertAlmostEqual(result.linear.divisor, signed.std(correction=0).item())
+        self.assertAlmostEqual((signed / result.asinh.divisor).asinh().std(correction=0).item(), 1.0)
+        for fit in (result.linear, result.asinh):
+            self.assertEqual(fit.histogram.counts.sum(), 16)
+            self.assertEqual(fit.histogram.counts[len(fit.histogram.counts) // 2], 8)
+
     def test_weighted_totals_include_final_batches_and_z11(self):
         raw0 = self.write_level(0, 3, 4)
         raw1 = self.write_level(1, 4)
@@ -80,6 +99,11 @@ class AnalyzePatchesTests(unittest.TestCase):
         ])
         noisy = raw.double() + 0.001 * noise
         self.assertEqual(result.dataset.flat_patch_count, 4)
+        cardinal = result.cardinal_differences
+        self.assertEqual(cardinal.zero_count, cardinal.edge_count)
+        self.assertIsNone(cardinal.raw_histogram)
+        self.assertIsNone(cardinal.linear)
+        self.assertIsNone(cardinal.asinh)
         self.assertAlmostEqual(result.dataset.elevation_m.minimum, noisy.min().item(), places=12)
         self.assertAlmostEqual(result.dataset.elevation_m.maximum, noisy.max().item(), places=12)
         self.assertAlmostEqual(
@@ -250,6 +274,18 @@ class AnalyzePatchesTests(unittest.TestCase):
 
                 curves = [axis for axis in figure.axes if axis.get_title().startswith("High-frequency sin/cos")]
                 self.assertEqual(len(curves), 1 if level.z_level else 0)
+                cardinal_axes = [axis for axis in figure.axes if axis.get_title().startswith("Cardinal differences")]
+                self.assertEqual(len(cardinal_axes), 2 if level.z_level else 0)
+                if cardinal_axes:
+                    linear, asinh = cardinal_axes
+                    self.assertEqual(linear.get_xlim(), asinh.get_xlim())
+                    self.assertEqual(linear.get_ylim(), asinh.get_ylim())
+                    for axis, fit in zip(cardinal_axes, (level.cardinal_differences.linear, level.cardinal_differences.asinh)):
+                        values, edges, _ = axis.patches[0].get_data()
+                        histogram = fit.histogram
+                        np.testing.assert_array_equal(edges, histogram.edges)
+                        expected = np.where(histogram.counts > 0, 100 * histogram.counts / histogram.counts.sum(), np.nan)
+                        np.testing.assert_allclose(values, expected)
                 image_axes = [axis for axis in figure.axes if axis.images]
                 self.assertEqual(len(image_axes), 4 * len(level.sample.example_patches))
                 if level.z_level:

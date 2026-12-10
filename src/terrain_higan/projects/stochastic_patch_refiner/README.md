@@ -112,10 +112,10 @@ mean by using linear SI residuals before the calibrated asinh transform. The
 loss uses the detached generated score as the threshold for both points. It
 penalizes scores below the threshold toward the real sample and scores above it
 in the opposite direction. It averages both penalties over eligible pairs and
-updates only the critic. Its weight defaults to 1.0. Hyperplanes default to
-zero with interpolation enabled, and to one when interpolation is disabled.
-Set `--hyperplane-loss-weight` explicitly to override that default. Main
-refiners with hyperplanes enabled compare weighted projection distributions.
+updates only the critic. The critic interpolation loss and generator
+hyperplane loss each default to a weight of 1.0. Use
+`--hyperplane-loss-weight` to set the hyperplane weight. Main refiners compare
+weighted projection distributions.
 
 ## Artifacts and frozen use
 
