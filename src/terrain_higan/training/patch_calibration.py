@@ -310,7 +310,11 @@ def bilinear_cardinal_steps(parent: torch.Tensor) -> tuple[torch.Tensor, torch.T
 
 def cardinal_edge_magnitudes(patches: torch.Tensor, elevation_scale: float) -> torch.Tensor:
     """Read each valid bilinear edge once, in z0-normalized elevation units."""
-    dx, dy = bilinear_cardinal_steps(F.avg_pool2d(patches.double(), 2))
+    return _parent_cardinal_magnitudes(F.avg_pool2d(patches.double(), 2), elevation_scale)
+
+
+def _parent_cardinal_magnitudes(parents: torch.Tensor, elevation_scale: float) -> torch.Tensor:
+    dx, dy = bilinear_cardinal_steps(parents)
     return torch.cat((dx.flatten(), dy.flatten())).abs_().div_(elevation_scale)
 
 
@@ -339,10 +343,10 @@ def generate_patch_calibration(
     z_level: int, *, base_dir: Path | None = None, stats_dir: Path | None = None,
     sample_size: int = DEFAULT_SAMPLE_SIZE, batch_size: int = DEFAULT_BATCH_SIZE,
     device: torch.device | str = "cuda",
-    normalized_batches: Iterable[torch.Tensor] | None = None,
+    normalized_batches: Iterable[torch.Tensor | tuple[torch.Tensor, torch.Tensor]] | None = None,
     save_mean_pdf: bool = False,
 ) -> Path:
-    """Fit calibration from physical shards or already normalized reference batches."""
+    """Fit from shards, normalized targets, or normalized (target, parent) batches."""
     if normalized_batches is None and z_level not in CALIBRATION_Z_LEVELS:
         raise ValueError("Select a calibration zoom from z1 through z14 for physical shards")
     fabdem = normalized_batches is None and z_level >= 11
@@ -377,9 +381,14 @@ def generate_patch_calibration(
     residual_log_sum = torch.zeros((), device=device, dtype=torch.float64)
     residual_count = torch.zeros((), device=device, dtype=torch.int64)
     for reference in batches:
+        parents = None
+        if isinstance(reference, tuple):
+            reference, parents = reference
         patches = reference.to(device=device, dtype=torch.float64)
         if cardinal_remaining:
-            sample = patches[:cardinal_remaining].to(device="cpu", copy=True)
+            pooled = (F.avg_pool2d(patches[:cardinal_remaining], 2) if parents is None
+                      else parents[:cardinal_remaining])
+            sample = pooled.to(device="cpu", dtype=torch.float64, copy=True)
             cardinal_samples.append(sample)
             cardinal_remaining -= len(sample)
         if from_shards:
@@ -407,7 +416,7 @@ def generate_patch_calibration(
         raise ValueError(f"No nonzero residuals found for z{z_level}")
     patches = torch.cat(samples)
     del samples
-    magnitudes = cardinal_edge_magnitudes(torch.cat(cardinal_samples).to(device), cardinal_unit)
+    magnitudes = _parent_cardinal_magnitudes(torch.cat(cardinal_samples).to(device), cardinal_unit)
     cardinal_divisor = fit_cardinal_asinh_divisor(magnitudes)
     del cardinal_samples, magnitudes
     ranges = PatchValueRanges(*(ValueRange(low, high) for low, high in zip(minimums.tolist(), maximums.tolist())))

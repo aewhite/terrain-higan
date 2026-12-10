@@ -20,7 +20,14 @@ def test_refiner_dependencies_follow_training_modes():
 
     assert prerequisites("upscaler_z3")["etopo_refiner_z3"].conditional
     assert prerequisites("upscaler_z4")["etopo_refiner_z4"].conditional
-    for target, source in ((11, 11), (12, 12), (13, 13), (14, 14), (15, 14), (20, 14)):
+    for target in range(11, 15):
+        key = f"upscaler_z{target}s"
+        dependencies = prerequisites(key)
+        assert not dependencies["etopo_refiner_z10"].conditional
+        assert not dependencies[f"fabdem_data_z{target}"].conditional
+        diagram = build_model_flow(key, workflow)
+        assert any(edge.source == "etopo_refiner_z10" and edge.target == "reference" for edge in diagram.edges)
+    for target, source in ((15, 14), (20, 14)):
         key = f"upscaler_z{target}s"
         refiner = f"main_refiner_z{source}"
         dependencies = prerequisites(key)

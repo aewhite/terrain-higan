@@ -132,7 +132,7 @@ def test_reference_statistics_sampling_is_seeded_and_keeps_the_partial_batch(tmp
         pytest.skip("CUDA host required")
     config = ZnUpscalerConfig(
         z_level=12, maps_dir=tmp_path / "maps", model_dir=tmp_path / "models/zn_map_upscaler",
-        analysis_dir=tmp_path / "stats",
+        analysis_dir=tmp_path / "stats", use_fabdem_references=False,
         input_maps_per_batch=4, patches_per_batch=2, input_map_total_samples=4,
     )
     config.input_map_source_dir.mkdir(parents=True)
@@ -180,7 +180,7 @@ def test_reference_statistics_balance_skewed_parent_means_and_keep_flats(tmp_pat
     from terrain_higan.projects.zn_map_upscaler import reference_patches
 
     config = ZnUpscalerConfig(z_level=z_level, maps_dir=tmp_path / "maps", patches_per_batch=128,
-                              model_dir=tmp_path / "models/zn_map_upscaler")
+                              model_dir=tmp_path / "models/zn_map_upscaler", use_fabdem_references=False)
     config.refiner_path.parent.mkdir(parents=True)
     config.refiner_path.touch()
     config.input_map_source_dir.mkdir(parents=True)
@@ -239,7 +239,8 @@ def test_selected_reals_are_unchanged_by_training_and_have_matching_counts(z_lev
 def test_statistics_rejects_incompatible_checkpoint_before_reading_maps(tmp_path):
     from terrain_higan.projects.zn_map_upscaler.reference_patches import reference_patch_batches
 
-    config = ZnUpscalerConfig(z_level=11, maps_dir=tmp_path / "maps", model_dir=tmp_path / "models/zn_map_upscaler")
+    config = ZnUpscalerConfig(z_level=11, maps_dir=tmp_path / "maps", model_dir=tmp_path / "models/zn_map_upscaler",
+                              use_fabdem_references=False)
     config.input_map_source_dir.mkdir(parents=True)
     np.save(config.input_map_source_dir / "maps_000000.npy", np.zeros((1, 1, 20, 20), dtype=np.float32))
     config.refiner_path.parent.mkdir(parents=True)
@@ -253,7 +254,8 @@ def test_statistics_rejects_incompatible_checkpoint_before_reading_maps(tmp_path
 def test_statistics_rejects_a_checkpoint_for_the_wrong_refiner_zoom(tmp_path):
     from terrain_higan.projects.zn_map_upscaler.reference_patches import reference_patch_batches
 
-    config = ZnUpscalerConfig(z_level=14, maps_dir=tmp_path / "maps", model_dir=tmp_path / "models/zn_map_upscaler")
+    config = ZnUpscalerConfig(z_level=14, maps_dir=tmp_path / "maps", model_dir=tmp_path / "models/zn_map_upscaler",
+                              use_fabdem_references=False)
     save_generator(PatchRefiner(10), config.refiner_path, normalization=asdict(load_elevation_normalization()))
     with pytest.raises(ValueError, match="Expected a z14 main refiner"):
         list(reference_patch_batches(config, sample_count=2, device=torch.device("cpu"), seed=123))
@@ -333,9 +335,11 @@ def test_elevation_histograms_use_identical_population_counts():
 def test_artifact_dataset_and_critic_selection_follow_target_level(tmp_path, z_level):
     config = ZnUpscalerConfig(z_level=z_level, model_dir=tmp_path / "models/zn_map_upscaler", analysis_dir=tmp_path)
     assert config.patch_mean_pdf_path == tmp_path / f"z{z_level}" / "patch_mean_pdf.pt"
-    assert config.refiner_z_level == min(z_level, 14)
-    assert config.refiner_path == tmp_path / f"models/stochastic_patch_refiner/z{min(z_level, 14)}/latest/generator.pt"
-    assert config.uses_main_refiner == (z_level >= 11)
+    refiner_zoom = 10 if 11 <= z_level <= 14 else min(z_level, 14)
+    assert config.refiner_z_level == refiner_zoom
+    assert config.refiner_path == tmp_path / f"models/stochastic_patch_refiner/z{refiner_zoom}/latest/generator.pt"
+    assert config.uses_main_refiner == (z_level >= 15)
+    assert config.use_fabdem_references == (11 <= z_level <= 14)
     assert config.critic_interpolation_loss_weight == 0
     assert config.critic_layer_specs == CRITIC_LAYER_SPECS_BY_PATCH_SIZE[config.patch_size]
 
@@ -628,7 +632,7 @@ def test_high_zoom_rejects_a_fabdem_refiner_override(tmp_path, z_level, refiner_
     model_dir = tmp_path / "models/zn_map_upscaler"
     fabdem_refiner = model_dir.parent / f"stochastic_patch_refiner/fabdem/z{refiner_zoom}/latest/generator.pt"
     with pytest.raises(ValueError, match=f"requires the z{refiner_zoom} main refiner"):
-        ZnUpscalerConfig(z_level=z_level, model_dir=model_dir, refiner_path=fabdem_refiner)
+        ZnUpscalerConfig(z_level=z_level, model_dir=model_dir, refiner_path=fabdem_refiner, use_fabdem_references=False)
 
 
 def test_cli_rejects_a_high_zoom_refiner_override(capsys):
@@ -670,7 +674,7 @@ def test_missing_main_refiner_fails_before_calibration_even_without_interpolatio
     from terrain_higan.projects.zn_map_upscaler import train
 
     config = ZnUpscalerConfig(z_level=z_level, device="cpu", model_dir=tmp_path / "models/zn_map_upscaler",
-                              analysis_dir=tmp_path / "stats")
+                              analysis_dir=tmp_path / "stats", use_fabdem_references=False)
     root = config.model_dir.parent / "stochastic_patch_refiner"
     for alternative in (root / "z10", root / f"fabdem/z{refiner_zoom}"):
         checkpoint = alternative / "latest/generator.pt"
@@ -707,7 +711,7 @@ def test_high_zoom_uses_unblurred_refiner_references_and_logs_both_spectra(
         model_dir=tmp_path / "models/zn_map_upscaler", maps_dir=tmp_path / "maps",
         analysis_dir=tmp_path / "stats", base_dir=tmp_path / "missing_shards",
         input_maps_per_batch=4, input_map_total_samples=4, patches_per_batch=2,
-        log_every_steps=1, image_every_steps=1, critic_interpolation_loss_weight=0.5,
+        log_every_steps=1, image_every_steps=1, critic_interpolation_loss_weight=0.5, use_fabdem_references=False,
         model_layer_specs="c8/k5 c4/k3/d2 c2/k5 c1/k3",
     )
     object.__setattr__(config, "run_dir", tmp_path / "run")
@@ -797,4 +801,5 @@ def test_high_zoom_cli_launches_training(z_level, num_steps):
         z_level=z_level, num_steps=num_steps, minimum_steps=0,
     )
     assert config.z_level == z_level
+    assert config.use_fabdem_references == (z_level == 11)
     assert (config.num_steps, config.minimum_steps) == (expected.num_steps, expected.minimum_steps)

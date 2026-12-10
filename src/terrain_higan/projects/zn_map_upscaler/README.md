@@ -7,7 +7,7 @@ and shared z0 stats first. The zoom determines the reference source.
 | Target zoom | Reference patches and calibration |
 |---|---|
 | z1–z10 | ETOPO shards at the target zoom. Prepare that zoom's patch-mean PDF. |
-| z11–z14 | Frozen main refiner at the target zoom, applied to predecessor-map crops. |
+| z11–z14 | Measured FABDEM patches matched by mean elevation, with frozen z10 refiner targets for unmatched parent crops. |
 | z15–z20 | Frozen z14 main refiner, applied to predecessor-map crops. |
 
 Map and model artifacts for z11–z20 use the names `z11s` through `z20s`.
@@ -15,6 +15,22 @@ Map and model artifacts for z11–z20 use the names `z11s` through `z20s`.
 ```sh
 python -m terrain_higan.projects.zn_map_upscaler.train --z-level 1 --device cuda:0
 ```
+
+For z11–z14, prepare the FABDEM shards at the target zoom and export the z10
+ETOPO patch refiner to its canonical checkpoint path. Use `--fabdem-base-dir`
+to override the shard root. At each step, CUDA matches the selected 5×5 parent
+crops to distinct 10×10 FABDEM candidates within elevation bands. The bands
+are centered on multiples of `--fabdem-elevation-band-m` (50 m by default).
+The z10 refiner fills each remaining slot using its actual parent crop.
+Use `--no-fabdem-references` at z11–z14 to train against the main refiner for
+comparison. The mixed reference path uses critic interpolation weight zero.
+
+`<analysis-dir>/zN/fabdem_coverage/<run>/` contains common-grid patch-mean PDFs,
+counts of FABDEM matches and refiner fallbacks, and a coverage plot. The plot
+compares the z10 baseline, the immediate predecessor, the selected parent
+population, and the FABDEM candidates. It also shows matched parent standard
+deviation by elevation band. TensorBoard logs the FABDEM share for each
+logged training batch.
 
 Upscaler checkpoints use safetensors with an ordered list of PyTorch layers in
 their JSON metadata. Training previews and standalone inference rebuild the
@@ -53,15 +69,17 @@ cardinal features require newly trained upscaler weights.
 Training loads `<data>/stats/zN/calibration.json`. At z1–z10, a missing file,
 residual geometric mean, or cardinal difference asinh divisor triggers a fit
 from the level's ETOPO shards.
-At z11–z20, training fits calibration from unblurred main refiner outputs
-sampled from the current predecessor maps.
+At z11–z14 with FABDEM references, training fits calibration with the same
+sampler it uses for training. At z15–z20, training fits calibration from
+unblurred main refiner outputs sampled from the current predecessor maps.
 The feature transform is `asinh(difference / cardinal_difference_asinh_divisor)`
 in shared z0-normalized elevation units. It preserves the sign and compresses
 large differences logarithmically. Calibration 2×2-average-pools up to 32,768
 unjittered target patches, interpolates 2×, and fits the divisor for unit
 population standard deviation over the valid horizontal and vertical edges,
 including zeros. Each edge contributes two opposite signed differences.
-The checkpoint embeds the divisor for inference and exports.
+For mixed FABDEM training, the cardinal fit uses the sampled generated parent
+crops directly. The checkpoint embeds the divisor for inference and exports.
 
 The trainer rebuilds the input-map PDF from the predecessor pool, samples metric
 crops with their convolution context, and performs the existing capped inverse-PDF

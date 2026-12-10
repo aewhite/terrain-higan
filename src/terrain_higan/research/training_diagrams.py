@@ -34,6 +34,7 @@ GROUP_LABELS = {
     "generator_z0": "z0 generator",
     "upscalers": "Map upscalers",
     "upscalers_interpolation": "Map upscalers",
+    "fabdem_upscalers": "Map upscalers with mixed FABDEM references",
     "main_refiner_upscalers": "Map upscalers with main refiner references",
     "etopo_refiners": "ETOPO patch refiners",
     "fabdem_refiners": "FABDEM patch refiners",
@@ -183,7 +184,11 @@ def _upscaler_flow(diagram, cfg):
     diagram.connect(source_maps, "parents")
     diagram.connect("parents", "generator")
     diagram.connect("generator", "comparison", "Generated")
-    if cfg.uses_main_refiner:
+    if cfg.use_fabdem_references:
+        diagram.connect("parents", "reference", "Parent crop means")
+        diagram.connect(_input_with_prefix(diagram, "fabdem_data_"), "reference", "Match elevation bands")
+        diagram.connect(refiner, "reference", "Refine unmatched parents")
+    elif cfg.uses_main_refiner:
         diagram.connect("parents", "reference", "Parent crops")
         diagram.connect(refiner, "reference", "Frozen refinement")
     else:
@@ -193,7 +198,8 @@ def _upscaler_flow(diagram, cfg):
     diagram.connect("reference", "comparison", "Reference and calibration")
     diagram.connect("comparison", "generator_loss")
     diagram.connect("comparison", "critic_loss")
-    diagram.connect(refiner, "critic_loss", "Interpolation targets", conditional=True)
+    if not cfg.use_fabdem_references:
+        diagram.connect(refiner, "critic_loss", "Interpolation targets", conditional=True)
     diagram.connect("generator_loss", "output")
 
 

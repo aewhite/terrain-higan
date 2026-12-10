@@ -137,8 +137,9 @@ zooms. If enabled at z1–z10, it uses the matching stochastic refiner checkpoin
 by default. Real rotations and
 reflections default to off in all model groups; use `--augment-real-patches`
 to enable them.
-At z11–z14, training and calibration use unblurred references from the frozen
-main refiner at the target zoom. At z15–z20, they use the main z14 refiner.
+At z11–z14, training and calibration match measured FABDEM patches to generated
+parent crops by mean elevation. The frozen z10 refiner supplies references for
+unmatched crops. At z15–z20, training and calibration use the main z14 refiner.
 See the [upscaler README](../src/terrain_higan/projects/zn_map_upscaler/README.md)
 for artifact overrides and objectives. Analysis and map generation also expose
 batch-size and device options.

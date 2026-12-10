@@ -2,8 +2,6 @@ import argparse
 
 import torch
 
-from terrain_higan.projects.patch_refiner_router.config import PatchRefinerRouterConfig
-from terrain_higan.projects.patch_refiner_router.train import train_router
 from terrain_higan.projects.stochastic_patch_refiner.config import PatchRefinerConfig
 from terrain_higan.projects.stochastic_patch_refiner.train import train_patch_refiner
 from terrain_higan.projects.z0_generator.train import train_z0_generator
@@ -32,13 +30,11 @@ def main(argv: list[str] | None = None):
     tensorboard_helpers.start_tensorboard_detached(host=args.tensorboard_host, port=args.tensorboard_port)
 
     # train_z0_generator()
-    for z in range(1, 11):
-        train_zn_map_upscaler(ZnUpscalerConfig(z_level=z))
-
-    train_patch_refiner(PatchRefinerConfig(z_level=10, source="etopo"))
-    for z in (11, 12):
-        train_router(PatchRefinerRouterConfig(z_level=z))
-        train_patch_refiner(PatchRefinerConfig(z_level=z, source="main"))
+    # for z in range(1, 11):
+    #     train_zn_map_upscaler(ZnUpscalerConfig(z_level=z))
+    #
+    # train_patch_refiner(PatchRefinerConfig(z_level=10, source="etopo"))
+    for z in (13, 14):
         train_zn_map_upscaler(ZnUpscalerConfig(z_level=z))
 
 

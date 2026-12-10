@@ -94,6 +94,9 @@ class ZnUpscalerStepData:
     output_metric_columns: torch.Tensor = field(init=False)
     output_patch_offsets: tuple[torch.Tensor, torch.Tensor] | None = None
     interpolation_score_changes: CriticInterpolationScoreChanges | None = None
+    fabdem_matched: torch.Tensor | None = None
+    reference_parent_bands: torch.Tensor = field(init=False)
+    fabdem_candidate_bands: torch.Tensor = field(init=False)
 
 
 class MaterializedInputMapStage:
@@ -464,6 +467,14 @@ class ZnUpscalerLossTrendStage(LossTrendStage):
         return best
 
 
+def select_reference_parents(data: ZnUpscalerStepData, parent_size: int) -> torch.Tensor:
+    with profile_range("references/select_parent_patches"):
+        parents, rows, columns = random_crops(data.input_metric_patches, parent_size)
+        data.reference_input_patches = parents
+        data.output_patch_offsets = (2 * rows, 2 * columns)
+    return parents
+
+
 class RefineReferencePatchesStage:
     """Create z11+ references from parent-aligned crops of the selected inputs."""
 
@@ -474,10 +485,7 @@ class RefineReferencePatchesStage:
     @torch.no_grad()
     def run(self, context: TrainingContext[ZnUpscalerStepData]) -> None:
         data = context.step_data
-        with profile_range("references/select_parent_patches"):
-            patches, rows, columns = random_crops(data.input_metric_patches, self.refiner.parent_size)
-            data.reference_input_patches = patches
-            data.output_patch_offsets = (2 * rows, 2 * columns)
+        patches = select_reference_parents(data, self.refiner.parent_size)
         with profile_range("references/refiner_forward"):
             refined = frozen_refinement(self.refiner, patches)
         with profile_range("references/augmentation"):
@@ -714,6 +722,8 @@ class ZnUpscalerTensorBoardStage:
             self._writer.add_scalar(
                 "critic_interpolation/eligible_fraction", changes.toward.numel() / changes.refiner.numel(), step_number,
             )
+        if step_data.fabdem_matched is not None:
+            self._writer.add_scalar("references/fabdem_fraction", step_data.fabdem_matched.float().mean().item(), step_number)
 
         block_means_meters = F.avg_pool2d(step_data.denormalized_residuals, 2, 2) * load_elevation_normalization().std_m
         parent_height, parent_width = (size // 2 for size in step_data.output_map.shape[-2:])
@@ -763,6 +773,12 @@ class ZnUpscalerTensorBoardStage:
         )
         for tag, values in histograms:
             self._writer.add_histogram(tag, values, step_number)
+        if (matched := step_data.fabdem_matched) is not None:
+            parent_means = step_data.reference_input_patches.mean(dim=(2, 3))
+            for source, mask in (("fabdem", matched), ("refiner", ~matched)):
+                means = parent_means[mask]
+                if means.numel():
+                    self._writer.add_histogram(f"references/{source}_parent_means", means, step_number)
         if (changes := step_data.interpolation_score_changes) is not None:
             self._writer.add_histogram("critic_interpolation/refiner_delta", changes.refiner, step_number)
             if changes.toward.numel():

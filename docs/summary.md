@@ -40,17 +40,17 @@ data/datasets/etopo2022/15s/z{zoom}/{patch_size}x{patch_size}/shard-*
 `src/terrain_higan/main.py` configures PyTorch, starts TensorBoard, and trains
 z0 followed by the z1–z10 upscalers. Each stage exports its model and rebuilds
 its map pool. The entry point then retrains the canonical z10 refiner on ETOPO.
-At z11 and z12, it trains the router from the new predecessor maps and FABDEM
-shards, trains the main refiner with the new router and existing FABDEM teacher,
-and trains the upscaler with that main refiner. The z11 upscaler rebuilds the
-maps used to start the z12 sequence.
+At z11 and z12, it trains the upscaler with measured FABDEM references and
+uses the z10 refiner for unmatched parent crops. The z11 upscaler rebuilds the
+maps used to start z12. The single-level trainer supports the same reference
+path at z13 and z14.
 
 From z11–z20, the upscaler trains with a critic, hyperplanes, and a 2×2
-parent-mean loss. A frozen main refiner supplies unblurred reference patches
-from predecessor maps for training and per-zoom calibration. The refiner zoom
-matches the target through z14, and z15–z20 reuse z14. At z1–z10, the
-trainer selects references from ETOPO shards. Critic interpolation is off by
-default at all map upscaler zooms.
+parent-mean loss. At z11–z14, the trainer matches FABDEM samples to generated
+parents by mean elevation and uses the frozen z10 refiner to fill the remaining
+reference slots. At z15–z20, it uses the frozen main z14 refiner. At z1–z10,
+it selects references from ETOPO shards. Critic interpolation is off by default
+at all map upscaler zooms.
 TensorBoard startup keeps the 25 newest timestamped runs across its log root.
 
 ### ETOPO Data Loading
@@ -220,9 +220,9 @@ The parent-mean penalty divides the mean squared elevation error by the mean
 absolute reference residual. Both models use LeakyReLU hidden layers.
 
 At z1–z10, the trainer selects ETOPO reference patches with the patch-mean PDF
-with optional rotations and reflections (off by default). At z11+, the frozen main refiner
-provides unblurred references, and TensorBoard logs the batch DCT magnitudes
-for real and generated patches.
+with optional rotations and reflections (off by default). At z11+, TensorBoard
+logs the batch DCT magnitudes for reference and generated patches. Mixed FABDEM
+runs also log match coverage and save the calibration distributions.
 See the [upscaler README](../src/terrain_higan/projects/zn_map_upscaler/README.md).
 
 ## Data and Artifacts
@@ -373,8 +373,8 @@ The stats record the required main refiner's checkpoint and source map directory
 ### Train the Generator and Upscalers
 
 Prepare shared z0 stats, each target zoom's patch-mean PDF, and the predecessor
-map pool. Z11–z14 use the matching main refiner for reference patches. Z15–z20
-use the main z14 refiner.
+map pool. Z11–z14 use measured FABDEM shards and the z10 fallback refiner.
+Z15–z20 use the main z14 refiner.
 
 ```bash
 python -m terrain_higan.projects.z0_generator.train

@@ -30,15 +30,14 @@ def test_level_configs_keep_map_and_model_paths_aligned(tmp_path) -> None:
 
     assert len(PATCH_SIZES) == 21
     assert PATCH_SIZES[11:] == [10] * 10
-    assert [(level.level_name, level.uses_main_refiner, level.patch_size) for level in Z_LEVEL_CONFIGS[:10]] == [
-        (f"z{z_level}", False, PATCH_SIZES[z_level]) for z_level in range(1, 11)
+    assert [(level.level_name, level.patch_size) for level in Z_LEVEL_CONFIGS[:10]] == [
+        (f"z{z_level}", PATCH_SIZES[z_level]) for z_level in range(1, 11)
     ]
-    assert [(level.level_name, level.uses_main_refiner, level.patch_size) for level in Z_LEVEL_CONFIGS[10:]] == [
-        (f"z{z_level}s", True, 10) for z_level in range(11, 21)
+    assert [(level.level_name, level.patch_size) for level in Z_LEVEL_CONFIGS[10:]] == [
+        (f"z{z_level}s", 10) for z_level in range(11, 21)
     ]
     assert ZnUpscalerLevelConfig(3).level_name == "z3"
-    assert ZnUpscalerLevelConfig(3).uses_main_refiner is False
-    assert ZnUpscalerLevelConfig(11).uses_main_refiner is True
+    assert ZnUpscalerLevelConfig(11).level_name == "z11s"
     assert normal.model_run_dir.parent == paths["model_dir"] / "z10"
     assert normal.output_map_dir == paths["maps_dir"] / "z10"
     assert first.patch_size == 10

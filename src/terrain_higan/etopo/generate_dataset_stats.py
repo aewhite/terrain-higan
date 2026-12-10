@@ -76,7 +76,7 @@ def generate_dataset_stats(
     reference_config = None
     if z > MAX_ETOPO_PATCH_Z_LEVEL:
         reference_config = ZnUpscalerConfig(
-            z_level=z, maps_dir=Path(maps_dir), analysis_dir=DEFAULT_STATS_DIR,
+            z_level=z, maps_dir=Path(maps_dir), analysis_dir=DEFAULT_STATS_DIR, use_fabdem_references=False,
         )
         refiner, reference_checkpoint = load_configured_refiner(reference_config, device=device)
         source_z = z - 1

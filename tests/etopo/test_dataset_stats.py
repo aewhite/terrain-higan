@@ -215,7 +215,8 @@ def test_generated_stats_bootstrap_from_predecessor_maps_without_target_stats(z,
     z0_path.write_text(json.dumps({"format_version": 3, "stats": z0_stats}))
     model_dir = tmp_path / "models/zn_map_upscaler"
     monkeypatch.setattr(builder, "ZnUpscalerConfig", partial(ZnUpscalerConfig, model_dir=model_dir))
-    config = ZnUpscalerConfig(z_level=z, maps_dir=tmp_path / "maps", analysis_dir=root, model_dir=model_dir)
+    config = ZnUpscalerConfig(z_level=z, maps_dir=tmp_path / "maps", analysis_dir=root, model_dir=model_dir,
+                              use_fabdem_references=False)
     config.input_map_source_dir.mkdir(parents=True)
     maps = np.random.default_rng(42).normal(0.2, 0.03, (4, 1, 8, 8)).astype(np.float32)
     np.save(config.input_map_source_dir / "maps_000000.npy", maps)

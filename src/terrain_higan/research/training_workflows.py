@@ -86,7 +86,9 @@ def build_workflow():
         config = ZnUpscalerConfig(z_level=level.z_level)
         name = level.level_name
         key = f"upscaler_{name}"
-        if config.uses_main_refiner:
+        if config.use_fabdem_references:
+            group = "fabdem_upscalers"
+        elif config.uses_main_refiner:
             group = "main_refiner_upscalers"
         elif config.critic_interpolation_loss_weight:
             group = "upscalers_interpolation"
@@ -96,7 +98,10 @@ def build_workflow():
         workflow.nodes[f"maps_{name}"] = Node(f"maps/{name}", group)
         workflow.connect(f"maps_{config.predecessor_level_name}", key, "Predecessor maps")
         workflow.connect(key, f"maps_{name}", "Materialize map pool")
-        if config.uses_main_refiner:
+        if config.use_fabdem_references:
+            workflow.connect(f"fabdem_data_z{config.z_level}", key, "Measured patch candidates")
+            workflow.connect(f"etopo_refiner_z{config.refiner_z_level}", key, "Frozen fallback refiner")
+        elif config.uses_main_refiner:
             workflow.connect(
                 f"main_refiner_z{config.refiner_z_level}", key, f"Frozen z{config.refiner_z_level} main refiner references",
             )
