@@ -67,12 +67,12 @@ The layer spec and loss weights are saved in `training_config.json`. The
 cardinal features require newly trained upscaler weights.
 
 Training loads `<data>/stats/zN/calibration.json`. At z1–z10, a missing file,
-residual geometric mean, or cardinal difference asinh divisor triggers a fit
+residual geometric mean, or either cardinal difference asinh divisor triggers a fit
 from the level's ETOPO shards.
 At z11–z14 with FABDEM references, training fits calibration with the same
 sampler it uses for training. At z15–z20, training fits calibration from
 unblurred main refiner outputs sampled from the current predecessor maps.
-The feature transform is `asinh(difference / cardinal_difference_asinh_divisor)`
+The upscaler feature transform is `asinh(difference / cardinal_difference_asinh_divisor)`
 in shared z0-normalized elevation units. It preserves the sign and compresses
 large differences logarithmically. Calibration 2×2-average-pools up to 32,768
 unjittered target patches, interpolates 2×, and fits the divisor for unit
@@ -96,15 +96,15 @@ real patch selection is independent of selected input means and
 upscaler outputs. Real rotations and reflections are off by default at every zoom.
 Enable them with `--augment-real-patches` (config: `augment_real_patches=True`).
 
-The trainer subtracts each full-resolution patch's mean, then applies
-`vs * asinh(vh * (patch - mean))` using the regular structure fit from
-calibration. The critic, hyperplanes, and normalized TensorBoard previews
-use the same transformed real and generated patches. The critic also takes
-the original patch mean through its first `ContextAwareConv2d`. The layer
-convolves the detail and then fuses the mean with the spatial features using a
-1×1 convolution. The critic uses the patch-size layer specifications, LeakyReLU
-hidden activations, and an unrestricted score head. Hyperplane directions are
-redrawn each batch.
+The critic and hyperplanes receive five channels per patch. These are elevation
+in shared z0 units and signed north, east, south, and west neighbor-minus-center
+differences. A one-pixel replicate pad preserves patch size and gives zero
+differences for missing neighbors. Calibration fits a separate
+`critic_difference_asinh_divisor` on up to 32,768 unjittered target patches for
+unit pooled population standard deviation after the asinh transform, including
+boundary zeros. The critic uses the patch-size layer specifications with plain
+convolutions, LeakyReLU hidden activations, and a linear score head. Hyperplane
+directions are redrawn each batch.
 
 Real and generated patches share one critic forward pass. The generator and
 critic gradients are computed separately before either optimizer steps. The
@@ -202,7 +202,11 @@ the ELU term), critic scores, equal-sized pixel
 histograms under `elevations/real` and `elevations/generated`, actual patch means
 under `elevations/real_means` and `elevations/generated_means`, and per-probe
 histograms under `probes/<index>/real` and `probes/<index>/generated`.
-Normalized previews use the same calibrated tensors as training. Critic-extreme
+The real and generated cardinal patch previews show elevation in red and pair
+the north/south or east/west critic inputs in green and blue. All cardinal
+previews map calibrated differences from −1 to +1 onto the same color range.
+The `normalization/real_mean` and `normalization/real_std` scalars summarize
+the four calibrated difference channels. Critic-extreme
 previews and output-parent drift diagnostics remain available. The former
 reference-generator target/error diagnostics have been removed.
 

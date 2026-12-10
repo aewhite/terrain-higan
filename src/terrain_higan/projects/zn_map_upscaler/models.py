@@ -7,13 +7,13 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from terrain_higan.models import deep_conv2d, parse_conv2d_layer_spec
-from terrain_higan.models.context_aware_conv2d import ContextAwareConv2d
+from terrain_higan.models import parse_conv2d_layer_spec
+from terrain_higan.models.cardinal_differences import CardinalDifferences
 from terrain_higan.models.responsive_clipper import ResponsiveClipper, responsive_clip
 from terrain_higan.constants import (
     UPSCALER_SHRINK as _CONVOLUTION_SHRINK,
 )
-from terrain_higan.training.patch_calibration import AsinhFit, PatchCalibration, ValueRange
+from terrain_higan.training.patch_calibration import PatchCalibration, ValueRange
 
 
 class ScaledSinh(nn.Module):
@@ -31,7 +31,6 @@ class ScaledSinh(nn.Module):
         return torch.sinh(argument) / self.vh
 
 
-UNIT_FIT = AsinhFit(vs=1.0, vh=1.0, stddev=1.0, peak=0.0)
 UPSCALED_INPUT_CHANNELS = 6
 
 
@@ -49,23 +48,6 @@ class FineGridUpscalerNetwork(nn.Sequential):
                 margin += layer.dilation[0] * (layer.kernel_size[0] // 2)
             values = layer(values)
         return values
-
-
-class CardinalDifferences(nn.Module):
-    """Compute north, east, south, and west neighbor minus center with a valid convolution."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        kernel = torch.tensor((
-            ((0, 1, 0), (0, -1, 0), (0, 0, 0)),
-            ((0, 0, 0), (0, -1, 1), (0, 0, 0)),
-            ((0, 0, 0), (0, -1, 0), (0, 1, 0)),
-            ((0, 0, 0), (1, -1, 0), (0, 0, 0)),
-        ), dtype=torch.float32).unsqueeze(1)
-        self.register_buffer("kernel", kernel, persistent=False)
-
-    def forward(self, grid: torch.Tensor) -> torch.Tensor:
-        return F.conv2d(grid, self.kernel)
 
 
 def _build_upscaler_network(layer_specs: str) -> FineGridUpscalerNetwork:
@@ -145,24 +127,3 @@ class ZnUpscalerModel(nn.Module):
         if self.training:
             return torch.cat((raw, residual, output), dim=1)
         return output
-
-
-class ZnPatchCritic(nn.Module):
-    """Score calibrated detail with each patch's mean elevation as context."""
-
-    def __init__(self, layer_specs: str) -> None:
-        super().__init__()
-        first, *remaining = layer_specs.split()
-        channels, kernel, stride, dilation = parse_conv2d_layer_spec(first)
-        self.first_layer = ContextAwareConv2d(
-            1, channels, context_channels=1, kernel_size=kernel, stride=stride, dilation=dilation,
-            activation=nn.LeakyReLU if remaining else nn.Identity,
-        )
-        self.network = (
-            deep_conv2d(channels, " ".join(remaining), activation=nn.LeakyReLU)[:-1]
-            if remaining else nn.Identity()
-        )
-
-    def forward(self, normalized_patches: torch.Tensor, patch_means: torch.Tensor) -> torch.Tensor:
-        features = self.first_layer(normalized_patches, patch_means)
-        return self.network(features).flatten(1)

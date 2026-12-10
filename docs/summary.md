@@ -135,8 +135,8 @@ Training is organized as explicit stage pipelines.
 
 - `terrain_higan.models.context_aware_conv2d.ContextAwareConv2d` applies a spatial
   convolution, concatenates broadcast context, then applies a 1×1 convolution and
-  activation. The stochastic refiner and patch critics use this
-  implementation. Its pointwise convolution replaces the previous gamma/beta
+  activation. The stochastic patch refiner uses this implementation. Its
+  pointwise convolution replaces the previous gamma/beta
   projection; checkpoints using that older projection have incompatible weights.
 - `src/terrain_higan/models/builders.py` provides simple `deep_linear()` and `deep_conv2d()` builders.
 - `src/terrain_higan/constants.py` holds training geometry, settings, and the synthetic generation recipe. `terrain_higan.dataset_stats` loads training calibration from disk. The standalone inference package defines its own geometry and reads elevation calibration from the z0 checkpoint.
@@ -155,8 +155,7 @@ This is the coarse generator required before training the upscaler chain.
 - `config.py` defines `Z0GeneratorConfig`.
 - `models.py` defines:
   - `Z0Generator`: a single odd-kernel convolution stack that concatenates center-cropped input noise before every convolution after the first. It has a 17x17 receptive field and 16-pixel shrink.
-  - `PatchCritic` (project-local): an elevation-conditioned convolutional critic with unnormalized weights for `3x3` crops.
-- `train.py` builds the field generator and project-local critic on CUDA. It selects ETOPO reference patches using capped inverse-PDF weights with optional rotations and reflections (off by default).
+- `train.py` builds the field generator and shared five-channel convolutional critic on CUDA. It selects ETOPO reference patches using capped inverse-PDF weights with optional rotations and reflections (off by default).
 - The z0 elevation loss and checkpoint score compare uniform pixel samples from unweighted ETOPO candidates and the generated fields.
 - Z0 trains for at least 30,000 steps, up to a 100,000-step cap. Adjacent
   10,000-step loss windows continue training if critic total loss rises, generator
@@ -212,8 +211,10 @@ standard deviation across the batch.
 The generator clips the residual and final elevation to their cumulative
 reference ranges for the training run. Checkpoints retain the observed bounds.
 
-The critic and hyperplanes share the calibrated asinh transform for
-mean-centered patches. The critic also receives the original patch mean.
+Z0 and zn critics and hyperplanes use the original z0-normalized elevation and
+four calibrated cardinal differences. A one-pixel replicate pad preserves the
+target patch size, and each zoom fits a separate critic divisor on its target
+patches.
 Training uses symmetric ELU adversarial objectives, sorted hyperplane loss, and
 a parent-mean penalty on all aligned 2×2 child blocks in the full metric window.
 The parent-mean penalty divides the mean squared elevation error by the mean

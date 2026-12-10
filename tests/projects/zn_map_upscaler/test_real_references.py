@@ -11,8 +11,8 @@ import torch
 from terrain_higan.dataset_stats import load_elevation_normalization
 from terrain_higan.etopo.normalization import normalize_elevation
 from terrain_higan.projects.zn_map_upscaler.config import CRITIC_LAYER_SPECS_BY_PATCH_SIZE
-from terrain_higan.training.patch_calibration import AsinhFit, load_patch_calibration
-from terrain_higan.projects.zn_map_upscaler.models import ZnPatchCritic
+from terrain_higan.training.patch_calibration import load_patch_calibration
+from terrain_higan.models.patch_critic import CriticPatchFeatures, PatchCritic
 from terrain_higan.projects.stochastic_patch_refiner.models import PatchRefiner, frozen_refinement
 from terrain_higan.projects.stochastic_patch_refiner.export import save_generator
 from terrain_higan.projects.zn_map_upscaler.config import ZnUpscalerConfig
@@ -40,14 +40,15 @@ class FieldModel(torch.nn.Module):
 def make_stage(z_level=1, critic=None, device="cpu", **weights):
     config = ZnUpscalerConfig(z_level=z_level)
     size = config.patch_size
-    probes = RandomHyperplanes(patch_size=size).to(device)
+    probes = RandomHyperplanes(patch_size=size, channels=5).to(device)
     model = FieldModel(size).to(device)
-    critic = (critic if critic is not None else ZnPatchCritic("c4/k3 c2/k1")).to(device)
+    critic = (critic if critic is not None else PatchCritic("c4/k3 c2/k1")).to(device)
     options = dict(hyperplane_loss_weight=1.,
                    parent_mean_loss_weight=0., critic_center_loss_weight=1., critic_l1_loss_weight=0.01)
     options.update(weights)
     stage = ZnUpscalerTrainStage(
         model=model, critic=critic, probes=probes,
+        patch_features=CriticPatchFeatures(0.25).to(device),
         model_optimizer=torch.optim.SGD(model.parameters(), lr=0.001),
         critic_optimizer=torch.optim.SGD(critic.parameters(), lr=0.001),
         patch_size=size, patches_per_batch=2, **options,
@@ -231,8 +232,8 @@ def test_selected_reals_are_unchanged_by_training_and_have_matching_counts(z_lev
     data = context.step_data
     torch.testing.assert_close(data.real_patches, expected, rtol=0, atol=0)
     assert data.real_patches.shape == data.generated_patches.shape
-    expected_details = (expected - expected.mean((-2, -1), keepdim=True)).asinh()
-    torch.testing.assert_close(data.real_normalized, expected_details)
+    assert data.real_critic_features.shape == (len(expected), 5, *expected.shape[-2:])
+    torch.testing.assert_close(data.real_critic_features[:, :1], expected)
     assert not data.real_patches.requires_grad
 
 
@@ -286,31 +287,33 @@ def test_optimizer_updates_do_not_cross_model_or_real_target_boundaries():
 
     forwards = []
     handle = critic.register_forward_pre_hook(lambda module, inputs: forwards.append((
-        module.training, inputs[0].requires_grad, inputs[1].requires_grad,
+        module.training, len(inputs), inputs[0].requires_grad,
     )))
     with (patch.object(stage._model_optimizer, "step", side_effect=model_step),
           patch.object(stage._critic_optimizer, "step", side_effect=critic_step)):
         stage.run(context)
     handle.remove()
-    assert forwards == [(True, True, True)]
+    assert forwards == [(True, 1, True)]
     assert all(parameter.grad is None for parameter in (*model.parameters(), *critic.parameters()))
     assert any(not torch.equal(value, model_before[key]) for key, value in model.named_parameters())
     assert real.grad is None
 
 
-@pytest.mark.parametrize("use_patch_mean", [False, True])
-def test_generator_receives_adversarial_gradients_through_detail_and_mean(use_patch_mean):
+@pytest.mark.parametrize("channel, row, column", [(0, 0, 0), (1, 1, 0)])
+def test_generator_receives_adversarial_gradients_through_elevation_and_differences(channel, row, column):
     class SingleInputCritic(torch.nn.Module):
         def __init__(self):
             super().__init__()
             self.scale = torch.nn.Parameter(torch.tensor(1.))
 
-        def forward(self, patches, means):
-            return self.scale * (means if use_patch_mean else patches[..., 0, 0])
+        def forward(self, features):
+            return self.scale * features[:, channel:channel + 1, row, column]
 
     stage, context, model, critic, probes = make_stage(
         critic=SingleInputCritic(), hyperplane_loss_weight=0.,
     )
+    with torch.no_grad():
+        model.values.mul_(0.1)
     context.step_data.real_patches[..., ::2] = -1
     context.step_data.real_patches[..., 1::2] = 1
     before = model.values.detach().clone()
@@ -371,8 +374,7 @@ def test_training_etopo_references_use_calibration(tmp_path, z_level, write_cali
     if z_level == 10:
         calibration_path = config.analysis_dir / "z10/calibration.json"
         old_calibration = json.loads(calibration_path.read_text())
-        del old_calibration["cardinal_difference_asinh_divisor"]
-        old_calibration["cardinal_difference_rms"] = 0.2
+        del old_calibration["critic_difference_asinh_divisor"]
         calibration_path.write_text(json.dumps(old_calibration))
     config.patch_mean_pdf_path.parent.mkdir(parents=True, exist_ok=True)
     torch.save(torch.tensor([[-1., 1.], [1., 1.]]), config.patch_mean_pdf_path)
@@ -442,7 +444,7 @@ def test_training_etopo_references_use_calibration(tmp_path, z_level, write_cali
         assert recorded["refiner_path"] == str(config.refiner_path.resolve())
     else:
         assert kwargs["refiner"] is None
-    assert kwargs["structure_fit"] == calibration.asinh.structure
+    assert kwargs["patch_features"].divisor.item() == pytest.approx(calibration.critic_difference_asinh_divisor)
     assert kwargs["residual_geometric_mean"] == calibration.residual_geometric_mean
     model = kwargs["model"]
     assert model.output_response.vs.item() == pytest.approx(calibration.asinh.residual.vs)
@@ -465,9 +467,8 @@ def test_training_etopo_references_use_calibration(tmp_path, z_level, write_cali
     assert not (config.model_run_dir / "best_generator.safetensors").exists()
 
 
-def test_critic_and_hyperplanes_receive_same_asinh_normalized_patches():
-    structure_fit = AsinhFit(0.8, 3.0, 1.0, 5.0)
-    stage, context, _, critic, probes = make_stage(structure_fit=structure_fit)
+def test_critic_and_hyperplanes_receive_same_elevation_and_differences():
+    stage, context, _, critic, probes = make_stage()
     critic_inputs, probe_inputs = [], []
     handles = [
         critic.register_forward_pre_hook(lambda module, inputs: critic_inputs.append(inputs)),
@@ -479,29 +480,24 @@ def test_critic_and_hyperplanes_receive_same_asinh_normalized_patches():
         for handle in handles:
             handle.remove()
     data = context.step_data
-    (details, means), = critic_inputs
+    (features,), = critic_inputs
     patches = torch.cat((data.real_patches, data.generated_patches))
-    expected_means = patches.mean((-2, -1), keepdim=True)
-    torch.testing.assert_close(means, expected_means.flatten(1))
-    expected = 0.8 * (3 * (patches - expected_means)).asinh()
-    torch.testing.assert_close(details, expected)
+    torch.testing.assert_close(features, stage._patch_features(patches))
     generated, real = probe_inputs
-    torch.testing.assert_close(details, torch.cat((real, generated)), rtol=0, atol=0)
-    torch.testing.assert_close(details, torch.cat((data.real_normalized, data.generated_normalized)), rtol=0, atol=0)
+    torch.testing.assert_close(features, torch.cat((real, generated)), rtol=0, atol=0)
+    torch.testing.assert_close(features, torch.cat((data.real_critic_features, data.generated_critic_features)), rtol=0, atol=0)
     assert torch.isfinite(data.generator_loss)
 
 
-def test_critic_can_score_mean_elevation_with_identical_patch_detail():
-    critic = ZnPatchCritic("c1/k1")
-    first = critic.first_layer
-    assert first.conv.in_channels == 1
+def test_critic_can_score_elevation_with_identical_differences():
+    critic = PatchCritic("c1/k1")
+    first = critic.network[0]
     with torch.no_grad():
-        first.linear.weight.zero_()
-        first.linear.bias.zero_()
-        first.linear.weight[:, 1].fill_(1.0)
-    details = torch.zeros(2, 1, 2, 2)
-    means = torch.tensor([[-1.0], [2.0]])
-    torch.testing.assert_close(critic(details, means), means.expand(2, 4))
+        first.weight.zero_()
+        first.bias.zero_()
+        first.weight[:, 0].fill_(1.0)
+    elevations = torch.tensor([-1.0, 2.0]).reshape(2, 1, 1, 1).expand(2, 1, 2, 2)
+    torch.testing.assert_close(critic(CriticPatchFeatures(0.25)(elevations)), elevations.flatten(1))
 
 
 @pytest.mark.parametrize("size", [4, 6, 8, 10])
@@ -529,13 +525,11 @@ def test_refiner_noise_reuses_the_aligned_patch_and_distinct_surrounding_values(
 def test_refiner_interpolation_preserves_block_means_and_trains_only_neighbor_scores(device, score_case):
     if device == "cuda:0" and not torch.cuda.is_available():
         pytest.skip("CUDA host required")
-    fit = AsinhFit(vs=1.5, vh=3.0, stddev=1.0, peak=5.0)
     refiner = PatchRefiner(z_level=1).to(device).eval().requires_grad_(False)
     stage, _, _, critic, _ = make_stage(
-        device=device, structure_fit=fit, critic_interpolation_loss_weight=0.5, refiner=refiner,
+        device=device, critic_interpolation_loss_weight=0.5, refiner=refiner,
     )
     fake = (torch.arange(48., device=device).reshape(3, 1, 4, 4) / 16).requires_grad_()
-    means = fake.mean(dim=(2, 3), keepdim=True)
     fake_scores = fake.new_tensor([[4., -4.], [2., 4.], [1., 1.]], requires_grad=True)
     first_refined = [-4., 4.] if score_case == "no_eligible" else [-4., 6.]
     refined_scores = fake.new_tensor([first_refined, [9., -5.], [2., 0.]], requires_grad=True)
@@ -550,18 +544,16 @@ def test_refiner_interpolation_preserves_block_means_and_trains_only_neighbor_sc
         torch.testing.assert_close(patches, parents)
         return patches.repeat_interleave(2, -2).repeat_interleave(2, -1)
 
-    def score(detail, mean_context):
+    def score(features):
         if not torch.is_grad_enabled():
-            torch.testing.assert_close(detail, fit.transform(refine(refiner, parents, noise=refiner_noise) - means))
-            torch.testing.assert_close(mean_context, means.flatten(1))
+            torch.testing.assert_close(features, stage._patch_features(refine(refiner, parents, noise=refiner_noise)))
             return refined_scores
-        about_fake = 0.25 * (parents[:1].repeat_interleave(2, -2).repeat_interleave(2, -1) - fake[:1])
-        toward, away = fake[:1] + about_fake, fake[:1] - about_fake
-        torch.testing.assert_close(detail, fit.transform(torch.cat((toward, away)) - means[:1]))
-        torch.testing.assert_close(mean_context, means[:1].flatten(1).repeat(2, 1))
-        linear = torch.sinh(detail / fit.vs) / fit.vh + means[:1]
-        torch.testing.assert_close(torch.nn.functional.avg_pool2d(linear, 2), parents[:1].expand(2, -1, -1, -1))
-        assert not detail.requires_grad and not mean_context.requires_grad
+        endpoint = fake.detach()[:1]
+        about_fake = 0.25 * (parents[:1].repeat_interleave(2, -2).repeat_interleave(2, -1) - endpoint)
+        toward, away = endpoint + about_fake, endpoint - about_fake
+        torch.testing.assert_close(features, stage._patch_features(torch.cat((toward, away))))
+        torch.testing.assert_close(torch.nn.functional.avg_pool2d(features[:, :1], 2), parents[:1].expand(2, -1, -1, -1))
+        assert not features.requires_grad
         return neighbor_scores
 
     with (
@@ -569,7 +561,7 @@ def test_refiner_interpolation_preserves_block_means_and_trains_only_neighbor_sc
         patch.object(torch, "rand_like", return_value=fake.new_tensor([0.25])),
         patch.object(critic, "forward", side_effect=score) as score_patch,
     ):
-        loss, changes = stage._refiner_interpolation_loss(fake, means, fake_scores, refiner_noise)
+        loss, changes = stage._refiner_interpolation_loss(fake, fake_scores, refiner_noise)
     refine_frozen.assert_called_once()
     if score_case == "no_eligible":
         score_patch.assert_called_once()

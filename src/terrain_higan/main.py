@@ -29,13 +29,13 @@ def main(argv: list[str] | None = None):
     setup_pytorch()
     tensorboard_helpers.start_tensorboard_detached(host=args.tensorboard_host, port=args.tensorboard_port)
 
-    # train_z0_generator()
-    # for z in range(1, 11):
-    #     train_zn_map_upscaler(ZnUpscalerConfig(z_level=z))
+    train_z0_generator()
+    for z in range(1, 11):
+        train_zn_map_upscaler(ZnUpscalerConfig(z_level=z))
     #
     # train_patch_refiner(PatchRefinerConfig(z_level=10, source="etopo"))
-    for z in (13, 14):
-        train_zn_map_upscaler(ZnUpscalerConfig(z_level=z))
+    # for z in (13, 14):
+    #     train_zn_map_upscaler(ZnUpscalerConfig(z_level=z))
 
 
 if __name__ == "__main__":

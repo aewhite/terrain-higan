@@ -10,8 +10,8 @@ from tensorboard.backend.event_processing.event_accumulator import EventAccumula
 from torch.utils.tensorboard import SummaryWriter
 
 from terrain_higan.projects.z0_generator import stages as z0_stages
-from terrain_higan.projects.z0_generator.models import PatchCritic
-from terrain_higan.training.patch_hyperplanes import PatchHyperplanes
+from terrain_higan.models.patch_critic import CriticPatchFeatures, PatchCritic
+from terrain_higan.training.patch_hyperplanes import StandardizedHyperplanes
 from terrain_higan.projects.z0_generator.stages import GANTrainStage, TensorBoardLogStage, Z0GeneratorStepData
 from terrain_higan.training import TrainingContext
 from terrain_higan.visualization.grids import make_logging_image_grid
@@ -168,7 +168,7 @@ def _check_training(device_name: str, constant_field: bool, interpolation_weight
         generator_adversarial_loss_weight=1.0,
         generator_elevation_loss_weight=0.1,
         generator_hyperplane_loss_weight=1.0,
-        probes=make_probes(device),
+        probes=make_probes(device), patch_features=CriticPatchFeatures(0.25).to(device),
         critic_center_loss_weight=0.001,
         critic_l1_loss_weight=1e-5,
         critic_interpolation_loss_weight=interpolation_weight,
@@ -181,8 +181,8 @@ def _check_training(device_name: str, constant_field: bool, interpolation_weight
         patch_mean_pdf=torch.tensor([[-1., 1.], [1., 1.]], device=device), patches_per_batch=2,
     ).run(context)
     real_patches = context.step_data.real_patches.clone()
-    critic_forwards = []
-    handle = discriminator.register_forward_hook(lambda module, inputs, output: critic_forwards.append(output.detach().clone()))
+    critic_inputs = []
+    handle = discriminator.register_forward_pre_hook(lambda module, inputs: critic_inputs.append(inputs[0].detach()))
     with (patch.object(stage._probes, "refresh", wraps=stage._probes.refresh) as refresh,
           patch.object(stage, "_compute_elevation_loss", wraps=stage._compute_elevation_loss) as elevation_loss):
         stage.run(context)
@@ -194,7 +194,9 @@ def _check_training(device_name: str, constant_field: bool, interpolation_weight
     data = context.step_data
 
     torch.testing.assert_close(data.real_patches, real_patches)
-    assert len(critic_forwards) == (2 if interpolation_weight else 1)
+    assert len(critic_inputs) == (2 if interpolation_weight else 1)
+    torch.testing.assert_close(critic_inputs[0], stage._patch_features(torch.cat((real_patches, data.generated_norm_patches))))
+    torch.testing.assert_close(refresh.call_args.args[0], critic_inputs[0][:len(real_patches)])
     torch.testing.assert_close(data.generator_adversarial_loss, F.elu(-data.fake_scores).mean())
     torch.testing.assert_close(
         data.generator_loss,
@@ -235,7 +237,7 @@ def _check_training(device_name: str, constant_field: bool, interpolation_weight
     } | {f"probes/{index}/{population}" for index in range(9) for population in ("real", "generated")}
     probes = stage._probes
     for population, patches in (("real", data.real_patches), ("generated", data.generated_norm_patches)):
-        expected_scores = probes(probes.normalize(patches))
+        expected_scores = probes(stage._patch_features(patches))
         for index in range(9):
             values = histograms[f"probes/{index}/{population}"]
             torch.testing.assert_close(values, expected_scores[:, index])
@@ -259,7 +261,7 @@ def _check_training(device_name: str, constant_field: bool, interpolation_weight
 
 
 def make_probes(device="cpu"):
-    return PatchHyperplanes(z_level=0, patch_size=3, count=9).to(device)
+    return StandardizedHyperplanes(patch_size=3, channels=5, count=9).to(device)
 
 
 def test_elevation_loss_preserves_sorted_distribution_formula():
@@ -276,15 +278,18 @@ def test_elevation_loss_preserves_sorted_distribution_formula():
     assert field.grad[2].item() == 0
 
 
-def test_hyperplane_loss_reaches_field_without_constraining_its_mean():
+def test_hyperplane_loss_reaches_generated_elevations():
     from terrain_higan.training.patch_hyperplanes import sorted_hyperplane_loss
     probes = make_probes()
+    patch_features = CriticPatchFeatures(0.25)
     patches = torch.randn(4, 1, 3, 3, requires_grad=True)
     real = torch.randn_like(patches)
-    loss = sorted_hyperplane_loss(probes(probes.normalize(patches)), probes(probes.normalize(real)))
+    real_features = patch_features(real)
+    probes.refresh(real_features)
+    loss = sorted_hyperplane_loss(probes(patch_features(patches)), probes(real_features))
     loss.backward()
     assert torch.isfinite(patches.grad).all() and patches.grad.abs().sum() > 0
-    torch.testing.assert_close(probes.normalize(patches + 3), probes.normalize(patches), atol=2e-6, rtol=1e-5)
+    assert patches.grad.sum().abs() > 0
 
 
 @pytest.mark.parametrize("raw_value, gradient", [
@@ -347,7 +352,7 @@ def test_updates_isolate_critic_weights():
         stage = GANTrainStage(
             generator=generator, discriminator=critic,
             generator_optimizer=generator_optimizer, discriminator_optimizer=critic_optimizer,
-            probes=make_probes(), noise_size=7, patch_size=3,
+            probes=make_probes(), patch_features=CriticPatchFeatures(0.25), noise_size=7, patch_size=3,
             generator_adversarial_loss_weight=1., generator_elevation_loss_weight=0.1,
             device=torch.device("cpu"),
         )
@@ -502,28 +507,25 @@ def test_batch_config_decouples_patch_count_from_field_area():
         assert config.patches_per_batch >= 1024
 
 
-def test_mean_conditioning_supplies_adversarial_gradients_to_generator_elevations():
-    class MeanCritic(torch.nn.Module):
+def test_elevation_channel_supplies_adversarial_gradients_to_generator_elevations():
+    class ElevationCritic(torch.nn.Module):
         def __init__(self):
             super().__init__()
             self.scale = torch.nn.Parameter(torch.tensor(1.))
 
-        def refresh_clip_bounds(self, real_normalized, real_elevation):
-            pass
-
-        def forward(self, patches, means):
-            return self.scale * means
+        def forward(self, features):
+            return self.scale * features[:, :1].mean(dim=(2, 3))
 
     generator = TestField(1, 1, 1)
     with torch.no_grad():
         generator.weight.zero_()
         generator.bias.zero_()
-    critic = MeanCritic()
+    critic = ElevationCritic()
     stage = GANTrainStage(
         generator=generator, discriminator=critic,
         generator_optimizer=torch.optim.SGD(generator.parameters(), lr=0.01),
         discriminator_optimizer=torch.optim.SGD(critic.parameters(), lr=0.01),
-        probes=make_probes(), noise_size=7, patch_size=3, generated_images_per_batch=2,
+        probes=make_probes(), patch_features=CriticPatchFeatures(0.25), noise_size=7, patch_size=3, generated_images_per_batch=2,
         generator_adversarial_loss_weight=1., generator_elevation_loss_weight=0.,
         generator_hyperplane_loss_weight=0., device=torch.device("cpu"),
     )
@@ -554,17 +556,16 @@ def test_elevation_histograms_log_equal_patch_populations_not_full_fields():
         assert generated.min == generated.max == 2
 
 
-def test_nearest_real_interpolation_conditions_neighbors_and_isolates_gradients():
+def test_nearest_real_interpolation_encodes_neighbors_and_isolates_gradients():
     stage = object.__new__(GANTrainStage)
-    stage._probes = Mock()
-    stage._probes.normalize.side_effect = lambda values: values
+    stage._patch_features = CriticPatchFeatures(0.25)
     critic = torch.nn.Linear(1, 1, bias=False)
     critic.weight.data.fill_(-1.)
     captured = []
 
-    def score(values, means):
-        captured.append((values, means))
-        return critic(means)
+    def score(features):
+        captured.append(features)
+        return critic(features[:, :1].mean(dim=(2, 3)))
 
     stage._discriminator = score
     fake = torch.tensor([0., 0.2]).reshape(2, 1, 1, 1).requires_grad_()
@@ -572,9 +573,8 @@ def test_nearest_real_interpolation_conditions_neighbors_and_isolates_gradients(
     baseline = torch.zeros(2, 1, requires_grad=True)
     with patch("torch.rand_like", side_effect=lambda values: torch.full_like(values, 0.5)):
         loss = stage._nearest_real_interpolation_loss(fake, real, baseline, torch.ones(2, 1))
-    neighbors, means = captured[0]
-    torch.testing.assert_close(neighbors.flatten(), torch.tensor([0.5, 0.6, -0.5, -0.2]))
-    torch.testing.assert_close(means, neighbors.mean((2, 3)))
+    neighbors = torch.tensor([0.5, 0.6, -0.5, -0.2]).reshape(4, 1, 1, 1)
+    torch.testing.assert_close(captured[0], stage._patch_features(neighbors))
     torch.testing.assert_close(loss, torch.tensor(0.45))
     loss.backward()
     assert critic.weight.grad is not None
@@ -601,7 +601,7 @@ def test_cuda_generator_training_smoke():
         generator=generator, discriminator=critic,
         generator_optimizer=torch.optim.AdamW(generator.parameters(), lr=1e-4),
         discriminator_optimizer=torch.optim.AdamW(critic.parameters(), lr=1e-4),
-        probes=make_probes(device), noise_size=28, patch_size=3,
+        probes=make_probes(device), patch_features=CriticPatchFeatures(0.25).to(device), noise_size=28, patch_size=3,
         generator_adversarial_loss_weight=1., generator_elevation_loss_weight=1.,
         device=device,
     )

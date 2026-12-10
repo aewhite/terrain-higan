@@ -16,7 +16,8 @@ from terrain_higan.projects.zn_map_upscaler.analyze_input_maps import analyze_in
 from terrain_higan.projects.zn_map_upscaler.config import Z_LEVEL_CONFIGS, ZnUpscalerConfig
 from terrain_higan.projects.zn_map_upscaler.fabdem_references import FabdemCoverage, FabdemReferencePatchesStage
 from terrain_higan.projects.zn_map_upscaler.generate_input_maps import generate_maps
-from terrain_higan.projects.zn_map_upscaler.models import UpscalerCalibration, ZnPatchCritic, ZnUpscalerModel
+from terrain_higan.models.patch_critic import CRITIC_PATCH_CHANNELS, CriticPatchFeatures, PatchCritic
+from terrain_higan.projects.zn_map_upscaler.models import UpscalerCalibration, ZnUpscalerModel
 from terrain_higan.projects.zn_map_upscaler.reference_patches import load_configured_refiner, reference_patch_batches
 from terrain_higan.training.patch_calibration import (
     DEFAULT_SAMPLE_SIZE, NOISE_SEED, generate_patch_calibration, load_patch_calibration,
@@ -67,7 +68,7 @@ def _train_and_save(config: ZnUpscalerConfig) -> None:
     if config.use_fabdem_references or config.uses_main_refiner or config.critic_interpolation_loss_weight:
         refiner, refiner_path = load_configured_refiner(config, device=device)
         reference_config.update(refiner_path=refiner_path, refiner_z_level=config.refiner_z_level)
-    probes = RandomHyperplanes(patch_size=config.patch_size).to(device)
+    probes = RandomHyperplanes(patch_size=config.patch_size, channels=CRITIC_PATCH_CHANNELS).to(device)
 
     patch_mean_pdf = None
     input_map_patch_mean_pdf = None
@@ -104,13 +105,14 @@ def _train_and_save(config: ZnUpscalerConfig) -> None:
         except FileNotFoundError:
             calibration = None
         if (calibration is None or calibration.residual_geometric_mean is None
-                or calibration.cardinal_difference_asinh_divisor is None):
+                or calibration.cardinal_difference_asinh_divisor is None
+                or calibration.critic_difference_asinh_divisor is None):
             print(f"Generating patch calibration for z{config.z_level}", flush=True)
             generate_patch_calibration(config.z_level, base_dir=config.base_dir, stats_dir=config.analysis_dir, device=device)
             calibration = load_patch_calibration(config.z_level, stats_dir=config.analysis_dir)
-    structure_fit = calibration.asinh.structure
-    if calibration.patch_size != config.patch_size or structure_fit is None or calibration.asinh.residual is None:
-        raise ValueError(f"Expected calibrated {config.patch_size}x{config.patch_size} structure and residual fits for z{config.z_level}")
+    critic_divisor = calibration.critic_difference_asinh_divisor
+    if calibration.patch_size != config.patch_size or critic_divisor is None or calibration.asinh.residual is None:
+        raise ValueError(f"Expected calibrated {config.patch_size}x{config.patch_size} critic differences and residuals for z{config.z_level}")
     residual_geometric_mean = calibration.residual_geometric_mean
     if residual_geometric_mean is None or not 0 < residual_geometric_mean < float("inf"):
         raise ValueError(f"Expected a positive finite residual geometric mean for z{config.z_level}")
@@ -122,7 +124,8 @@ def _train_and_save(config: ZnUpscalerConfig) -> None:
         analyze_training_input_maps(config, device)
         input_map_patch_mean_pdf = load_patch_mean_pdf(config.input_map_patch_mean_pdf_path, device=device)
     _probe_model_save(model, config)
-    critic = ZnPatchCritic(config.critic_layer_specs).to(device)
+    critic = PatchCritic(config.critic_layer_specs).to(device)
+    patch_features = CriticPatchFeatures(critic_divisor).to(device)
     model_optimizer = torch.optim.AdamW(model.parameters(), lr=config.learning_rate, betas=config.adam_betas)
     critic_optimizer = torch.optim.AdamW(critic.parameters(), lr=config.learning_rate, betas=config.adam_betas)
     if not config.profile_only:
@@ -180,7 +183,7 @@ def _train_and_save(config: ZnUpscalerConfig) -> None:
                 critic_interpolation_loss_weight=config.critic_interpolation_loss_weight,
                 refiner=refiner,
                 parent_mean_loss_weight=config.generator_parent_mean_loss_weight,
-                structure_fit=structure_fit,
+                patch_features=patch_features,
                 residual_geometric_mean=residual_geometric_mean,
                 checkpoint=checkpoint,
             ),

@@ -8,16 +8,19 @@ from safetensors.torch import load_file, save_file
 import torch
 from torch.utils.tensorboard import SummaryWriter
 
+from terrain_higan.dataset_stats import load_elevation_normalization
+from terrain_higan.models.patch_critic import CRITIC_PATCH_CHANNELS, CriticPatchFeatures, PatchCritic
 from terrain_higan.projects.z0_generator.config import Z0GeneratorConfig
 from terrain_higan.projects.z0_generator.export import export_z0_generator
-from terrain_higan.projects.z0_generator.models import Z0Generator, PatchCritic
+from terrain_higan.projects.z0_generator.models import Z0Generator
 from terrain_higan.projects.z0_generator.config import CRITIC_LAYER_SPECS
 from terrain_higan.etopo.patch_mean_pdf import load_patch_mean_pdf
-from terrain_higan.etopo.dataloader import _discover_shards
+from terrain_higan.etopo.dataloader import _discover_shards, iter_raw_patch_batches
+from terrain_higan.training.patch_calibration import CARDINAL_SAMPLE_SIZE, fit_critic_difference_asinh_divisor
 from terrain_higan.training.checkpoints import BestWeightsCheckpoint
 from terrain_higan.training.patch_loader_stage import PatchLoaderStage
 from terrain_higan.training.real_patches import SelectRealPatchesStage
-from terrain_higan.training.patch_hyperplanes import PatchHyperplanes
+from terrain_higan.training.patch_hyperplanes import StandardizedHyperplanes
 from terrain_higan.projects.z0_generator.stages import (
     GANTrainStage, TensorBoardLogStage, Z0GeneratorStepData,
     Z0GeneratorLossTrendStage,
@@ -26,6 +29,21 @@ from terrain_higan.projects.zn_map_upscaler.config import ZnUpscalerConfig
 from terrain_higan.projects.zn_map_upscaler.generate_input_maps import generate_maps
 from terrain_higan.tensorboard_utils.tensorboard_helpers import VALID_RUN_MARKER_FILE
 from terrain_higan.training import TrainingLoop
+
+
+def _fit_critic_difference_divisor(config: Z0GeneratorConfig, device: torch.device) -> float:
+    shards = _discover_shards(config.base_dir, config.z_level, config.patch_size)
+    samples = []
+    remaining = CARDINAL_SAMPLE_SIZE
+    for patches in iter_raw_patch_batches(shards, config.patch_size, CARDINAL_SAMPLE_SIZE):
+        samples.append(patches[:remaining])
+        remaining -= len(samples[-1])
+        if not remaining:
+            break
+    if not samples:
+        raise ValueError("No z0 patches found for critic calibration")
+    patches = torch.cat(samples).to(device=device, dtype=torch.float64)
+    return fit_critic_difference_asinh_divisor(patches, load_elevation_normalization().std_m)
 
 
 def train_z0_generator(
@@ -47,9 +65,10 @@ def train_z0_generator(
         config, base_dir=config.base_dir.resolve(strict=True),
         patch_mean_pdf_path=config.patch_mean_pdf_path.resolve(strict=True),
     )
-    probes = PatchHyperplanes(z_level=0, patch_size=3).to(device)
+    critic_divisor = _fit_critic_difference_divisor(config, device)
+    patch_features = CriticPatchFeatures(critic_divisor).to(device)
+    probes = StandardizedHyperplanes(patch_size=config.patch_size, channels=CRITIC_PATCH_CHANNELS).to(device)
     pdf = load_patch_mean_pdf(config.patch_mean_pdf_path, device=device)
-    _discover_shards(config.base_dir, config.z_level, config.patch_size)
     generator = Z0Generator().to(device)
     discriminator = PatchCritic(CRITIC_LAYER_SPECS).to(device)
 
@@ -68,7 +87,8 @@ def train_z0_generator(
 
     config.model_run_dir.mkdir(parents=True, exist_ok=True)
     torch.save(pdf.cpu(), config.model_run_dir / "patch_mean_pdf.pt")
-    (config.model_run_dir / "training_config.json").write_text(json.dumps(asdict(config), default=str, indent=2) + "\n")
+    training_config = dict(asdict(config), critic_difference_asinh_divisor=critic_divisor)
+    (config.model_run_dir / "training_config.json").write_text(json.dumps(training_config, default=str, indent=2) + "\n")
     writer = SummaryWriter(config.run_dir)
 
     (config.run_dir / VALID_RUN_MARKER_FILE).touch()
@@ -114,6 +134,7 @@ def train_z0_generator(
                 generator_adversarial_loss_weight=config.generator_adversarial_loss_weight,
                 generator_elevation_loss_weight=config.generator_elevation_loss_weight,
                 probes=probes,
+                patch_features=patch_features,
                 generator_hyperplane_loss_weight=config.generator_hyperplane_loss_weight,
                 critic_center_loss_weight=config.critic_center_loss_weight,
                 critic_l1_loss_weight=config.critic_l1_loss_weight,

@@ -49,18 +49,22 @@ Output dimensions remain `H-16` by `W-16`, preserving tiled-inference alignment.
 Export metadata uses format version 3 and records the input-concatenation
 architecture and shared z0 normalization. Train and export the full chain together;
 checkpoints must contain the current architecture and fixed bounds.
-The project-local critic uses ReLU in its context layer and LeakyReLU in its remaining
-hidden layers.
-Generated 3x3 crops and reference patches use the same
-mean-centered asinh representation for the project-local elevation-conditioned critic
-and hyperplanes redrawn each batch and calibrated on its real references
-(projection std floor `1e-4`). The generator combines `mean(ELU(-fake_scores))`,
+The critic and hyperplanes receive five channels for each generated or reference
+3×3 crop. The first channel is elevation in shared z0 units. The other four
+are signed north, east, south, and west neighbor-minus-center differences.
+A one-pixel replicate pad preserves patch size and gives zero differences for
+missing neighbors. Training fits an asinh divisor on up to 32,768 ETOPO
+patches so the four transformed difference channels have unit pooled
+population standard deviation, including boundary zeros.
+
+The critic uses plain convolutions with LeakyReLU hidden activations and a
+linear score head. Hyperplanes are redrawn each batch and their projections are
+standardized on its real references (projection std floor `1e-4`).
+The generator combines `mean(ELU(-fake_scores))`,
 sorted hyperplane-score MSE, and the existing sorted pixel-elevation loss. The
 critic uses `mean(ELU(fake_scores)) + mean(ELU(-real_scores))`, score centering,
 and score L1 regularization. Critic weights are not spectrally normalized.
 The ELU term is logged under `loss/critic_adversarial`.
-Each patch's mean remains an explicit critic input with gradients to generated
-elevations, so the adversarial objective can improve mean selection as well as shape.
 Real and generated patches share one critic forward pass. Separate
 `torch.autograd.grad` calls select generator and critic parameter gradients
 from their respective losses before either optimizer updates its weights.
@@ -114,8 +118,8 @@ optimizer update that follows the scored forward pass. Final exports and map
 materialization use the absolute best eligible weights, including gains below 5%.
 `training_state.json` records `export_step` and `export_elevation_loss`.
 
-Runs retain the resolved source paths in `training_config.json` and export
-metadata, along with copies of the PDF and hyperplane calibration. TensorBoard
+Runs retain the resolved source paths, the critic difference divisor in
+`training_config.json`, and a copy of the patch-mean PDF. TensorBoard
 compares equal-sized critic patch batches in `elevations/real` and
 `elevations/generated`. The elevation loss uses the uniform pixel samples.
 It keeps separate objective components, elevation and score histograms, and calibrated

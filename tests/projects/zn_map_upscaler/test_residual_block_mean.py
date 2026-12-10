@@ -63,9 +63,10 @@ class ParentMeanTest(unittest.TestCase):
         data.input_metric_patches = parent_map
         data.denormalized_residuals = residuals.detach()
         data.output_map = output_map.detach()
+        data.real_critic_features = torch.zeros(1, 5, 4, 4)
         for name in (
                 "generator_loss", "generator_adversarial_loss", "generator_hyperplane_loss",
-                "raw_output", "real_normalized", "critic_loss",
+                "raw_output", "critic_loss",
                 "generator_parent_mean_mse", "generator_parent_mean_loss", "generator_parent_mean_contribution",
                 "critic_adversarial_loss", "critic_center_loss", "critic_l1_loss", "critic_interpolation_loss",
         ):

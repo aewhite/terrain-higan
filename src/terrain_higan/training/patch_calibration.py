@@ -88,6 +88,7 @@ class PatchCalibration:
     sin_cos: SinCosCalibration
     residual_geometric_mean: float | None = None
     cardinal_difference_asinh_divisor: float | None = None
+    critic_difference_asinh_divisor: float | None = None
 
 
 def add_patch_noise(
@@ -338,6 +339,22 @@ def fit_cardinal_asinh_divisor(magnitudes: torch.Tensor) -> float | None:
     return ((low + high) / 2).exp().item()
 
 
+def fit_critic_difference_asinh_divisor(patches: torch.Tensor, elevation_scale: float = 1.0) -> float:
+    """Fit signed target-grid differences, including the zeros from replicate padding."""
+    height, width = patches.shape[-2:]
+    # Each interior edge gives a signed pair. Two zero channels along opposing
+    # edges give one zero pair per row or column.
+    magnitudes = torch.cat((
+        patches.diff(dim=-1).flatten(),
+        patches.diff(dim=-2).flatten(),
+        patches.new_zeros(len(patches) * (height + width)),
+    )).abs_().div_(elevation_scale)
+    divisor = fit_cardinal_asinh_divisor(magnitudes)
+    if divisor is None:
+        raise ValueError("No nonzero target-grid differences found for critic calibration")
+    return divisor
+
+
 @torch.inference_mode()
 def generate_patch_calibration(
     z_level: int, *, base_dir: Path | None = None, stats_dir: Path | None = None,
@@ -373,6 +390,7 @@ def generate_patch_calibration(
     samples = []
     remaining = sample_size
     cardinal_samples = []
+    critic_samples = []
     cardinal_remaining = min(sample_size, CARDINAL_SAMPLE_SIZE)
     range_patch_count = 0
     minimums = torch.full((5,), math.inf, device=device, dtype=torch.float64)
@@ -386,8 +404,9 @@ def generate_patch_calibration(
             reference, parents = reference
         patches = reference.to(device=device, dtype=torch.float64)
         if cardinal_remaining:
-            pooled = (F.avg_pool2d(patches[:cardinal_remaining], 2) if parents is None
-                      else parents[:cardinal_remaining])
+            targets = patches[:cardinal_remaining]
+            critic_samples.append(targets.to(device="cpu", copy=True))
+            pooled = F.avg_pool2d(targets, 2) if parents is None else parents[:cardinal_remaining]
             sample = pooled.to(device="cpu", dtype=torch.float64, copy=True)
             cardinal_samples.append(sample)
             cardinal_remaining -= len(sample)
@@ -419,6 +438,8 @@ def generate_patch_calibration(
     magnitudes = _parent_cardinal_magnitudes(torch.cat(cardinal_samples).to(device), cardinal_unit)
     cardinal_divisor = fit_cardinal_asinh_divisor(magnitudes)
     del cardinal_samples, magnitudes
+    critic_divisor = fit_critic_difference_asinh_divisor(torch.cat(critic_samples).to(device), cardinal_unit)
+    del critic_samples
     ranges = PatchValueRanges(*(ValueRange(low, high) for low, high in zip(minimums.tolist(), maximums.tolist())))
     calibration = PatchCalibration(
         z_level=z_level, patch_size=patch_size, sample_count=len(patches), batch_size=batch_size,
@@ -426,6 +447,7 @@ def generate_patch_calibration(
         range_patch_count=range_patch_count, ranges=ranges, sin_cos=sin_cos_stats.calibration(),
         residual_geometric_mean=math.exp(residual_log_sum.item() / nonzero_count),
         cardinal_difference_asinh_divisor=cardinal_divisor,
+        critic_difference_asinh_divisor=critic_divisor,
     )
     if save_mean_pdf:
         pdf = fit_patch_mean_pdf(patches.mean(dim=(1, 2, 3)))

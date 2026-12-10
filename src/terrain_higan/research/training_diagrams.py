@@ -149,7 +149,7 @@ def _z0_flow(diagram, cfg):
     diagram.box("real", f"Normalize meters to z0 units\nSelect {cfg.patch_size}×{cfg.patch_size} patches by inverse mean PDF")
     diagram.box("noise", "Spatial Gaussian noise", "artifact")
     diagram.box("generator", "Valid convolutions and stats-derived clipping\nCrop generated fields for patch scoring", "model")
-    diagram.box("comparison", "Calibrated patch structure and patch mean\nShared real and generated critic forward")
+    diagram.box("comparison", "Elevation and four calibrated cardinal differences\nShared critic and hyperplane inputs")
     diagram.box("elevation", "Sort uniform pixel samples\nETOPO candidates and generated fields")
     diagram.box("generator_loss", "Generator update\nELU adversarial, sorted hyperplanes,\nand sorted pixel-elevation loss", "loss")
     diagram.box("critic_loss", _critic_label(cfg), "loss")
@@ -176,7 +176,7 @@ def _upscaler_flow(diagram, cfg):
     diagram.box("generator", "2× bilinear baseline, calibrated cardinal differences and noise\n"
                              "Convolutions predict a calibrated sinh residual", "model")
     diagram.box("reference", f"{cfg.patch_size}×{cfg.patch_size} reference patches")
-    diagram.box("comparison", "Mean-center and apply calibrated asinh\nCritic also sees the original mean")
+    diagram.box("comparison", "Elevation and four calibrated cardinal differences\nShared critic and hyperplane inputs")
     diagram.box("generator_loss", "Generator update\nELU adversarial, sorted hyperplanes,\n"
                                   "aligned 2×2 parent-mean MSE", "loss")
     diagram.box("critic_loss", _critic_label(cfg), "loss")

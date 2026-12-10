@@ -13,7 +13,8 @@ from terrain_higan.constants import TERRAIN_STATS
 from terrain_higan.projects.z0_generator.export import EXPORT_MINIMUM_INPUT_SIZE, Z0GeneratorExportModule
 from terrain_higan.projects.z0_generator.models import Z0Generator
 from terrain_higan.projects.zn_map_upscaler.geometry import center_crop
-from terrain_higan.projects.zn_map_upscaler.models import ZnPatchCritic, ZnUpscalerModel
+from terrain_higan.models.patch_critic import CriticPatchFeatures, PatchCritic
+from terrain_higan.projects.zn_map_upscaler.models import ZnUpscalerModel
 from terrain_higan.projects.zn_map_upscaler.stages import (
     MaterializedInputMapStage,
     ZnUpscalerStepData,
@@ -162,8 +163,8 @@ class ZnUpscalerTrainingCropsTest(unittest.TestCase):
         model = RegionModel()
         gradients = []
         model.values.register_hook(lambda gradient: gradients.append(gradient.detach().clone()))
-        critic = ZnPatchCritic("c4/k3 c2/k1")
-        probes = RandomHyperplanes(count=4, patch_size=4)
+        critic = PatchCritic("c4/k3 c2/k1")
+        probes = RandomHyperplanes(count=4, patch_size=4, channels=5)
         data = ZnUpscalerStepData()
         data.real_patches = torch.tensor([[0.5, -0.5], [-0.5, 0.5]]).repeat(2, 1, 2, 2)
         data.input_map = torch.zeros(2, 1, 11, 11)
@@ -177,6 +178,7 @@ class ZnUpscalerTrainingCropsTest(unittest.TestCase):
             model_optimizer=torch.optim.SGD(model.parameters(), lr=0.0),
             critic_optimizer=torch.optim.SGD(critic.parameters(), lr=0.0),
             probes=probes,
+            patch_features=CriticPatchFeatures(0.25),
             patch_size=4, patches_per_batch=2,
             hyperplane_loss_weight=0.7,
             critic_center_loss_weight=1., critic_l1_loss_weight=0.01, parent_mean_loss_weight=0.1,
@@ -190,7 +192,7 @@ class ZnUpscalerTrainingCropsTest(unittest.TestCase):
         torch.testing.assert_close(data.denormalized_residuals, expected_residuals)
         torch.testing.assert_close(data.denormalized_residual_patches, expected_residual_patches)
         torch.testing.assert_close(data.generated_patches, expected_residual_patches * 0.3)
-        expected_probe = sorted_hyperplane_loss(probes(data.generated_normalized), probes(data.real_normalized))
+        expected_probe = sorted_hyperplane_loss(probes(data.generated_critic_features), probes(data.real_critic_features))
         torch.testing.assert_close(data.generator_hyperplane_loss, expected_probe)
         torch.testing.assert_close(
             data.generator_loss,
@@ -221,9 +223,10 @@ class ZnUpscalerTrainingCropsTest(unittest.TestCase):
         _, residuals, output = model(data.input_map, torch.randn(2, 4, 16, 16)).split(1, dim=1)
         data.denormalized_residuals = center_crop(residuals, 12).detach()
         data.output_map = center_crop(output, 12).detach()
+        data.real_critic_features = torch.zeros(1, 5, 4, 4)
         for name in (
             "generator_loss", "generator_adversarial_loss", "generator_hyperplane_loss",
-            "raw_output", "real_normalized", "critic_loss",
+            "raw_output", "critic_loss",
             "generator_parent_mean_mse", "generator_parent_mean_loss", "generator_parent_mean_contribution",
             "critic_adversarial_loss", "critic_center_loss", "critic_l1_loss", "critic_interpolation_loss",
         ):

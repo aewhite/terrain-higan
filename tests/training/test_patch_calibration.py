@@ -7,6 +7,7 @@ import torch
 
 from terrain_higan.research import analyze_patches
 from terrain_higan.etopo.normalization import normalize_elevation
+from terrain_higan.models.patch_critic import CriticPatchFeatures
 from terrain_higan.training import patch_calibration
 
 
@@ -129,6 +130,11 @@ def test_calibration_command_preserves_sample_fits_and_scans_all_shards_for_rang
     assert transformed.mean().item() == pytest.approx(0)
     assert transformed.std(correction=0).item() == pytest.approx(1)
     assert asinh_divisor == results.levels[0].cardinal_differences.asinh.divisor
+    critic_features = CriticPatchFeatures(calibration.critic_difference_asinh_divisor).double()(
+        normalize_elevation(clean)
+    )
+    assert critic_features[:, 1:].std(correction=0).item() == pytest.approx(1)
+    assert calibration.critic_difference_asinh_divisor != pytest.approx(asinh_divisor)
 
     del document["residual_geometric_mean"]
     del document["cardinal_difference_asinh_divisor"]
