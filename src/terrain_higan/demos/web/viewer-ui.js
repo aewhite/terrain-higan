@@ -67,6 +67,7 @@
     updateButton.hidden = false;
     drawProgress();
   };
+  TerrainHiGAN.DEFAULT_EXAGGERATION = 5;
   TerrainHiGAN.readViewOption = (value, min, max, fallback) => {
     const number = Number(value);
     return value && Number.isInteger(number) && number >= min && number <= max ? number : fallback;

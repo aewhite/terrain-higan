@@ -1,5 +1,6 @@
 "use strict";
 (() => {
+  const { DEFAULT_EXAGGERATION } = TerrainHiGAN;
   const {
     GlobeRenderer,
     GlobeTileController,
@@ -24,7 +25,7 @@
       ? hash.get("map")
       : "realistic",
     shadows: hash.get("shadows") !== "0",
-    exaggeration: TerrainHiGAN.readViewOption(hash.get("relief"), 1, 10, 1),
+    exaggeration: TerrainHiGAN.readViewOption(hash.get("relief"), 1, 10, DEFAULT_EXAGGERATION),
     maxModel: TerrainHiGAN.readViewOption(
       hash.get("maxModel"),
       MIN_GLOBE_LEVEL,
@@ -739,7 +740,12 @@
           ? anchor
           : null,
     });
-    walk.previousRelief = TerrainHiGAN.readViewOption(hash.get("orbitRelief"), 1, 10, 1);
+    walk.previousRelief = TerrainHiGAN.readViewOption(
+      hash.get("orbitRelief"),
+      1,
+      10,
+      DEFAULT_EXAGGERATION,
+    );
     walk.pause();
   }
   startWorker();

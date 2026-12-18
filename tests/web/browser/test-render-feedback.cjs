@@ -111,7 +111,9 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
         assert(Math.abs(label.y + label.height / 2 - (select.y + select.height / 2)) < 1);
       }
       assert.equal(await page.locator("#shadows").isChecked(), true);
-      assert.equal(await page.locator("#exaggeration").inputValue(), "1");
+      const exaggerationParam = globe ? "relief" : "exaggeration";
+      assert.equal(await page.locator("#exaggeration").inputValue(), "5");
+      assert.equal(beforeCap.get(exaggerationParam), "5");
       assert.equal(await page.locator('#exaggeration option[value="1"]').textContent(), "Off (1×)");
       assert.deepEqual(
         await page
@@ -160,7 +162,7 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
       assert.equal(shared.get("seed"), "18446744073709551615");
       assert.equal(shared.get("map"), "realistic");
       assert.equal(shared.get("shadows"), "0");
-      assert.equal(shared.get(globe ? "relief" : "exaggeration"), "7");
+      assert.equal(shared.get(exaggerationParam), "7");
       assert.equal(shared.get("maxModel"), "14");
       if (globe) {
         assert(Math.abs(Number(shared.get("altitude")) - 2 * 6371000) < 1e-6);
@@ -181,6 +183,15 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
       const restored = readParams();
       for (const key of globe ? ["lat", "lon", "altitude"] : ["x", "y", "z"])
         assert(Math.abs(Number(shared.get(key)) - Number(restored.get(key))) < 1e-6);
+      const off = new URL(copied);
+      shared.set(exaggerationParam, "1");
+      off.hash = shared;
+      await page.goto("about:blank");
+      await page.goto(off.href);
+      await page.waitForFunction(
+        () => document.getElementById("render-indicator").dataset.state === "ready",
+      );
+      assert.equal(await page.locator("#exaggeration").inputValue(), "1");
       assert.deepEqual(errors, []);
       await page.close();
     }

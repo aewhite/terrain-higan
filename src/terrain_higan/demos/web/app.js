@@ -1,5 +1,6 @@
 (() => {
   "use strict";
+  const { DEFAULT_EXAGGERATION } = TerrainHiGAN;
   const canvas = document.querySelector("#world");
   let walkView = null;
   const context = canvas.getContext("2d", { alpha: false });
@@ -45,7 +46,7 @@
     y: 0,
     colormap: "elevation",
     shadows: true,
-    exaggeration: 1,
+    exaggeration: DEFAULT_EXAGGERATION,
     maxModel: TerrainHiGAN.MAX_ZOOM,
     dragging: false,
     pointer: null,
@@ -98,7 +99,12 @@
     if (["realistic", "elevation", "contour"].includes(saved.get("map")))
       state.colormap = saved.get("map");
     state.shadows = saved.get("shadows") !== "0";
-    state.exaggeration = TerrainHiGAN.readViewOption(saved.get("exaggeration"), 1, 10, 1);
+    state.exaggeration = TerrainHiGAN.readViewOption(
+      saved.get("exaggeration"),
+      1,
+      10,
+      DEFAULT_EXAGGERATION,
+    );
     state.maxModel = TerrainHiGAN.readViewOption(
       saved.get("maxModel"),
       0,

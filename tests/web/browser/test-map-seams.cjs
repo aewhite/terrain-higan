@@ -59,10 +59,10 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
       const exaggerationControl = page.locator("#exaggeration");
       const shadowControl = page.locator("#shadows");
       for (const [zoom, exaggeration, shadows, navigate] of [
-        [1, 1, true, true],
-        [1.25, 1, true, true],
-        [1.75, 1, true, true],
-        [7.37, 1, true, true],
+        [1, 5, true, true],
+        [1.25, 5, true, true],
+        [1.75, 5, true, true],
+        [7.37, 5, true, true],
         [7.37, 6, true, false],
         [7.37, 6, false, false],
         [7.37, 6, true, false],
@@ -90,9 +90,8 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
           exaggeration,
           "tiles use the selected exaggeration",
         );
-        const report = await page.evaluate(() => {
+        const report = await page.evaluate((exaggeration) => {
           const params = new URLSearchParams(location.hash.slice(1));
-          const exaggeration = Number(params.get("exaggeration") ?? 1);
           const shadows = params.get("shadows") !== "0";
           const z = Number(params.get("z")),
             model = Math.ceil(z),
@@ -144,7 +143,7 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
                 if (delta > 1) different++;
               }
           return { maximum, different };
-        });
+        }, exaggeration);
         assert(
           report.maximum <= 1,
           `DPR ${deviceScaleFactor}, zoom ${zoom}, exaggeration ${exaggeration}: ${JSON.stringify(report)}`,

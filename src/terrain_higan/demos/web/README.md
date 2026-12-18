@@ -31,7 +31,7 @@ The map starts in **Elevation**, with green lowlands, brown highlands, pale
 peaks, and blue depth tints. **Terrain** uses muted land and ocean colors.
 **Terrain shadows** in Advanced controls hillshade, which starts on. **Terrain**
 and **Elevation** use the same upper-left lighting. **Vertical exaggeration**
-defaults to Off (1×) and scales slopes up to 10× when hillshade is enabled.
+defaults to 5× and scales slopes up to 10× when hillshade is enabled.
 Shared view URLs retain both settings. Elevation uses the
 [Terrain Diffusion relief palette](https://github.com/xandergos/terrain-diffusion/blob/master/terrain_diffusion/inference/relief_map.py)
 with a fixed range from sea level to 9,000 m on land and a fixed depth scale at sea.
@@ -71,7 +71,7 @@ The globe supports the complete z0–z20 hierarchy.
   generated terrain height, including negative values below water.
 - Stars fade into the background at orbital distances and disappear when zooming
   toward the surface.
-- In Advanced, **Terrain shadows** starts on and **Vertical exaggeration** starts off.
+- In Advanced, **Terrain shadows** starts on and **Vertical exaggeration** starts at 5×.
   Vertical exaggeration scales terrain heights up to 10×. Share preserves the
   seed, palette, model cap, shadows, relief, and globe camera position
   and orientation. Saved positions support latitudes from −90° to +90°.
