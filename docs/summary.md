@@ -52,7 +52,6 @@ Training requires CUDA. Python inference and preprocessing also support CPU.
 - [Environment and data setup](environment.md) covers preprocessing, dataset statistics, calibration commands, TensorBoard, and source and weight syncing.
 - [Z0 generator training](../src/terrain_higan/projects/z0_generator/README.md) produces the coarse generator and the first map pool.
 - [Map upscaler training](../src/terrain_higan/projects/zn_map_upscaler/README.md) covers predecessor maps, reference sources, training, and export through z20.
-- [Stochastic patch refiners](../src/terrain_higan/projects/stochastic_patch_refiner/README.md) and the [patch refiner router](../src/terrain_higan/projects/patch_refiner_router/README.md) cover the auxiliary model workflows.
 - [Research tools](research.md) cover offline reports and diagrams. The [profiling guide](zn-map-upscaler-profiling.md) covers CPU and CUDA training traces.
 - [Inference](inference.md), [standalone releases](inference_releases.md), and the [web demo](../src/terrain_higan/demos/web/README.md) cover running and distributing trained models.
 - [Testing](../tests/README.md) covers the maintained Python and web checks.

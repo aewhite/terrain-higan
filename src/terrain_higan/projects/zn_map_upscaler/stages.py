@@ -19,8 +19,7 @@ from terrain_higan.models.cardinal_differences import CardinalDifferences
 from terrain_higan.models.patch_critic import CriticPatchFeatures, PatchCritic
 from terrain_higan.projects.z0_generator.config import GENERATOR_SHRINK
 from terrain_higan.projects.z0_generator.export import EXPORT_MINIMUM_INPUT_SIZE
-from terrain_higan.projects.stochastic_patch_refiner.models import PatchRefiner, frozen_refinement
-from terrain_higan.training.real_patches import random_crops, random_rotate_and_flip
+from terrain_higan.training.real_patches import random_crops
 from terrain_higan.projects.zn_map_upscaler.config import (
     LARGE_MAP_PREVIEW_TARGET_SIZE,
     METRIC_CONTEXT_MARGIN,
@@ -484,23 +483,6 @@ def select_reference_parents(data: ZnUpscalerStepData, parent_size: int) -> torc
     return parents
 
 
-class RefineReferencePatchesStage:
-    """Create z11+ references from parent-aligned crops of the selected inputs."""
-
-    def __init__(self, refiner: PatchRefiner, *, augment_real_patches: bool = False) -> None:
-        self._augment_real_patches = augment_real_patches
-        self.refiner = refiner.eval().requires_grad_(False)
-
-    @torch.no_grad()
-    def run(self, context: TrainingContext[ZnUpscalerStepData]) -> None:
-        data = context.step_data
-        patches = select_reference_parents(data, self.refiner.parent_size)
-        with profile_range("references/refiner_forward"):
-            refined = frozen_refinement(self.refiner, patches)
-        with profile_range("references/augmentation"):
-            data.real_patches = random_rotate_and_flip(refined) if self._augment_real_patches else refined
-
-
 class ZnUpscalerTrainStage:
     def __init__(
         self, *, model: ZnUpscalerModel, critic: PatchCritic,
@@ -510,7 +492,6 @@ class ZnUpscalerTrainStage:
         critic_center_loss_weight: float, critic_l1_loss_weight: float,
         parent_mean_loss_weight: float,
         critic_interpolation_loss_weight: float = 0.0,
-        refiner: PatchRefiner | None = None,
         interpolation_targets: Callable[[ZnUpscalerStepData, torch.Tensor], tuple[torch.Tensor, torch.Tensor]] | None = None,
         residual_geometric_mean: float = 1.0,
         checkpoint: BestWeightsCheckpoint | None = None,
@@ -527,20 +508,10 @@ class ZnUpscalerTrainStage:
         self._residual_scale_squared = residual_geometric_mean ** 2
         self._checkpoint = checkpoint
         self._critic_center_loss_weight, self._critic_l1_loss_weight = critic_center_loss_weight, critic_l1_loss_weight
-        if critic_interpolation_loss_weight and refiner is None and interpolation_targets is None:
-            raise ValueError("Critic interpolation requires a frozen patch refiner or measured targets")
+        if critic_interpolation_loss_weight and interpolation_targets is None:
+            raise ValueError("Critic interpolation requires measured targets")
         self._critic_interpolation_loss_weight = critic_interpolation_loss_weight
-        self._refiner = refiner
         self._interpolation_targets = interpolation_targets
-
-    def _refiner_interpolation_loss(
-        self, generated_patches: torch.Tensor, fake_scores: torch.Tensor,
-        refiner_noise: torch.Tensor,
-    ) -> tuple[torch.Tensor, CriticInterpolationScoreChanges]:
-        with torch.no_grad():
-            pooled = F.avg_pool2d(generated_patches.detach(), 2)
-            refined = frozen_refinement(self._refiner, pooled, noise=refiner_noise)
-        return self._critic_interpolation_loss(generated_patches, fake_scores, refined)
 
     def _critic_interpolation_loss(
         self, generated_patches: torch.Tensor, fake_scores: torch.Tensor, targets: torch.Tensor,
@@ -588,7 +559,7 @@ class ZnUpscalerTrainStage:
             rows = data.output_metric_rows + row_offset
             columns = data.output_metric_columns + column_offset
             if data.output_patch_offsets is None:
-                output_patches, patch_rows, patch_columns = sample_patches_from_regions(
+                output_patches, _, _ = sample_patches_from_regions(
                     output_maps, rows=rows, columns=columns,
                     region_size=output_region_size, patch_size=self._patch_size,
                 )
@@ -630,19 +601,11 @@ class ZnUpscalerTrainStage:
         interpolation = critic_loss.new_zeros(())
         if self._critic_interpolation_loss_weight:
             with profile_range("train/critic_interpolation"):
-                if self._interpolation_targets is not None:
-                    with torch.no_grad():
-                        slots, targets = self._interpolation_targets(data, generated_patches.detach())
-                    interpolation, data.interpolation_score_changes = self._critic_interpolation_loss(
-                        generated_patches[slots], fake_scores[slots], targets,
-                    )
-                else:
-                    noise_rows = patch_rows + (2 * noise.shape[-2] - output_maps.shape[-2]) // 2
-                    noise_columns = patch_columns + (2 * noise.shape[-1] - output_maps.shape[-1]) // 2
-                    refiner_noise = _extract_refiner_noise(noise, noise_rows, noise_columns, self._patch_size)
-                    interpolation, data.interpolation_score_changes = self._refiner_interpolation_loss(
-                        generated_patches, fake_scores, refiner_noise,
-                    )
+                with torch.no_grad():
+                    slots, targets = self._interpolation_targets(data, generated_patches.detach())
+                interpolation, data.interpolation_score_changes = self._critic_interpolation_loss(
+                    generated_patches[slots], fake_scores[slots], targets,
+                )
                 critic_loss = critic_loss + self._critic_interpolation_loss_weight * interpolation
         with profile_range("train/generator_gradients"):
             model_gradients = torch.autograd.grad(generator_loss, self._model_parameters, retain_graph=True)
@@ -827,8 +790,7 @@ class ZnUpscalerTensorBoardStage:
                     self._writer.add_histogram(f"critic_interpolation/{source}_range_scale", scales, step_number)
         if (changes := step_data.interpolation_score_changes) is not None:
             if changes.target.numel():
-                source = "refiner" if step_data.fabdem_matched is None else "target"
-                self._writer.add_histogram(f"critic_interpolation/{source}_delta", changes.target, step_number)
+                self._writer.add_histogram("critic_interpolation/target_delta", changes.target, step_number)
             if changes.toward.numel():
                 self._writer.add_histogram("critic_interpolation/toward_delta", changes.toward, step_number)
                 self._writer.add_histogram("critic_interpolation/away_delta", changes.away, step_number)
@@ -983,31 +945,6 @@ def _extract_patches(
         patch_rows,
         patch_columns,
     ]
-
-
-def _extract_refiner_noise(
-        noise: torch.Tensor, rows: torch.Tensor, columns: torch.Tensor, patch_size: int,
-) -> torch.Tensor:
-    """Pack the patch's 2x2 noise and its surrounding samples into 3x3 groups."""
-    parent_size = patch_size // 2
-    window_size = 3 * parent_size
-    start = (window_size - patch_size) // 2
-    end = start + patch_size
-    # Unpack before cropping so odd patch offsets retain the correct pixel phase.
-    window = _extract_patches(
-        F.pixel_shuffle(noise, 2), torch.arange(noise.shape[0], device=noise.device),
-        rows - start, columns - start, window_size,
-    ).clamp(-5.0, 5.0)
-    core = F.pixel_unshuffle(window[..., start:end, start:end], 2)
-    border = torch.cat((
-        window[..., :start, :].flatten(1),
-        window[..., start:end, :start].flatten(1),
-        window[..., start:end, end:].flatten(1),
-        window[..., end:, :].flatten(1),
-    ), dim=1).reshape(noise.shape[0], 5, parent_size, parent_size)
-    nw, ne, sw, se = core.unbind(dim=1)
-    n, w, center, e, s = border.unbind(dim=1)
-    return torch.stack((nw, n, ne, w, center, e, sw, s, se), dim=1)
 
 
 def _display_height(normalized_height: torch.Tensor) -> torch.Tensor:

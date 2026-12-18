@@ -15,7 +15,6 @@ tests/
   models/                        shared upscaling and noise clipping
   packaging/                     standalone inference release staging
   projects/z0_generator/         generator training and export
-  projects/stochastic_patch_refiner/ independent z10 refinement, frozen inference, CUDA training, PT2 export
   projects/zn_map_upscaler/       input maps, training, logging, profiling, export
   training/                      shared losses and isolated GAN parameter gradients
   fixtures/                      versioned cross-runtime contract data

@@ -12,34 +12,23 @@ SVG = "{http://www.w3.org/2000/svg}"
 XLINK = "{http://www.w3.org/1999/xlink}"
 
 
-def test_refiner_dependencies_follow_training_modes():
+def test_upscaler_dependencies_follow_the_reference_sources():
     workflow = build_workflow()
 
     def prerequisites(target):
         return {edge.source: edge for edge in workflow.dependencies if edge.target == target}
 
-    assert prerequisites("upscaler_z3")["etopo_refiner_z3"].conditional
-    assert prerequisites("upscaler_z4")["etopo_refiner_z4"].conditional
+    assert set(prerequisites("upscaler_z3")) == {
+        "normalization", "maps_z2", "etopo_data_z3", "etopo_pdf_z3",
+    }
     for target in range(11, 21):
         key = f"upscaler_z{target}s"
-        dependencies = prerequisites(key)
-        assert all("refiner" not in source for source in dependencies)
-        assert not dependencies["etopo_data_z10"].conditional
         fabdem = f"fabdem_data_z{min(target, 14)}"
-        assert not dependencies[fabdem].conditional
+        parent_maps = "maps_z10" if target == 11 else f"maps_z{target - 1}s"
+        assert set(prerequisites(key)) == {"normalization", parent_maps, "etopo_data_z10", fabdem}
         diagram = build_model_flow(key, workflow)
         assert any(edge.source == "etopo_data_z10" and edge.target == "reference" for edge in diagram.edges)
         assert any(edge.source == fabdem and edge.target == "reference" for edge in diagram.edges)
-
-    assert set(prerequisites("main_refiner_z11")) == {
-        "normalization", "etopo_refiner_z10", "fabdem_refiner_z11", "router_z11", "maps_z10",
-    }
-    assert set(prerequisites("main_refiner_z12")) == {
-        "normalization", "main_refiner_z11", "fabdem_refiner_z12", "router_z12", "maps_z11s",
-    }
-    assert set(prerequisites("router_z12")) == {
-        "normalization", "fabdem_data_z12", "fabdem_calibration", "maps_z11s",
-    }
 
 
 def test_etopo_sampling_pdfs_are_generated_before_training():
@@ -56,7 +45,6 @@ def test_etopo_sampling_pdfs_are_generated_before_training():
         ("etopo_stats_z10", "etopo_pdf_z10"),
         ("etopo_data_z10", "upscaler_z10"),
         ("etopo_pdf_z10", "upscaler_z10"),
-        ("etopo_pdf_z10", "etopo_refiner_z10"),
     } <= edges
     assert ("etopo_pdf_z10", "upscaler_z11s") not in edges
 
@@ -74,11 +62,9 @@ def test_d2_exports_resolvable_navigation_and_standalone_figures(tmp_path):
 
     interactive = tmp_path / "interactive"
     static = tmp_path / "static"
-    assert "main_refiners.svg" in _links(interactive / "index.svg")
-    assert {"index.svg", "main_refiner_z12.svg"} <= _links(interactive / "main_refiners.svg")
-    assert {"main_refiners.svg", "main_refiner_z11.svg", "fabdem_refiner_z12.svg", "router_z12.svg"} <= _links(
-        interactive / "main_refiner_z12.svg"
-    )
+    assert {"generator_z0.svg", "upscalers.svg", "fabdem_upscalers.svg"} <= _links(interactive / "index.svg")
+    assert {"index.svg", "upscaler_z12s.svg"} <= _links(interactive / "fabdem_upscalers.svg")
+    assert "fabdem_upscalers.svg" in _links(interactive / "upscaler_z12s.svg")
     for svg in interactive.glob("*.svg"):
         for link in _links(svg):
             assert (svg.parent / link).is_file(), (svg, link)

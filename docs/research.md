@@ -79,9 +79,7 @@ python -m terrain_higan.research.training_diagrams
 Open `runs/training_diagrams/viewer.html` in your browser. The file contains all
 boards and works offline when opened directly from disk. Drag to pan, scroll to
 zoom, or use the zoom buttons and **Fit**. Select a model family, then a zoom to
-drill down into its inputs, normalization, losses, and exports. Frozen model
-inputs link to their own flows. Dashed arrows in the overview indicate
-dependencies that apply when critic interpolation is enabled.
+drill down into its inputs, normalization, losses, and exports.
 
 The ETOPO branch traces how raw shards and the shared z0 normalization become
 the [patch-mean PDFs used for training](environment.md#dataset-statistics-and-patch-mean-pdfs).

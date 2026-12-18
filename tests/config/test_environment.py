@@ -236,19 +236,16 @@ def test_training_cli_forwards_tensorboard_options_and_builds_chain_in_order(mon
     from terrain_higan import main
 
     monkeypatch.setattr(main, "setup_pytorch", Mock())
-    training = Mock()
-    monkeypatch.setattr(main, "train_z0_generator", training.z0)
-    monkeypatch.setattr(main, "train_zn_map_upscaler", training.upscaler)
-    monkeypatch.setattr(main, "train_patch_refiner", training.refiner)
+    train = Mock()
+    monkeypatch.setattr(main, "train_zn_map_upscaler", train)
     launch = Mock()
     monkeypatch.setattr(main.tensorboard_helpers, "start_tensorboard_detached", launch)
     main.main(["--tensorboard-host", "127.0.0.1", "--tensorboard-port", "6013"])
     launch.assert_called_once_with(host="127.0.0.1", port=6013)
-    assert [(call[0], call.args[0].z_level) for call in training.mock_calls if call[0] != "z0"] == (
-        [("upscaler", z) for z in range(1, 11)] + [("refiner", 10), ("upscaler", 11), ("upscaler", 12)]
-    )
-    assert training.refiner.call_args.args[0].source == "etopo"
-    assert all(call.args[0].use_fabdem_references for call in training.upscaler.call_args_list[-2:])
+    configs = [call.args[0] for call in train.call_args_list]
+    levels = [config.z_level for config in configs]
+    assert levels and levels == list(range(levels[0], levels[-1] + 1))
+    assert all(config.use_fabdem_references for config in configs)
 
 
 def test_tensorboard_prunes_to_25_runs_across_project_directories(tmp_path):
@@ -258,7 +255,7 @@ def test_tensorboard_prunes_to_25_runs_across_project_directories(tmp_path):
     for index in range(30):
         timestamp = f"20261124_1200{index:02}"
         path = (tmp_path / f"zn_map_upscaler_z1_{timestamp}" if index % 2 == 0 else
-                tmp_path / "stochastic_patch_refiner/z1" / f"{timestamp}_123456")
+                tmp_path / "zn_map_upscaler/z1" / f"{timestamp}_123456")
         path.mkdir(parents=True)
         (path / "events.out.tfevents.test").touch()
         runs.append(path)

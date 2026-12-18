@@ -24,7 +24,6 @@ from terrain_higan.projects.zn_map_upscaler.fabdem_references import (
 from terrain_higan.projects.zn_map_upscaler.generate_input_maps import generate_maps
 from terrain_higan.models.patch_critic import CRITIC_PATCH_CHANNELS, CriticPatchFeatures, PatchCritic
 from terrain_higan.projects.zn_map_upscaler.models import UpscalerCalibration, ZnUpscalerModel
-from terrain_higan.projects.zn_map_upscaler.reference_patches import load_configured_refiner, reference_patch_batches
 from terrain_higan.training.patch_calibration import (
     DEFAULT_SAMPLE_SIZE, NOISE_SEED, generate_patch_calibration, load_patch_calibration,
 )
@@ -42,7 +41,6 @@ from terrain_higan.projects.zn_map_upscaler.save import (
 )
 from terrain_higan.projects.zn_map_upscaler.stages import (
     MaterializedInputMapStage,
-    RefineReferencePatchesStage,
     ZnUpscalerLargeMapPreviewStage,
     ZnUpscalerLossTrendStage,
     ZnUpscalerStepData,
@@ -70,10 +68,6 @@ def _train_and_save(config: ZnUpscalerConfig) -> None:
     validate_profile_device(config)
     device = torch.device(config.device)
     reference_config = {}
-    refiner = None
-    if config.uses_main_refiner or (config.critic_interpolation_loss_weight and not config.use_fabdem_references):
-        refiner, refiner_path = load_configured_refiner(config, device=device)
-        reference_config.update(refiner_path=refiner_path, refiner_z_level=config.refiner_z_level)
     probes = RandomHyperplanes(patch_size=config.patch_size, channels=CRITIC_PATCH_CHANNELS).to(device)
 
     patch_mean_pdf = None
@@ -93,18 +87,6 @@ def _train_and_save(config: ZnUpscalerConfig) -> None:
                                 elevation_bounds_source="measured_references",
                                 fabdem_coverage_path=coverage_dir / "coverage.json")
         _calibrate_fabdem(config, input_map_patch_mean_pdf, device, coverage_dir)
-        calibration = load_patch_calibration(config.z_level, stats_dir=config.analysis_dir)
-    elif config.uses_main_refiner:
-        reference_config["reference_source"] = "refiner"
-        references = reference_patch_batches(
-            config, sample_count=DEFAULT_SAMPLE_SIZE, device=device,
-            seed=NOISE_SEED + config.z_level + 100, refiner=refiner,
-        )
-        print(f"Generating patch calibration from the z{config.refiner_z_level} main refiner for z{config.z_level}", flush=True)
-        generate_patch_calibration(
-            config.z_level, stats_dir=config.analysis_dir, device=device, batch_size=config.patches_per_batch,
-            normalized_batches=(patches for patches, _ in references),
-        )
         calibration = load_patch_calibration(config.z_level, stats_dir=config.analysis_dir)
     else:
         base_dir = config.base_dir.resolve(strict=True)
@@ -161,8 +143,6 @@ def _train_and_save(config: ZnUpscalerConfig) -> None:
             *loaders, references = _make_fabdem_stages(config, device)
             stages.extend((*loaders, references))
             interpolation_targets = references.interpolation_targets
-        elif config.uses_main_refiner:
-            stages.append(RefineReferencePatchesStage(refiner, augment_real_patches=config.augment_real_patches))
         else:
             stages.extend([
                 PatchLoaderStage(
@@ -190,7 +170,6 @@ def _train_and_save(config: ZnUpscalerConfig) -> None:
                 critic_center_loss_weight=config.critic_center_loss_weight,
                 critic_l1_loss_weight=config.critic_l1_loss_weight,
                 critic_interpolation_loss_weight=config.critic_interpolation_loss_weight,
-                refiner=refiner,
                 interpolation_targets=interpolation_targets,
                 parent_mean_loss_weight=config.generator_parent_mean_loss_weight,
                 patch_features=patch_features,
@@ -203,7 +182,7 @@ def _train_and_save(config: ZnUpscalerConfig) -> None:
                 log_every_steps=config.log_every_steps,
                 image_every_steps=config.image_every_steps,
                 critic_extreme_patch_count=config.critic_extreme_patch_count,
-                dct_patch_size=config.patch_size if config.uses_main_refiner or config.use_fabdem_references else None,
+                dct_patch_size=config.patch_size if config.use_fabdem_references else None,
             ),
             ZnUpscalerLargeMapPreviewStage(
                 writer,
@@ -419,8 +398,6 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--profile-only", action="store_true", help="Stop after capture without saving trained models or rebuilding maps")
     parser.add_argument("--base-dir", type=Path, default=defaults.base_dir)
     parser.add_argument("--fabdem-base-dir", type=Path, default=defaults.fabdem_base_dir)
-    parser.add_argument("--fabdem-references", action=argparse.BooleanOptionalAction,
-                        help="Match FABDEM and z10 ETOPO references at z11–z20. Use --no-fabdem-references for main-refiner targets.")
     parser.add_argument("--reference-mean-tolerance-m", type=float, default=defaults.reference_mean_tolerance_m,
                         help="Maximum absolute parent-to-reference mean elevation difference in meters")
     parser.add_argument("--reference-match-temperature-m", type=float, default=defaults.reference_match_temperature_m,
@@ -429,7 +406,6 @@ def main(argv: list[str] | None = None) -> None:
                         help="Minimum mean elevation in meters for both FABDEM and its matched parent")
     parser.add_argument("--etopo-max-mean-m", type=float, default=defaults.etopo_max_mean_m,
                         help="Maximum mean elevation in meters for both ETOPO and its matched parent")
-    parser.add_argument("--refiner-path", type=Path, help="Override the critic interpolation refiner at z1–z10")
     parser.add_argument("--patch-mean-pdf-path", type=Path)
     parser.add_argument("--analysis-dir", type=Path, default=defaults.analysis_dir,
                         help="Stats root containing zN/calibration.json")
@@ -437,8 +413,8 @@ def main(argv: list[str] | None = None) -> None:
     for name in ("generator_hyperplane_loss_weight", "critic_center_loss_weight", "critic_l1_loss_weight"):
         parser.add_argument("--" + name.replace("_", "-"), type=float, default=getattr(defaults, name))
     parser.add_argument("--critic-interpolation-loss-weight", type=float,
-                        help=f"Defaults to {DEFAULT_MEASURED_INTERPOLATION_LOSS_WEIGHT} for measured references "
-                             "at z11–z20 and zero otherwise")
+                        help=f"Defaults to {DEFAULT_MEASURED_INTERPOLATION_LOSS_WEIGHT} at z11–z20. "
+                             "Must be zero at z1–z10.")
     parser.add_argument("--augment-real-patches", action=argparse.BooleanOptionalAction, default=defaults.augment_real_patches)
     args = parser.parse_args(argv)
 
@@ -454,12 +430,10 @@ def main(argv: list[str] | None = None) -> None:
             augment_real_patches=args.augment_real_patches,
             base_dir=args.base_dir,
             fabdem_base_dir=args.fabdem_base_dir,
-            use_fabdem_references=args.fabdem_references,
             reference_mean_tolerance_m=args.reference_mean_tolerance_m,
             reference_match_temperature_m=args.reference_match_temperature_m,
             fabdem_min_mean_m=args.fabdem_min_mean_m,
             etopo_max_mean_m=args.etopo_max_mean_m,
-            refiner_path=args.refiner_path,
             patch_mean_pdf_path=args.patch_mean_pdf_path,
             analysis_dir=args.analysis_dir,
             model_layer_specs=args.model_layer_specs,

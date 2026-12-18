@@ -13,7 +13,6 @@ from torch.utils.tensorboard import SummaryWriter
 
 from tests.fixtures.upscaler_calibration import TEST_UPSCALER_CALIBRATION
 
-from terrain_higan.projects.stochastic_patch_refiner.models import PatchRefiner
 from terrain_higan.projects.zn_map_upscaler import stages
 from terrain_higan.projects.zn_map_upscaler.config import ZnUpscalerConfig
 from terrain_higan.projects.zn_map_upscaler.generate_input_maps import MapBatchSource
@@ -355,12 +354,10 @@ def _check_training(z_level, device_name):
     data.output_metric_rows = torch.zeros(2, dtype=torch.long, device=device)
     data.output_metric_columns = torch.zeros(2, dtype=torch.long, device=device)
     context = TrainingContext(step_number=50_000, step_data=data)
-    reference_upscaler = None
-    if z_level > 10:
+    if config.use_fabdem_references:
         data.input_map.normal_(std=0.01)
         data.input_metric_patches = data.input_map[..., 4:-4, 4:-4]
-        reference_upscaler = PatchRefiner().to(device)
-        stages.RefineReferencePatchesStage(reference_upscaler).run(context)
+        stages.select_reference_parents(data, size // 2)
     real_before = data.real_patches.clone()
     snapshots = []
 
@@ -415,6 +412,4 @@ def _check_training(z_level, device_name):
         assert any(not torch.equal(old, new) for old, new in zip(initial, module.parameters()))
         assert all(torch.isfinite(parameter).all() and parameter.grad is None for parameter in module.parameters())
     assert not data.output_map.requires_grad
-    if reference_upscaler is not None:
-        assert all(not parameter.requires_grad and parameter.grad is None for parameter in reference_upscaler.parameters())
     return stage, data

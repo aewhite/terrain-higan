@@ -150,10 +150,8 @@ TensorBoard records counts and terrain previews under
 
 Use the [z0 generator](../src/terrain_higan/projects/z0_generator/README.md) and
 [map upscaler](../src/terrain_higan/projects/zn_map_upscaler/README.md) guides for
-model prerequisites, training commands, and artifacts. The
-[stochastic patch refiner](../src/terrain_higan/projects/stochastic_patch_refiner/README.md)
-and [router](../src/terrain_higan/projects/patch_refiner_router/README.md) have
-their own guides. For offline reports, see the [research guide](research.md).
+model prerequisites, training commands, and artifacts. For offline reports,
+see the [research guide](research.md).
 
 ## Weights and standalone inference
 
@@ -250,8 +248,8 @@ python -m terrain_higan.etopo.generate_dataset_stats 0
 python -m terrain_higan.etopo.generate_dataset_stats 1
 ```
 
-Run the command once per target zoom. It replaces `<data>/stats/zN/stats.json`
-and `patch_mean_pdf.pt` together. At z0–z10 it reads the configured ETOPO shards.
+Run the command once per target zoom from z0 through z10. It reads the configured
+ETOPO shards and replaces `<data>/stats/zN/stats.json` and `patch_mean_pdf.pt`.
 For a nonzero zoom, it builds missing z0 stats from z0 shards first. To select
 a device, pass `--device cuda:0` or `--device cpu`. The default is CUDA when
 available and CPU otherwise.
@@ -263,15 +261,8 @@ meter-space elevation mean and standard deviation. Bounds, divisors, and PDFs
 use shared z0-normalized units. Z0 residuals are deviations from the patch
 mean. At z1–z10 they are measured against a nearest-upsampled pooled target.
 
-At z11–z20 this command requires the generated predecessor map pool and a
-[trained main stochastic refiner](../src/terrain_higan/projects/stochastic_patch_refiner/README.md#main-refiners-at-z11z14).
-It uses the target zoom's refiner through z14 and the z14 refiner at higher
-zooms. It generates two million 10×10 reference patches from mean-balanced 5×5
-predecessor crops and measures residuals against the nearest-upsampled parents.
-Use `--maps-dir` to select another pool. The stats record the refiner checkpoint
-and map source. This workflow produces dataset statistics and a PDF.
-[Default measured upscaler training](../src/terrain_higan/projects/zn_map_upscaler/README.md#calibration-and-sampling)
-fits `calibration.json` from its matched references during startup.
+[Upscaler training at z11–z20](../src/terrain_higan/projects/zn_map_upscaler/README.md#calibration-and-sampling)
+fits `calibration.json` from matched FABDEM and ETOPO references at startup.
 
 After changing the shared z0 normalization, regenerate the dataset statistics
 and affected patch calibration, rebuild predecessor maps, and retrain and

@@ -1,8 +1,7 @@
-"""Build calibration from physical shards or frozen patch-upscaler references."""
+"""Build dataset statistics and sampling PDFs from ETOPO shards."""
 import argparse
 from dataclasses import asdict
 import json
-from pathlib import Path
 
 import numpy as np
 import torch
@@ -16,9 +15,6 @@ from terrain_higan.dataset_stats import (
 )
 from terrain_higan.etopo.dataloader import DEFAULT_ETOPO_BASE_DIR, _discover_shards, iter_raw_patch_batches
 from terrain_higan.models.zn_training_constants import PATCH_SIZES
-from terrain_higan.paths import DEFAULT_DATA_DIR
-from terrain_higan.projects.zn_map_upscaler.config import ZnUpscalerConfig
-from terrain_higan.projects.zn_map_upscaler.reference_patches import load_configured_refiner, reference_patch_batches
 
 BATCH_SIZE = 8192
 CALIBRATION_PATCHES = 2_000_000
@@ -53,18 +49,11 @@ def _pdf(means):
     return torch.stack(((edges[:-1] + edges[1:]) / 2, density)).to(device="cpu", dtype=torch.float32)
 
 
-def _physical_batches(paths, size):
-    for batch in iter_raw_patch_batches(paths, size, BATCH_SIZE):
-        yield batch, None
-
-
 @torch.inference_mode()
-def generate_dataset_stats(
-    z: int, *, device=None, maps_dir: Path = DEFAULT_DATA_DIR / "maps",
-) -> None:
-    """Replace zN calibration/PDF; z11+ upscales random predecessor-map crops."""
-    if not 0 <= z <= 20:
-        raise ValueError("z must be in 0..20")
+def generate_dataset_stats(z: int, *, device=None) -> None:
+    """Replace the dataset statistics and patch-mean PDF for an ETOPO zoom."""
+    if not 0 <= z <= MAX_ETOPO_PATCH_Z_LEVEL:
+        raise ValueError(f"ETOPO dataset statistics are available for z0–z{MAX_ETOPO_PATCH_Z_LEVEL}")
     device = _stats_device(device)
     print(f"Generating z{z} dataset stats on {device}")
     if z != 0:
@@ -73,49 +62,27 @@ def generate_dataset_stats(
             generate_dataset_stats(0, device=device)
     normalization = load_elevation_normalization() if z else None
     size = PATCH_SIZES[z]
-    reference_config = None
-    if z > MAX_ETOPO_PATCH_Z_LEVEL:
-        reference_config = ZnUpscalerConfig(
-            z_level=z, maps_dir=Path(maps_dir), analysis_dir=DEFAULT_STATS_DIR, use_fabdem_references=False,
-        )
-        refiner, reference_checkpoint = load_configured_refiner(reference_config, device=device)
-        source_z = z - 1
-        sample_count = CALIBRATION_PATCHES
-        sample_ids = np.arange(sample_count)
-        batches = reference_patch_batches(reference_config, sample_count=sample_count,
-                                          device=device, seed=SAMPLE_SEED, refiner=refiner)
-    else:
-        source_z = z
-        paths = _discover_shards(DEFAULT_ETOPO_BASE_DIR, z, size)
-        counts = []
-        for path in paths:
-            if path.stat().st_size % (4 * size * size):
-                raise ValueError(f"Incomplete patch in {path}")
-            counts.append(path.stat().st_size // (4 * size * size))
-        rng = np.random.default_rng(SAMPLE_SEED)
-        sample_count = min(sum(counts), CALIBRATION_PATCHES)
-        sample_ids = np.sort(rng.choice(sum(counts), size=sample_count, replace=False))
-        batches = _physical_batches(paths, size)
-    # Cache the actual stochastic outputs on the host; do not regenerate fit samples.
+    paths = _discover_shards(DEFAULT_ETOPO_BASE_DIR, z, size)
+    counts = []
+    for path in paths:
+        if path.stat().st_size % (4 * size * size):
+            raise ValueError(f"Incomplete patch in {path}")
+        counts.append(path.stat().st_size // (4 * size * size))
+    rng = np.random.default_rng(SAMPLE_SEED)
+    sample_count = min(sum(counts), CALIBRATION_PATCHES)
+    sample_ids = np.sort(rng.choice(sum(counts), size=sample_count, replace=False))
     samples = np.empty((sample_count, 1, size, size), dtype=np.float32)
-    parents = np.empty((sample_count, 1, 5, 5), dtype=np.float32) if reference_config is not None else None
     mean, m2 = torch.zeros(2, dtype=torch.float64, device=device).unbind()
     minimum, residual_min, deviation_min = torch.full((3,), float("inf"), dtype=torch.float64, device=device).unbind()
     maximum, residual_max, deviation_max = torch.full((3,), -float("inf"), dtype=torch.float64, device=device).unbind()
     count = 0
     patch_count = 0
-    for batch, parent_patches in batches:
+    for batch in iter_raw_patch_batches(paths, size, BATCH_SIZE):
         first, last = np.searchsorted(sample_ids, [patch_count, patch_count + len(batch)])
         selected = sample_ids[first:last] - patch_count
         samples[first:last] = batch.cpu().numpy()[selected]
         target = batch.to(device=device, dtype=torch.float64)
-        if parent_patches is not None:
-            parents[first:last] = parent_patches.cpu().numpy()[selected]
-            target = target * normalization.std_m + normalization.mean_m
-            parent = F.interpolate(parent_patches.double(), scale_factor=2, mode="nearest")
-            parent = parent * normalization.std_m + normalization.mean_m
-        else:
-            parent = _pooled_parent(target, z)
+        parent = _pooled_parent(target, z)
         deviation = target - target.mean((2, 3), keepdim=True)
         deviation_min = torch.minimum(deviation_min, deviation.min())
         deviation_max = torch.maximum(deviation_max, deviation.max())
@@ -142,13 +109,10 @@ def generate_dataset_stats(
     for start in range(0, sample_count, BATCH_SIZE):
         batch = slice(start, start + BATCH_SIZE)
         normalized = torch.as_tensor(samples[batch], dtype=torch.float64, device=device)
-        if reference_config is None:
-            normalized = (normalized - normalization.mean_m) / normalization.std_m
+        normalized = (normalized - normalization.mean_m) / normalization.std_m
         means = normalized.mean((2, 3), keepdim=True)
         deviations[batch] = normalized - means
-        parent = (_pooled_parent(normalized, z) if parents is None else F.interpolate(
-            torch.as_tensor(parents[batch], dtype=torch.float64, device=device), scale_factor=2, mode="nearest",
-        ))
+        parent = _pooled_parent(normalized, z)
         residuals[batch] = normalized - parent
         patch_means[batch] = means.flatten()
     stats = TerrainStats(z, mean, std, _divisor(residuals), _divisor(deviations),
@@ -161,23 +125,12 @@ def generate_dataset_stats(
     torch.save(_pdf(patch_means), output / "patch_mean_pdf.pt")
     document = {
         "format_version": 3, "normalization": asdict(normalization), "normalization_z_level": 0,
-        "source_z_level": source_z, "patch_size": size,
+        "source_z_level": z, "patch_size": size,
         "sample_seed": SAMPLE_SEED, "population_std_correction": 0,
         "divisor_method": "population_std(asinh(values / divisor)) = 1",
         "calibration_patch_count": len(samples), "stats": asdict(stats),
         "residual_baseline": "patch_mean" if z == 0 else "nearest(pooled target)",
     }
-    if reference_config is not None:
-        document.update(
-            reference_source="stochastic_patch_refiner",
-            refiner_path=str(reference_checkpoint),
-            input_map_source_dir=str(reference_config.input_map_source_dir.resolve()),
-            reference_sampling="mean_balanced_5x5",
-            reference_training_z_level=reference_config.refiner_z_level,
-            patches_per_batch=reference_config.patches_per_batch,
-            reference_z_level=z,
-            residual_baseline="nearest(selected 5x5 parent)",
-        )
     (output / "stats.json").write_text(json.dumps(document, indent=2) + "\n")
     load_dataset_stats.cache_clear()
     print(f"Wrote dataset stats to {output}")
@@ -185,8 +138,7 @@ def generate_dataset_stats(
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("z", type=int)
+    parser.add_argument("z", type=int, choices=range(MAX_ETOPO_PATCH_Z_LEVEL + 1))
     parser.add_argument("--device", default=None, help="Defaults to CUDA when available, otherwise CPU")
-    parser.add_argument("--maps-dir", type=Path, default=DEFAULT_DATA_DIR / "maps")
     args = parser.parse_args()
-    generate_dataset_stats(args.z, device=args.device, maps_dir=args.maps_dir)
+    generate_dataset_stats(args.z, device=args.device)

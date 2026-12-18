@@ -248,8 +248,6 @@ def test_training_calibrates_and_trains_with_mixed_measured_references(tmp_path,
         model_layer_specs="c8/k5 c4/k3/d2 c2/k5 c1/k3", log_every_steps=1, image_every_steps=1,
     )
     object.__setattr__(config, "run_dir", tmp_path / "run")
-    load_refiner = Mock(side_effect=AssertionError("Measured references require no refiner"))
-    monkeypatch.setattr(train, "load_configured_refiner", load_refiner)
 
     axis = torch.arange(20, dtype=torch.float32) - 9.5
     base = (axis[:, None] + 2 * axis) / 2
@@ -327,7 +325,6 @@ def test_training_calibrates_and_trains_with_mixed_measured_references(tmp_path,
     assert fabdem.sum().item() == 4 and etopo.sum().item() == 3
     assert fabdem[retained].sum() == etopo[retained].sum() == 3
     assert len(targets) == len(data.generated_patches) == config.patches_per_batch
-    load_refiner.assert_not_called()
     torch.testing.assert_close(data.reference_parent_means_m.cpu()[~(fabdem | etopo)],
                                torch.tensor([600.]), atol=10, rtol=0)
     torch.testing.assert_close(parents.mean(dim=(1, 2, 3)),
@@ -371,7 +368,6 @@ def test_training_calibrates_and_trains_with_mixed_measured_references(tmp_path,
     assert settings["fabdem_range_cap"] == (z_level == 15)
     assert settings["reference_parent_candidates_per_batch"] == config.input_maps_per_batch
     assert settings["reference_match_temperature_m"] == config.reference_match_temperature_m
-    assert settings["refiner_path"] is None
     assert settings["critic_interpolation_loss_weight"] == config.critic_interpolation_loss_weight
     assert settings["elevation_bounds_source"] == "measured_references"
     assert calibration.ranges.elevation.minimum == pytest.approx(normalize_elevation(-10_845))

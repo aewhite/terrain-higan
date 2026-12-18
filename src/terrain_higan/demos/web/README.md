@@ -272,17 +272,13 @@ Compute tooltip reports the actual provider or fallback reason. Switching from
 WASM parents to WebGPU can change the generated world for an existing seed;
 results are reproducible within the chosen backend, not identical across providers.
 
-Z11 through z20 use their corresponding z11s through z20s checkpoints.
-Super-level training references come from the frozen main patch refiner applied
-to selected 5×5 predecessor-map crops. The refiner matches the target zoom
-through z14, and z15–z20 reuse z14.
-Each export embeds its
-own measured residual scale and stats-derived fixed bounds, initialized from the level's
-`data/stats/zN/stats.json`. ONNX receives `input_map` and `noise` in the model's
+Z11 through z20 use their corresponding z11s through z20s checkpoints. See the
+[upscaler training guide](../../projects/zn_map_upscaler/README.md#reference-sources)
+for the measured FABDEM and ETOPO reference workflow. Each export captures its
+residual response and clipping bounds. ONNX receives `input_map` and `noise` in the model's
 declared units; the worker converts its z0-normalized output into meters
 before caching, rendering, or walking.
-Super-level residual statistics compare each generated reference with its
-nearest-upscaled 5x5 parent. New z1 through z20 exports use bilinear parent
+Z1 through z20 exports use bilinear parent
 upsampling and add the learned residual directly. Responsive clipping applies
 fixed dataset-derived residual and pixel bounds.
 
@@ -466,7 +462,7 @@ distances at device pixel ratios 1 and 2, meter/kilometer units, anchored endpoi
 navigation, clearing, and seed changes. Its screenshots go under `runs/demo-measurement/`.
 Set `CHROME_PATH` or `DEMO_URL` to override the local Chrome path or server URL.
 The worker test checks canonical block reuse, history-independent output, and the
-z1–z20 residual formulas and each level's measured scale and stats-derived fixed bounds using the bundled ONNX models, plus z20 routing.
+z1–z20 residual formulas and each level's measured scale and stats-derived fixed bounds using the bundled ONNX models, plus z20 checkpoint selection.
 On a WebGPU-capable Mac, `MAX_ZOOM=20 node diagnose-backends.cjs` compares raw
 elevations from headed Chrome's WebGPU and WASM workers at each zoom level.
 `MODE=warm WARM_ZOOM=0 WARM_SIZE=32 WORLD_X=-293988345 WORLD_Y=31759354 node diagnose-backends.cjs`

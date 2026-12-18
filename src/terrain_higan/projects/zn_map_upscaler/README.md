@@ -79,16 +79,6 @@ fractions before trimming and matched and retained counts for each source.
 The `references/` and `critic_interpolation/` range-scale histograms show the
 contrast multipliers by source for retained training pairs and matched endpoints.
 
-### Main refiner comparison
-
-Pass `--no-fabdem-references` at z11–z20 to use a frozen main refiner for
-training targets. The trainer uses the target zoom's main refiner through z14
-and the z14 refiner at z15–z20. The checkpoint comes from
-`<models>/stochastic_patch_refiner/zN/latest/generator.pt`. Generate it using
-the [main refiner training guide](../stochastic_patch_refiner/README.md#main-refiners-at-z11z14)
-before running the comparison. This mode fits its own calibration from
-unblurred refiner outputs.
-
 ## Model architecture
 
 Upscaler checkpoints use safetensors with an ordered list of PyTorch layers in
@@ -215,8 +205,8 @@ residuals using `sinh(raw / vs) / vh` from the regular residual fit. Its
 objective combines adversarial ELU, sorted hyperplane MSE, and the aligned
 parent-mean loss.
 
-Critic interpolation defaults to 1.0 with measured references at z11–z20 and
-zero otherwise. Set `--critic-interpolation-loss-weight` to override it.
+Upscaler critic interpolation is available at z11–z20. It defaults to weight
+1.0 and can be tuned or disabled with `--critic-interpolation-loss-weight`.
 Measured interpolation matches each pooled generated patch against the same
 FABDEM and ETOPO candidate pools using the existing elevation filters and
 matching order. Both selected 10×10 endpoints are shifted to the generated
@@ -225,14 +215,7 @@ uses it at z15–z20. Candidate assignments are
 unique within each lookup. A generated patch without an endpoint contributes
 only to the regular objective.
 
-When enabled in the other reference modes, interpolation uses the configured stochastic patch refiner.
-At z1–z10 this defaults to the same-zoom ETOPO refiner. Use `--refiner-path`
-to select a different checkpoint for those zooms.
-The refiner takes the 2×2-pooled generated patch and returns a refinement with the
-same block means. Its nine noise channels reuse the upscaler's noise from the
-same forward pass. The four patch-aligned values occupy the corners of each
-3×3 noise group, and distinct values from the surrounding noise fill the other
-five positions. For each endpoint that scores above its generated patch,
+For each endpoint that scores above its generated patch,
 the critic scores two points in linear elevation space, mirrored around the
 generated patch on the line toward the endpoint. The loss raises scores
 below the generated score toward the endpoint and lowers scores above it
@@ -244,8 +227,7 @@ unweighted loss under `loss/critic_interpolation`.
 
 At each scalar logging step, TensorBoard records signed score changes relative
 to the generated patch under `critic_interpolation/`. The `target_delta`
-histogram covers matched measured endpoints, and `refiner_delta` covers
-refiner endpoints. The `toward_delta` and `away_delta` histograms include
+histogram covers matched measured endpoints. The `toward_delta` and `away_delta` histograms include
 mirrored points for higher-scoring endpoints. The `matched_fraction` reports
 measured matches, and `eligible_fraction` reports how many generated patches
 have a higher-scoring endpoint. Negative toward changes and positive away changes contribute to the
@@ -272,7 +254,7 @@ records the export step and the selected batch's parent-mean MSE when available.
 ## References and diagnostics at z11–z20
 
 The generator's 10×10 patch comes from the same parent location used to choose
-a measured reference or to generate a reference with the frozen main refiner.
+the measured reference.
 Real rotations and reflections follow `--augment-real-patches`, which defaults
 to off. These levels use the shared critic, hyperplane, and parent-mean losses.
 
