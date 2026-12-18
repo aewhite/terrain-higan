@@ -184,23 +184,32 @@
       const height = first.dims[2] * factor - 16;
       const width = first.dims[3] * factor - 16;
       if (height <= 32 && width <= 32) return model.session.run(inputs);
-      const patchHeight = Math.min(32, height),
-        patchWidth = Math.min(32, width);
-      const inputHeight = (patchHeight + 16) / factor,
-        inputWidth = (patchWidth + 16) / factor;
+      // Reserve one coarse pixel per side for cardinal neighbors without raising the input limit.
+      const context = factor === 2 ? 1 : 0;
+      const patchSize = 32 - 2 * factor * context;
+      const patchHeight = Math.min(patchSize, height),
+        patchWidth = Math.min(patchSize, width);
+      const inputHeight = Math.min(first.dims[2], (patchHeight + 16) / factor + 2 * context),
+        inputWidth = Math.min(first.dims[3], (patchWidth + 16) / factor + 2 * context);
+      const outputWidth = factor * inputWidth - 16;
       const values = new Float32Array(width * height);
       for (let top = 0; top < height; top += patchHeight) {
-        const sourceTop = Math.min(top, height - patchHeight);
+        const sourceTop = Math.max(
+          0,
+          Math.min(top / factor - context, first.dims[2] - inputHeight),
+        );
         for (let left = 0; left < width; left += patchWidth) {
-          const sourceLeft = Math.min(left, width - patchWidth);
+          const sourceLeft = Math.max(
+            0,
+            Math.min(left / factor - context, first.dims[3] - inputWidth),
+          );
           const patches = {};
           for (const [name, tensor] of Object.entries(inputs)) {
             const [, channels, rows, columns] = tensor.dims;
             const data = new Float32Array(channels * inputHeight * inputWidth);
             for (let channel = 0; channel < channels; channel++)
               for (let row = 0; row < inputHeight; row++) {
-                const offset =
-                  (channel * rows + sourceTop / factor + row) * columns + sourceLeft / factor;
+                const offset = (channel * rows + sourceTop + row) * columns + sourceLeft;
                 data.set(
                   tensor.data.subarray(offset, offset + inputWidth),
                   (channel * inputHeight + row) * inputWidth,
@@ -212,7 +221,8 @@
           const output = result.elevation_normalized;
           const copyWidth = Math.min(patchWidth, width - left);
           for (let row = 0; row < Math.min(patchHeight, height - top); row++) {
-            const offset = (top - sourceTop + row) * patchWidth + left - sourceLeft;
+            const offset =
+              (top - factor * sourceTop + row) * outputWidth + left - factor * sourceLeft;
             values.set(
               output.data.subarray(offset, offset + copyWidth),
               (top + row) * width + left,

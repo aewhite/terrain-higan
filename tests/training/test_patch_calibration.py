@@ -7,6 +7,7 @@ import torch
 
 from terrain_higan.research import analyze_patches
 from terrain_higan.etopo.normalization import normalize_elevation
+from terrain_higan.models.patch_critic import CriticPatchFeatures
 from terrain_higan.training import patch_calibration
 
 
@@ -117,9 +118,31 @@ def test_calibration_command_preserves_sample_fits_and_scans_all_shards_for_rang
     assert calibration.sin_cos.high_frequency == pytest.approx(0.25 * np.exp(-expected_log_step))
     assert results.levels[0].sin_cos == calibration.sin_cos
 
+    clean = torch.from_numpy(patches[:calibration.sample_count]).double().reshape(-1, 1, 4, 4)
+    parent = normalize_elevation(clean.reshape(-1, 1, 2, 2, 2, 2).mean(dim=(3, 5)))
+    fine = torch.nn.functional.interpolate(parent, scale_factor=2, mode="bilinear", align_corners=False)
+    # A 2×2 parent yields four undirected edges after the one-pixel calibration trim.
+    tl, tr, bl, br = fine[..., 1:-1, 1:-1].flatten(1).unbind(1)
+    steps = torch.stack((tr - tl, br - bl, bl - tl, br - tr))
+    signed = torch.cat((steps.flatten(), -steps.flatten()))
+    asinh_divisor = calibration.cardinal_difference_asinh_divisor
+    transformed = (signed / asinh_divisor).asinh()
+    assert transformed.mean().item() == pytest.approx(0)
+    assert transformed.std(correction=0).item() == pytest.approx(1)
+    assert asinh_divisor == results.levels[0].cardinal_differences.asinh.divisor
+    critic_features = CriticPatchFeatures(calibration.critic_difference_asinh_divisor).double()(
+        normalize_elevation(clean)
+    )
+    assert critic_features[:, 1:].std(correction=0).item() == pytest.approx(1)
+    assert calibration.critic_difference_asinh_divisor != pytest.approx(asinh_divisor)
+
     del document["residual_geometric_mean"]
+    del document["cardinal_difference_asinh_divisor"]
+    document["cardinal_difference_rms"] = 0.1
     calibration_path.write_text(json.dumps(document))
-    assert patch_calibration.load_patch_calibration(1, stats_dir=stats_dir).residual_geometric_mean is None
+    older_calibration = patch_calibration.load_patch_calibration(1, stats_dir=stats_dir)
+    assert older_calibration.residual_geometric_mean is None
+    assert older_calibration.cardinal_difference_asinh_divisor is None
 
 
 def test_load_rejects_an_unsupported_calibration_format(tmp_path):

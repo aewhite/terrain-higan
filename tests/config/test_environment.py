@@ -223,22 +223,33 @@ def test_upscaler_cli_uses_config_defaults_and_explicit_level_overrides(monkeypa
     config = launch.call_args.args[0]
     assert config.z_level == 4
     assert config.minimum_steps == 12345
+    assert config.critic_interpolation_loss_weight == 0
+    train.main(["--z-level", "11"])
+    assert launch.call_args.args[0].critic_interpolation_loss_weight == (
+        train.ZnUpscalerConfig(z_level=11).critic_interpolation_loss_weight
+    )
+    train.main(["--z-level", "11", "--critic-interpolation-loss-weight", "0", "--reference-match-temperature-m", "0"])
+    assert launch.call_args.args[0].critic_interpolation_loss_weight == 0
+    assert launch.call_args.args[0].reference_match_temperature_m == 0
 
 
-def test_training_cli_forwards_tensorboard_options_and_trains_all_levels(monkeypatch):
+def test_training_cli_forwards_tensorboard_options_and_builds_chain_in_order(monkeypatch):
     from terrain_higan import main
 
     monkeypatch.setattr(main, "setup_pytorch", Mock())
     training = Mock()
     monkeypatch.setattr(main, "train_z0_generator", training.z0)
     monkeypatch.setattr(main, "train_zn_map_upscaler", training.upscaler)
+    monkeypatch.setattr(main, "train_patch_refiner", training.refiner)
     launch = Mock()
     monkeypatch.setattr(main.tensorboard_helpers, "start_tensorboard_detached", launch)
     main.main(["--tensorboard-host", "127.0.0.1", "--tensorboard-port", "6013"])
     launch.assert_called_once_with(host="127.0.0.1", port=6013)
-    main.train_z0_generator.assert_called_once_with()
-    assert [call[0] for call in training.mock_calls] == ["z0"] + ["upscaler"] * 20
-    assert [call.args[0].z_level for call in main.train_zn_map_upscaler.call_args_list] == list(range(1, 21))
+    assert [(call[0], call.args[0].z_level) for call in training.mock_calls if call[0] != "z0"] == (
+        [("upscaler", z) for z in range(1, 11)] + [("refiner", 10), ("upscaler", 11), ("upscaler", 12)]
+    )
+    assert training.refiner.call_args.args[0].source == "etopo"
+    assert all(call.args[0].use_fabdem_references for call in training.upscaler.call_args_list[-2:])
 
 
 def test_tensorboard_prunes_to_25_runs_across_project_directories(tmp_path):

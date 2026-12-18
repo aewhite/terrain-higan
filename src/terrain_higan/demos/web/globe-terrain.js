@@ -304,7 +304,7 @@
     }
 
     async tile(seed, face, depth, tileX, tileY, assertCurrent = () => {}) {
-      const level = depth + 2;
+      const level = depth + TerrainHiGAN.globe.MIN_GLOBE_LEVEL;
       const side = sideAt(level);
       const points = [];
       for (let row = 0; row < TILE_GRID; row++)

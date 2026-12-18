@@ -16,16 +16,6 @@
   <body>
     <canvas id="world" aria-label="Interactive infinite terrain map"></canvas>
     <button
-      id="toggle-controls"
-      class="icon panel"
-      type="button"
-      aria-label="Show controls"
-      aria-expanded="false"
-      aria-controls="terrain-controls"
-    >
-      ☰
-    </button>
-    <button
       id="toggle-fullscreen"
       hidden
       class="icon panel"
@@ -38,27 +28,28 @@
     </button>
     <main class="shell">
       <header class="topbar">
-        <section id="terrain-controls" class="controls panel" aria-label="Terrain controls">
-          <div class="brand">
-            <h1>Terrain HiGAN</h1>
-            <span
-              id="render-indicator"
-              data-state="rendering"
-              role="status"
-              aria-label="Rendering terrain"
-              title="Rendering terrain"
-            ></span>
-            <button
-              id="toggle-shortcuts"
-              class="icon"
-              type="button"
-              title="Keyboard shortcuts (?)"
-              aria-label="Keyboard shortcuts"
-              aria-haspopup="dialog"
-              aria-expanded="false"
-              aria-controls="shortcuts-dialog"
-            >
-              <!-- Lucide keyboard icon, ISC License.
+        <section class="controls panel" aria-label="Terrain controls">
+          <div class="control-heading">
+            <div class="brand">
+              <h1>Terrain HiGAN</h1>
+              <span
+                id="render-indicator"
+                data-state="rendering"
+                role="status"
+                aria-label="Rendering terrain"
+                title="Rendering terrain"
+              ></span>
+              <button
+                id="toggle-shortcuts"
+                class="icon"
+                type="button"
+                title="Keyboard shortcuts (?)"
+                aria-label="Keyboard shortcuts"
+                aria-haspopup="dialog"
+                aria-expanded="false"
+                aria-controls="shortcuts-dialog"
+              >
+                <!-- Lucide keyboard icon, ISC License.
                 Copyright (c) 2026 Lucide Icons and Contributors
                 Permission to use, copy, modify, and/or distribute this software for any
                 purpose with or without fee is hereby granted, provided that the above
@@ -71,115 +62,170 @@
                 ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
                 OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
               -->
-              <svg
-                xmlns="http://www.w3.org/2000/svg"
-                width="18"
-                height="18"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                aria-hidden="true"
-              >
-                <path d="M10 8h.01" />
-                <path d="M12 12h.01" />
-                <path d="M14 8h.01" />
-                <path d="M16 12h.01" />
-                <path d="M18 8h.01" />
-                <path d="M6 8h.01" />
-                <path d="M7 16h10" />
-                <path d="M8 12h.01" />
-                <rect width="20" height="16" x="2" y="4" rx="2" />
-              </svg>
-            </button>
-          </div>
-          <nav class="view-links" aria-label="Viewer">
-            <span aria-current="page">2D map</span
-            ><a id="globe-link" href="./globe.html">3D globe</a>
-          </nav>
-          <div class="field seed-field">
-            <label for="seed">World seed</label>
-            <div class="row">
-              <input id="seed" inputmode="numeric" maxlength="20" aria-label="World seed" />
-              <button
-                id="randomize"
-                class="icon"
-                type="button"
-                title="Randomize seed"
-                aria-label="Randomize seed"
-              >
-                &#8635;
+                <svg
+                  xmlns="http://www.w3.org/2000/svg"
+                  width="18"
+                  height="18"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M10 8h.01" />
+                  <path d="M12 12h.01" />
+                  <path d="M14 8h.01" />
+                  <path d="M16 12h.01" />
+                  <path d="M18 8h.01" />
+                  <path d="M6 8h.01" />
+                  <path d="M7 16h10" />
+                  <path d="M8 12h.01" />
+                  <rect width="20" height="16" x="2" y="4" rx="2" />
+                </svg>
               </button>
             </div>
-          </div>
-          <div class="field">
-            <span class="label">Colormap</span>
-            <div class="segmented" role="group" aria-label="Colormap">
-              <button data-map="realistic" aria-pressed="false" type="button">Terrain</button
-              ><button data-map="elevation" aria-pressed="true" type="button">Elevation</button
-              ><button data-map="contour" aria-pressed="false" type="button">Contours</button>
-            </div>
-          </div>
-          <div class="measurement">
-            <span>Distance</span>
-            <strong id="distance" aria-live="polite">--</strong>
             <button
-              id="clear-measurement"
+              id="toggle-controls"
               class="icon"
               type="button"
-              disabled
-              title="Clear measurement"
-              aria-label="Clear measurement"
+              aria-label="Show controls"
+              aria-expanded="false"
+              aria-controls="terrain-controls"
             >
-              &#215;
+              ☰
             </button>
           </div>
-          <div class="readout" role="group" aria-label="Terrain metrics">
-            <span>State</span><strong id="status">Rendering</strong> <span>Tiles</span
-            ><strong id="visible-tiles">--</strong><span>m / px</span
-            ><strong id="resolution">512 km / px</strong><span>Position</span
-            ><strong id="position">0, 0</strong><span>Elevation</span
-            ><strong id="elevation">--</strong><span>vmin</span><strong id="view-min">--</strong
-            ><span>vmax</span><strong id="view-max">--</strong><span>vmean</span
-            ><strong id="view-mean">--</strong><span>vstd</span><strong id="view-stddev">--</strong>
-          </div>
-          <details class="advanced">
-            <summary>Advanced</summary>
-            <div class="readout">
-              <span>Compute</span><strong id="backend">Starting</strong> <span>Execution</span
-              ><strong id="threads">--</strong> <span>Model</span
-              ><strong id="model">Loading</strong> <span>Weights</span
-              ><strong id="bundle">Loading</strong>
+          <div id="terrain-controls" class="control-body">
+            <div class="viewer-toolbar">
+              <nav class="view-links" aria-label="Viewer">
+                <span aria-current="page">2D map</span
+                ><a id="globe-link" href="./globe.html">3D globe</a>
+              </nav>
+              <div class="row viewer-actions">
+                <button
+                  id="randomize"
+                  class="icon"
+                  type="button"
+                  title="New world"
+                  aria-label="New world"
+                >
+                  <svg
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.8"
+                    stroke-linecap="round"
+                    aria-hidden="true"
+                  >
+                    <rect x="4" y="4" width="16" height="16" rx="3" />
+                    <path
+                      d="M8.5 8.5h.01M15.5 8.5h.01M12 12h.01M8.5 15.5h.01M15.5 15.5h.01"
+                      stroke-width="2.5"
+                    />
+                  </svg>
+                </button>
+                <button id="share" class="icon" type="button" title="Share" aria-label="Share">
+                  <svg
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.8"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <g class="share-symbol">
+                      <path d="m8.6 10.6 6.8-4.2m-6.8 7 6.8 4.2" />
+                      <circle cx="6" cy="12" r="3" />
+                      <circle cx="18" cy="5" r="3" />
+                      <circle cx="18" cy="19" r="3" />
+                    </g>
+                    <path class="copy-check" d="m5 12 5 5 9-10" />
+                  </svg>
+                </button>
+              </div>
+              <span id="share-status" class="visually-hidden" role="status"></span>
             </div>
-          </details>
-          <details id="experimental" class="experimental">
-            <summary>Experimental</summary>
-            <div class="walk-toolbar">
-              <button id="toggle-walk" type="button">Walk</button>
-              <span id="walk-hint">Walk over this terrain</span>
+            <div class="field">
+              <span class="label">Colormap</span>
+              <div class="segmented" role="group" aria-label="Colormap">
+                <button data-map="realistic" aria-pressed="false" type="button">Terrain</button
+                ><button data-map="elevation" aria-pressed="true" type="button">Elevation</button
+                ><button data-map="contour" aria-pressed="false" type="button">Contours</button>
+              </div>
             </div>
-            <div id="walk-controls" class="walk-controls" hidden>
-              <div class="row">
-                <button id="pause-walk" type="button">Resume</button>
-                <label for="walk-speed">Speed</label>
-                <input id="walk-speed" type="range" min="0" max="50" step="0.1" value="1.4" />
+            <div class="measurement" hidden>
+              <span>Distance</span>
+              <strong id="distance" aria-live="polite">--</strong>
+              <button
+                id="clear-measurement"
+                class="icon"
+                type="button"
+                disabled
+                title="Clear measurement"
+                aria-label="Clear measurement"
+              >
+                &#215;
+              </button>
+            </div>
+            <div class="readout" role="group" aria-label="Terrain metrics">
+              <span>m / px</span><strong id="resolution">--</strong> <span>Elevation</span
+              ><strong id="elevation">--</strong> <span>vmin</span
+              ><strong id="view-min">--</strong> <span>vmax</span><strong id="view-max">--</strong>
+            </div>
+            <details class="advanced">
+              <summary>Advanced</summary>
+              <div class="field inline-field">
+                <label for="shadows">Terrain shadows</label>
+                <input id="shadows" type="checkbox" checked />
+              </div>
+              <div class="field inline-field">
+                <label for="exaggeration" title="Multiply slopes for hillshade"
+                  >Vertical exaggeration</label
+                >
+                <select id="exaggeration"></select>
+              </div>
+              <div class="field inline-field">
+                <label for="max-model">Maximum model</label>
+                <select id="max-model"></select>
               </div>
               <div class="readout">
-                <span>Walk</span><strong id="walk-status">Paused</strong>
-                <span>Requested speed</span><strong id="walk-requested">1.4 m/s</strong>
-                <span>Actual speed</span><strong id="walk-actual">0 m/s</strong>
-                <span>Height above ground</span><strong id="walk-ground">--</strong
-                ><span>Mouse steering</span><strong id="walk-mouse">Bound</strong>
+                <span>Tiles</span><strong id="visible-tiles">--</strong> <span>Compute</span
+                ><strong id="backend">Starting</strong> <span>Execution</span
+                ><strong id="threads">--</strong> <span>Model</span
+                ><strong id="model">Loading</strong> <span>Weights</span
+                ><strong id="bundle">Loading</strong>
               </div>
-              <p>
-                WASD / arrows move · release keys to stop · mouse looks and steers · click the view
-                to free/bind mouse · wheel changes speed · Space pauses · 2 m eye height · 50 m/s
-                max · z20 near entry · 20 km walking area · scenery to 500 km
-              </p>
-            </div>
-          </details>
+            </details>
+            <details id="experimental" class="experimental" hidden>
+              <summary>Experimental</summary>
+              <div class="walk-toolbar">
+                <button id="toggle-walk" type="button">Walk</button>
+                <span id="walk-hint">Walk over this terrain</span>
+              </div>
+              <div id="walk-controls" class="walk-controls" hidden>
+                <div class="row">
+                  <button id="pause-walk" type="button">Resume</button>
+                  <label for="walk-speed">Speed</label>
+                  <input id="walk-speed" type="range" min="0" max="50" step="0.1" value="1.4" />
+                </div>
+                <div class="readout">
+                  <span>Walk</span><strong id="walk-status">Paused</strong>
+                  <span>Requested speed</span><strong id="walk-requested">1.4 m/s</strong>
+                  <span>Actual speed</span><strong id="walk-actual">0 m/s</strong>
+                  <span>Height above ground</span><strong id="walk-ground">--</strong
+                  ><span>Mouse steering</span><strong id="walk-mouse">Bound</strong>
+                </div>
+                <p>
+                  WASD / arrows move · release keys to stop · mouse looks and steers · click the
+                  view to free/bind mouse · wheel changes speed · Space pauses · 2 m eye height · 50
+                  m/s max · z20 near entry · 20 km walking area · scenery to 500 km
+                </p>
+              </div>
+            </details>
+          </div>
         </section>
       </header>
     </main>
@@ -220,19 +266,11 @@
         </thead>
         <tbody>
           <tr>
-            <td>Move while walking</td>
-            <td><kbd>WASD</kbd> / arrows</td>
+            <td>Measure distance</td>
+            <td>Two clicks</td>
           </tr>
           <tr>
-            <td>Free / bind walking mouse</td>
-            <td>Click view</td>
-          </tr>
-          <tr>
-            <td>Pause / resume walking</td>
-            <td><kbd>Space</kbd></td>
-          </tr>
-          <tr>
-            <td>New seed</td>
+            <td>New world</td>
             <td><kbd>R</kbd></td>
           </tr>
           <tr>
@@ -244,7 +282,7 @@
             <td><kbd>F</kbd></td>
           </tr>
           <tr>
-            <td>Pause walking / clear measurement / exit focus</td>
+            <td>Clear measurement / exit focus</td>
             <td><kbd>Esc</kbd></td>
           </tr>
           <tr>
@@ -294,9 +332,9 @@
         const progress = document.getElementById("render-progress");
         progress.hidden = false;
         progress.dataset.state = "failed";
+        progress.title = error.message;
         document.getElementById("render-progress-label").textContent =
           "Render failed: " + error.message;
-        document.getElementById("status").textContent = "Model failed: " + error.message;
         const indicator = document.getElementById("render-indicator");
         indicator.dataset.state = "failed";
         indicator.setAttribute("aria-label", "Terrain failed");

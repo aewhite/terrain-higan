@@ -6,7 +6,8 @@ import torch
 import torch.nn.functional as F
 from torch.utils.tensorboard import SummaryWriter
 
-from terrain_higan.training.patch_hyperplanes import PatchHyperplanes, sorted_hyperplane_loss
+from terrain_higan.models.patch_critic import CriticPatchFeatures
+from terrain_higan.training.patch_hyperplanes import StandardizedHyperplanes, sorted_hyperplane_loss
 from terrain_higan.training.patch_losses import critic_loss_components, generator_adversarial_loss
 from terrain_higan.training.checkpoints import BestWeightsCheckpoint
 from terrain_higan.training.gradients import assign_gradients
@@ -18,7 +19,7 @@ from terrain_higan.visualization.grids import make_logging_image_grid
 
 @dataclass
 class Z0GeneratorStepData:
-    """Real patches are PDF-selected ETOPO targets in normalized elevation units."""
+    """Unweighted ETOPO candidates and PDF-selected training patches in z0 units."""
 
     candidate_patches: torch.Tensor | None = None
     real_patches: torch.Tensor | None = None
@@ -69,7 +70,7 @@ class GANTrainStage:
     def __init__(
         self, *, generator: torch.nn.Module, discriminator: torch.nn.Module,
         generator_optimizer: torch.optim.Optimizer, discriminator_optimizer: torch.optim.Optimizer,
-        probes: PatchHyperplanes, noise_size: int, patch_size: int,
+        probes: StandardizedHyperplanes, patch_features: CriticPatchFeatures, noise_size: int, patch_size: int,
         generator_adversarial_loss_weight: float, generator_elevation_loss_weight: float,
         generator_hyperplane_loss_weight: float = DEFAULT_HYPERPLANE_LOSS_WEIGHT, critic_center_loss_weight: float = 0.001,
         critic_l1_loss_weight: float = 1e-5, critic_interpolation_loss_weight: float = 0.0,
@@ -82,6 +83,7 @@ class GANTrainStage:
         self._discriminator_parameters = tuple(discriminator.parameters())
         self._generator_optimizer, self._discriminator_optimizer = generator_optimizer, discriminator_optimizer
         self._probes = probes
+        self._patch_features = patch_features
         self._noise_size, self._patch_size = noise_size, patch_size
         self._generated_images_per_batch = generated_images_per_batch
         self._generator_adversarial_loss_weight = generator_adversarial_loss_weight
@@ -104,30 +106,25 @@ class GANTrainStage:
             fraction = torch.rand_like(baseline)[:, None, None, None]
             offset = fraction * (real.detach()[indices] - fake)
             neighbors = torch.cat((fake + offset, fake - offset))
-            means = neighbors.mean((2, 3))
-            normalized = self._probes.normalize(neighbors)
-        toward, away = self._discriminator(normalized, means).mean(dim=1).chunk(2)
+            features = self._patch_features(neighbors)
+        toward, away = self._discriminator(features).mean(dim=1).chunk(2)
         penalties = F.relu(baseline - toward) + F.relu(away - baseline)
         return 0.5 * (penalties * eligible).sum() / eligible.sum().clamp_min(1)
 
     def run(self, context: TrainingContext[Z0GeneratorStepData]) -> None:
         data = context.step_data
         real = data.real_patches
-        if real is None:
-            raise ValueError("GANTrainStage requires PDF-selected real patches")
+        candidates = data.candidate_patches
+        if real is None or candidates is None:
+            raise ValueError("GANTrainStage requires ETOPO candidates and PDF-selected real patches")
         field = self._generator(torch.randn(
             self._generated_images_per_batch, 1, self._noise_size, self._noise_size, device=self._device,
         ))
         patches = self._sample_field_patches(field, self._patch_size, real.shape[0])
-        normalized = self._probes.normalize(patches)
-        real_normalized = self._probes.normalize(real)
-        # Mean is intentionally a critic feature and retains generator gradients.
-        real_means, fake_means = real.mean((2, 3)), patches.mean((2, 3))
+        features = self._patch_features(torch.cat((real, patches)))
+        real_features, generated_features = features.chunk(2)
         self._discriminator_optimizer.zero_grad(set_to_none=True)
-        real_scores, fake_scores = self._discriminator(
-            torch.cat((real_normalized, normalized)),
-            torch.cat((real_means, fake_means)),
-        ).chunk(2)
+        real_scores, fake_scores = self._discriminator(features).chunk(2)
         adversarial, center, l1 = critic_loss_components(real_scores, fake_scores)
         critic_loss = adversarial + self._critic_center_loss_weight * center + self._critic_l1_loss_weight * l1
         interpolation = critic_loss.new_zeros(())
@@ -136,11 +133,11 @@ class GANTrainStage:
             critic_loss = critic_loss + self._critic_interpolation_loss_weight * interpolation
         self._generator_optimizer.zero_grad(set_to_none=True)
         generator_adversarial = generator_adversarial_loss(fake_scores)
-        self._probes.refresh(real_normalized)
-        generated_probes = self._probes(normalized)
-        real_probes = self._probes(real_normalized).detach()
+        self._probes.refresh(real_features)
+        generated_probes = self._probes(generated_features)
+        real_probes = self._probes(real_features).detach()
         hyperplane = sorted_hyperplane_loss(generated_probes, real_probes)
-        elevation = self._compute_elevation_loss(field, real)
+        elevation = self._compute_elevation_loss(field, candidates, sample_size=real.numel())
         generator_loss = (
             self._generator_adversarial_loss_weight * generator_adversarial
             + self._generator_hyperplane_loss_weight * hyperplane
@@ -188,11 +185,12 @@ class GANTrainStage:
     @staticmethod
     def _compute_elevation_loss(
             generated_norm_field: torch.Tensor,
-            real_patches: torch.Tensor,
+            candidate_patches: torch.Tensor,
+            *, sample_size: int,
     ) -> torch.Tensor:
-        real_values = real_patches.flatten()
+        real_values = candidate_patches.flatten()
         generated_values = generated_norm_field.flatten()
-        sample_size = min(real_values.shape[0], generated_values.shape[0])
+        sample_size = min(sample_size, real_values.numel(), generated_values.numel())
         if sample_size <= 0:
             raise ValueError("Need at least one real and generated elevation value for elevation loss")
 

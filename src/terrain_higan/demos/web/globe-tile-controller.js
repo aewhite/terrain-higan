@@ -1,6 +1,7 @@
 "use strict";
 (() => {
-  const MODEL_SAMPLE_PIXELS = 1.5;
+  const { MIN_GLOBE_LEVEL, MAX_GLOBE_LEVEL } = TerrainHiGAN.globe;
+  const TILE_SAMPLES = 64;
 
   class GlobeTileController {
     constructor(renderer, send, onState) {
@@ -19,6 +20,7 @@
       this.failed = false;
       this.seed = "";
       this.tilesVersion = 0;
+      this.maxModel = MAX_GLOBE_LEVEL;
     }
 
     node(face, depth, tileX, tileY) {
@@ -48,6 +50,33 @@
       this.failed = false;
       this.seed = seed;
       this.update();
+    }
+
+    setMaxModel(level) {
+      if (this.maxModel === level) return;
+      this.maxModel = level;
+      this.selection = null;
+      if (
+        this.active &&
+        [this.active, ...this.queued].some((node) => node.depth + MIN_GLOBE_LEVEL > level)
+      ) {
+        this.cancelActive();
+      }
+      if ([...this.tiles.values()].some((tile) => tile.level > level)) {
+        this.renderer.clearPatches?.();
+        for (const [key, tile] of this.tiles) {
+          if (tile.level <= level) continue;
+          this.renderer.dispose(tile);
+          this.tiles.delete(key);
+        }
+        this.tilesVersion++;
+      }
+    }
+
+    cancelActive() {
+      this.send({ type: "cancel" });
+      this.active = null;
+      this.queued = [];
     }
 
     update() {
@@ -82,8 +111,8 @@
           required.set(node.key, node);
           if (
             !this.renderer.visible(node.bounds) ||
-            node.depth >= TerrainHiGAN.globe.MAX_GLOBE_LEVEL - 2 ||
-            this.renderer.span(node.bounds) <= 64 * (this.mobile ? 2 : MODEL_SAMPLE_PIXELS)
+            node.depth >= this.maxModel - MIN_GLOBE_LEVEL ||
+            this.renderer.span(node.bounds) <= TILE_SAMPLES
           )
             return;
           expanded.add(node.key);
@@ -129,9 +158,7 @@
         this.active &&
         [this.active, ...this.queued].some((node) => !this.selection.wanted.has(node.key))
       ) {
-        this.send({ type: "cancel" });
-        this.active = null;
-        this.queued = [];
+        this.cancelActive();
       }
       for (const node of this.selection.required.values())
         if (node.depth === 0 || this.renderer.visible(node.bounds)) protect.add(node.key);
@@ -186,14 +213,17 @@
           patches.length === this.selection.leaves.length &&
           (!this.renderer.patchTiles ||
             this.selection.leaves.every((node) => this.renderer.patchTiles.has(node.key))),
-        pending: this.sequence.length + Number(!!this.renderer.meshPending),
+        loaded: this.selection.ordered.length - sequence.length,
+        total: this.selection.ordered.length,
+        preparing: !!this.renderer.meshPending,
         visible: visible.length,
         cached: this.tiles.size,
         capacity: this.capacity,
-        targetLevel: Math.max(2, ...[...protect].map((key) => Number(key.split(":")[1]) + 2)),
+        targetLevel:
+          Math.max(...this.selection.ordered.map((node) => node.depth)) + MIN_GLOBE_LEVEL,
         samplePixels: Math.max(
           0,
-          ...[...visibleSources].map((tile) => this.renderer.span(tile.bounds) / 64),
+          ...[...visibleSources].map((tile) => this.renderer.span(tile.bounds) / TILE_SAMPLES),
         ),
       });
       this.dispatch();

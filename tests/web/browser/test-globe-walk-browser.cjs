@@ -40,7 +40,7 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
             const generation = this.generation;
             setTimeout(() => {
               if (generation !== this.generation) return;
-              const height = request.seed === "2" ? -1000 : 100;
+              const height = request.seed === "1" ? 100 : -1000;
               const normalized = height;
               const values = new Float32Array(68 * 68).fill(normalized);
               const vertexValues = new Float32Array(67 * 67).fill(normalized);
@@ -68,14 +68,17 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
           }
         };
       });
-    await page.goto(`${baseUrl}globe.html#seed=1&lat=20&lon=-25&altitude=1000`);
-    assert.equal(await page.locator("#experimental").getAttribute("open"), null);
-    assert(!(await page.locator("#toggle-walk").isVisible()));
-    await page.locator("#experimental > summary").click();
-    assert(await page.locator("#toggle-walk").isVisible());
-    await page.goto(
-      `${baseUrl}globe.html?backend=wasm&workers=2#seed=1&mode=walk&lat=20&lon=-25&altitude=1000&speed=50`,
+    const walkHash = "#seed=1&mode=walk&lat=20&lon=-25&altitude=1000&speed=50";
+    await page.goto(`${baseUrl}globe.html${walkHash}`);
+    await page.waitForFunction(() => document.getElementById("world").dataset.walk === "false");
+    assert(!(await page.locator("#experimental").isVisible()));
+    // The public viewer keeps the experiment hidden. Expose it in this test only.
+    await page.addInitScript(() =>
+      addEventListener("DOMContentLoaded", () => {
+        document.getElementById("experimental").hidden = false;
+      }),
     );
+    await page.goto(`${baseUrl}globe.html?backend=wasm&workers=2${walkHash}`);
     await page.waitForFunction(() => document.getElementById("world").dataset.walk === "true");
     assert.equal(await page.locator("#world").getAttribute("data-walk-paused"), "true");
     assert(await page.locator("#toggle-walk").isVisible());
@@ -257,8 +260,7 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
     assert(await page.locator("#toggle-walk").isVisible());
     if (!process.env.REAL_TERRAIN) {
       await page.locator(".advanced > summary").click();
-      await page.locator("#seed").fill("2");
-      await page.locator("#seed").dispatchEvent("change");
+      await page.getByRole("button", { name: "New world" }).click();
       await page.waitForFunction(
         () =>
           document.getElementById("world").dataset.walkPrepared === "true" &&

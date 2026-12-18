@@ -18,7 +18,8 @@ from terrain_higan.projects.zn_map_upscaler import stages
 from terrain_higan.projects.zn_map_upscaler.config import ZnUpscalerConfig
 from terrain_higan.projects.zn_map_upscaler.generate_input_maps import MapBatchSource
 from terrain_higan.projects.zn_map_upscaler.geometry import center_crop
-from terrain_higan.projects.zn_map_upscaler.models import ZnPatchCritic, ZnUpscalerModel
+from terrain_higan.models.patch_critic import CriticPatchFeatures, PatchCritic
+from terrain_higan.projects.zn_map_upscaler.models import ZnUpscalerModel
 from terrain_higan.projects.zn_map_upscaler.save import save_zn_map_upscaler
 from terrain_higan.projects.zn_map_upscaler.train import _probe_model_save
 from terrain_higan.training import TrainingContext
@@ -41,10 +42,11 @@ IMAGE_TAGS = [
     "images/critic_real_highest", "images/critic_real_lowest",
     "images/critic_fake_highest", "images/critic_fake_lowest",
     "images/input_maps", "images/input_metric_patches", "images/output_maps",
-    "images/generated_patches", "images/output_map_high_pass_features",
-    "images/output_map_low_pass_features", "images/input_map_high_pass_features",
-    "images/input_map_low_pass_features", "images/real_patches",
-    "images/real_patches_normalized", "images/generated_patches_normalized",
+    "images/generated_patches", "images/input_map_cardinal_north_south",
+    "images/input_map_cardinal_east_west", "images/output_map_cardinal_north_south",
+    "images/output_map_cardinal_east_west", "images/real_patches",
+    "images/real_patches_cardinal_north_south", "images/real_patches_cardinal_east_west",
+    "images/generated_patches_cardinal_north_south", "images/generated_patches_cardinal_east_west",
 ]
 
 
@@ -195,6 +197,20 @@ class ZnUpscalerTrainingTest(unittest.TestCase):
             with self.subTest(z_level=z_level):
                 _check_training(z_level, "cpu")
 
+    def test_nonfinite_critic_gradient_stops_both_optimizers(self) -> None:
+        stage, data = _check_training(1, "cpu")
+        with (
+            stage._critic_parameters[-1].register_hook(lambda gradient: torch.full_like(gradient, torch.nan)),
+            patch.object(stage._model_optimizer, "step") as update_generator,
+            patch.object(stage._critic_optimizer, "step") as update_critic,
+            patch.object(stage._checkpoint, "consider") as checkpoint,
+        ):
+            with self.assertRaisesRegex(FloatingPointError, "Step 50001: nonfinite parameter gradients"):
+                stage.run(TrainingContext(step_number=50_001, step_data=data))
+        update_generator.assert_not_called()
+        update_critic.assert_not_called()
+        checkpoint.assert_not_called()
+
     @pytest.mark.cuda
     @unittest.skipUnless(torch.cuda.is_available(), "CUDA is unavailable")
     def test_cuda_training(self) -> None:
@@ -249,6 +265,26 @@ class ZnUpscalerTrainingTest(unittest.TestCase):
         ):
             torch.testing.assert_close(call.args[0], patches[indices])
             torch.testing.assert_close(call.args[1], scores.mean(dim=1)[indices])
+
+    def test_cardinal_previews_use_the_same_color_scale_for_maps_and_patches(self) -> None:
+        # Bilinear interpolation halves the interior steps of this ramp.
+        ramp = torch.arange(4, dtype=torch.float32).repeat(1, 1, 4, 1)
+        data = stages.ZnUpscalerStepData()
+        data.input_map = 2 * torch.sinh(torch.tensor(0.5)) * ramp
+        data.output_map = data.input_map / 2
+        data.input_metric_patches = data.real_patches = data.generated_patches = data.output_map
+        data.real_scores = data.fake_scores = torch.zeros(1, 1)
+        data.cardinal_difference_asinh_divisor = torch.tensor(1.0)
+        data.real_critic_features = data.generated_critic_features = CriticPatchFeatures(1.0)(data.real_patches)
+        writer = Mock()
+        stage = stages.ZnUpscalerTensorBoardStage(writer, log_every_steps=2, image_every_steps=1)
+        stage.run(TrainingContext(step_number=1, step_data=data))
+
+        previews = {call.args[0]: call.args[1] for call in writer.add_image.call_args_list}
+        for name, column in (("input_map", 2), ("output_map", 0), ("real_patches", 24), ("generated_patches", 24)):
+            with self.subTest(preview=name):
+                colors = previews[f"images/{name}_cardinal_east_west"][1:, 0, column]
+                torch.testing.assert_close(colors, torch.tensor([0.75, 0.25]))
 
     def test_export_failure_cleans_temporary_artifacts_without_publishing(self) -> None:
         model = ZnUpscalerModel(layer_specs="c8/k5 c4/k3/d2 c2/k5 c1/k3", calibration=TEST_UPSCALER_CALIBRATION)
@@ -306,9 +342,9 @@ def _check_training(z_level, device_name):
     config = ZnUpscalerConfig(z_level=z_level,
                              generator_parent_mean_loss_weight=0.23)
     size = config.patch_size
-    probes = RandomHyperplanes(count=4, patch_size=size).to(device)
+    probes = RandomHyperplanes(count=4, patch_size=size, channels=5).to(device)
     model = ZnUpscalerModel(layer_specs="c8/k5 c4/k3/d2 c2/k5 c1/k3", calibration=TEST_UPSCALER_CALIBRATION).to(device)
-    critic = ZnPatchCritic("c4/k3 c2/k1").to(device)
+    critic = PatchCritic("c4/k3 c2/k1").to(device)
     initial_model = [parameter.detach().clone() for parameter in model.parameters()]
     initial_critic = [parameter.detach().clone() for parameter in critic.parameters()]
     data = stages.ZnUpscalerStepData()
@@ -334,6 +370,7 @@ def _check_training(z_level, device_name):
     residual_geometric_mean = 0.3
     stage = stages.ZnUpscalerTrainStage(
         model=model, critic=critic, probes=probes,
+        patch_features=CriticPatchFeatures(0.25).to(device),
         model_optimizer=torch.optim.AdamW(model.parameters(), lr=1e-4, betas=(0.0, 0.9)),
         critic_optimizer=torch.optim.AdamW(critic.parameters(), lr=1e-4, betas=(0.0, 0.9)),
         patch_size=size, patches_per_batch=2, hyperplane_loss_weight=0.7,
@@ -354,7 +391,7 @@ def _check_training(z_level, device_name):
     for handle in handles:
         handle.remove()
     torch.testing.assert_close(data.real_patches, real_before, rtol=0, atol=0)
-    expected_hyperplane = sorted_hyperplane_loss(probes(data.generated_normalized), probes(data.real_normalized))
+    expected_hyperplane = sorted_hyperplane_loss(probes(data.generated_critic_features), probes(data.real_critic_features))
     parent_error = F.avg_pool2d(full_outputs[0], 2, 2) - data.input_metric_patches
     expected_parent_mean = (parent_error / residual_geometric_mean).square().mean()
     torch.testing.assert_close(data.generator_hyperplane_loss, expected_hyperplane)

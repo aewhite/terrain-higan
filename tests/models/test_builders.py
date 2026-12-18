@@ -1,11 +1,13 @@
 import unittest
 
+import pytest
 import torch
 from torch.nn.utils import parametrize
 
 from tests.fixtures.upscaler_calibration import TEST_UPSCALER_CALIBRATION
 
 from terrain_higan.models import deep_conv2d, deep_linear, parse_conv2d_layer_spec
+from terrain_higan.models.patch_critic import CriticPatchFeatures, PatchCritic
 
 
 def test_default_model_builders_preserve_negative_features_and_gradients():
@@ -24,14 +26,36 @@ def test_default_model_builders_preserve_negative_features_and_gradients():
 
 
 def test_upscaler_training_and_inference_use_leaky_hidden_activations():
-    from terrain_higan.projects.zn_map_upscaler.models import ZnPatchCritic, ZnUpscalerModel
+    from terrain_higan.projects.zn_map_upscaler.models import ZnUpscalerModel
     from terrain_higan.inference.models import Upscaler
     from terrain_higan.projects.zn_map_upscaler.save import upscaler_layers
 
     training = ZnUpscalerModel("c8/k5 c4/k3/d2 c2/k5 c1/k3", calibration=TEST_UPSCALER_CALIBRATION)
-    for model in (training, Upscaler(layers=upscaler_layers(training)), ZnPatchCritic("c8/k3 c4/k1")):
+    for model in (training, Upscaler(layers=upscaler_layers(training)), PatchCritic("c8/k3 c4/k1")):
         assert any(isinstance(layer, torch.nn.LeakyReLU) for layer in model.modules())
         assert not any(isinstance(layer, torch.nn.ReLU) for layer in model.modules())
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda:0", marks=pytest.mark.cuda)])
+def test_critic_features_keep_shape_and_zero_missing_neighbors(device):
+    if device == "cuda:0" and not torch.cuda.is_available():
+        pytest.skip("CUDA unavailable")
+    differences = CriticPatchFeatures(2.0).to(device)
+    patch = torch.tensor([[2., 4., 8.], [12., 22., 40.]], device=device).reshape(1, 1, 2, 3)
+    patch.requires_grad_()
+    features = differences(patch)
+    expected_differences = patch.new_tensor((
+        ((0, 0, 0), (-10, -18, -32)),
+        ((2, 4, 0), (10, 18, 0)),
+        ((10, 18, 32), (0, 0, 0)),
+        ((0, -2, -4), (0, -10, -18)),
+    ))
+    assert features.shape == (1, 5, 2, 3)
+    torch.testing.assert_close(features[:, :1], patch)
+    torch.testing.assert_close(features[0, 1:], (expected_differences / 2).asinh())
+    torch.testing.assert_close(differences(torch.full_like(patch, 11.))[:, 1:], torch.zeros_like(features[:, 1:]))
+    features[:, 1:].square().sum().backward()
+    assert patch.grad.isfinite().all() and patch.grad.abs().sum() > 0
 
 
 class DeepConv2dTest(unittest.TestCase):

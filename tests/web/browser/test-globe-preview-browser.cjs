@@ -46,7 +46,7 @@ const output = path.join(rootDir, "runs/globe-viewer");
           }
         };
       });
-      await page.goto(`${baseUrl}globe.html?workers=2&backend=wasm`);
+      await page.goto(`${baseUrl}globe.html?workers=2&backend=wasm#seed=4829347`);
       await page.waitForFunction(() => globalThis.TerrainHiGAN?.globe?.GlobeRenderer);
       await page.evaluate(() => {
         const prototype = TerrainHiGAN.globe.GlobeRenderer.prototype;
@@ -70,7 +70,7 @@ const output = path.join(rootDir, "runs/globe-viewer");
         {},
         { timeout: 120000 },
       );
-      assert.equal(await page.locator("#status").innerText(), "Loading");
+      assert.equal(await page.locator("#render-indicator").getAttribute("title"), "Loading");
       const runs = await page.locator("#world").getAttribute("data-model-runs");
       await page.keyboard.press("f");
       const rotation = await page.evaluate(async () => {
@@ -90,8 +90,12 @@ const output = path.join(rootDir, "runs/globe-viewer");
           // the new hemisphere during continuous rotation, including mobile.
           for (const x of [innerWidth / 2 - 65, innerWidth / 2, innerWidth / 2 + 65])
             for (const y of [innerHeight / 2 - 65, innerHeight / 2, innerHeight / 2 + 65]) {
-              if (!renderer.surfacePick(x, y))
-                throw new Error("Rotation exposed an unrendered area");
+              if (!renderer.surfacePick(x, y)) {
+                const coordinates = renderer.pick(x, y);
+                throw new Error(
+                  `Rotation exposed an unrendered area at step ${index}, pixel ${x},${y}, point ${coordinates}`,
+                );
+              }
               rays++;
             }
           renderer.draw();
@@ -144,7 +148,10 @@ const output = path.join(rootDir, "runs/globe-viewer");
             );
             maximumRadialError = Math.max(
               maximumRadialError,
-              Math.abs((hit.point.length() - 1) * globe.RADIUS - Math.max(0, height)),
+              Math.abs(
+                (hit.point.length() - 1) * globe.RADIUS -
+                  Math.max(0, height) * renderer.exaggeration,
+              ),
             );
           }
         return {
@@ -172,7 +179,7 @@ const output = path.join(rootDir, "runs/globe-viewer");
       );
       assert(
         report.maximumRadialError < 0.1,
-        "near-camera triangles stay on the curved preview surface",
+        `near-camera triangles stay on the curved preview surface (radial error ${report.maximumRadialError} m)`,
       );
       assert(report.clearance > 0);
       assert.equal(await page.locator("#world").getAttribute("data-model-runs"), runs);

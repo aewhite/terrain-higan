@@ -1,4 +1,3 @@
-import math
 import unittest
 import pytest
 
@@ -9,29 +8,40 @@ from tests.fixtures.upscaler_calibration import TEST_UPSCALER_CALIBRATION
 
 from terrain_higan.inference.models import Upscaler
 from terrain_higan.projects.zn_map_upscaler.config import ZnUpscalerConfig
-from terrain_higan.projects.zn_map_upscaler.models import UpscalerCalibration, ZnUpscalerModel, upscaler_sin_cos_frequencies
+from terrain_higan.projects.zn_map_upscaler.models import ScaledSinh, UpscalerCalibration, ZnUpscalerModel
 from terrain_higan.projects.zn_map_upscaler.save import upscaler_layers
 
 
 class ZnUpscalerModelTest(unittest.TestCase):
-    def test_frequency_uses_a_quarter_cycle_per_typical_step(self) -> None:
-        log_step = torch.tensor(math.log(0.125))
-        low, high = upscaler_sin_cos_frequencies(log_step)
-        torch.testing.assert_close(high * log_step.exp(), torch.tensor(0.25))
-        torch.testing.assert_close(low * 8, high)
-        _, high_after_doubling = upscaler_sin_cos_frequencies(log_step + math.log(2))
-        torch.testing.assert_close(high_after_doubling, high / 2)
+    def test_residual_decoder_clips_extreme_activations_with_finite_inward_gradients(self) -> None:
+        decoder = ScaledSinh(0.5, 2000.0)
+        minimum, maximum = torch.tensor(-0.2), torch.tensor(0.3)
+        raw = torch.tensor([-1000.0, -1.0, 0.0, 1.0, 1000.0], requires_grad=True)
+        residual = decoder(raw, minimum, maximum)
+        expected = (raw.detach().div(decoder.vs).sinh() / decoder.vh).clamp(minimum, maximum)
+        torch.testing.assert_close(residual, expected)
+
+        for sign, inward, outward in ((-1, 0, -1), (1, -1, 0)):
+            gradient, = torch.autograd.grad(sign * residual.sum(), raw, retain_graph=True)
+            self.assertTrue(torch.isfinite(gradient).all())
+            self.assertGreater((sign * gradient[inward]).item(), 0)
+            self.assertEqual(gradient[outward].item(), 0)
+            torch.testing.assert_close(gradient[1:-1], sign * raw[1:-1].div(decoder.vs).cosh()
+                                       / (decoder.vs * decoder.vh))
 
     def test_each_convolution_receives_aligned_fine_grid_features(self) -> None:
-        input_map = torch.zeros(1, 1, 12, 15)
-        input_map[..., 5, 6] = 0.01
+        input_map = torch.full((1, 1, 12, 15), -1.5)
+        input_map[..., 5, 6] += 0.01
+        input_map[..., 5, 7] += 1e-5
+        input_map[..., 9, 11] += 20.0
+        input_map[..., 0, :] += 0.02
         noise = torch.randn(1, 4, 12, 15) * 4
         elevation = F.interpolate(input_map, scale_factor=2, mode="bilinear", align_corners=False)
+        divisor = 0.25
         expected_features = [elevation]
-        high = torch.tensor(2.0)
-        for frequency in (high / 8, high):
-            phase = frequency * 2.0 * torch.pi * elevation
-            expected_features.extend((phase.sin(), phase.cos()))
+        for dy, dx in ((-1, 0), (0, 1), (1, 0), (0, -1)):
+            differences = torch.roll(elevation, (-dy, -dx), (-2, -1)) - elevation
+            expected_features.append((differences / divisor).asinh())
         fine_noise = torch.empty_like(elevation)
         for channel in range(4):
             row, column = divmod(channel, 2)
@@ -41,7 +51,8 @@ class ZnUpscalerModelTest(unittest.TestCase):
         training = ZnUpscalerModel(ZnUpscalerConfig().model_layer_specs, calibration=TEST_UPSCALER_CALIBRATION)
         inference = Upscaler(layers=upscaler_layers(training))
         with torch.no_grad():
-            training.log_pixel_step.fill_(math.log(0.125))
+            training.cardinal_difference_asinh_divisor.fill_(divisor)
+        self.assertNotIn("cardinal_differences.kernel", training.state_dict())
         inference.load_state_dict(training.state_dict())
         observed = []
         for model in (training, inference):
@@ -53,9 +64,13 @@ class ZnUpscalerModelTest(unittest.TestCase):
         _, _, training_output = training(input_map, noise).split(1, dim=1)
         inference_output = inference(input_map, noise)
         self.assertEqual(len(observed), 14)
+        self.assertLess(observed[0][:, 1:5].abs().max().item(), 5.0)
+        difference_atol = torch.finfo(elevation.dtype).eps * elevation.abs().max().item() / divisor
         for features, margin in zip(observed, (1, 3, 5, 7, 8, 8, 8) * 2):
             expected = expected_features[..., margin:-margin, margin:-margin]
-            torch.testing.assert_close(features, expected, rtol=0, atol=0)
+            torch.testing.assert_close(features[:, :1], expected[:, :1], rtol=0, atol=0)
+            torch.testing.assert_close(features[:, 1:5], expected[:, 1:5], rtol=0, atol=difference_atol)
+            torch.testing.assert_close(features[:, 5:], expected[:, 5:], rtol=0, atol=0)
         torch.testing.assert_close(inference_output, training_output, rtol=0, atol=1e-6)
 
     def test_training_and_evaluation_outputs(self) -> None:
@@ -139,12 +154,11 @@ class ZnUpscalerModelTest(unittest.TestCase):
             torch.testing.assert_close(model(input_map, noise), model(input_map, noise.clamp(-5, 5)))
 
 
-def test_calibration_controls_decoder_frequency_and_clipping(tmp_path, write_calibration):
+def test_calibration_controls_decoder_feature_scale_and_clipping(tmp_path, write_calibration):
     config = ZnUpscalerConfig(analysis_dir=tmp_path)
     calibration = write_calibration(config)
     model = ZnUpscalerModel(config.model_layer_specs, calibration=UpscalerCalibration.from_patch_calibration(calibration))
-    _, high = upscaler_sin_cos_frequencies(model.log_pixel_step)
-    assert high.item() == pytest.approx(calibration.sin_cos.high_frequency)
+    assert model.cardinal_difference_asinh_divisor.item() == pytest.approx(calibration.cardinal_difference_asinh_divisor)
 
     parents = torch.full((1, 1, 12, 15), 0.9)
     noise = torch.zeros(1, 4, 12, 15)
@@ -164,5 +178,5 @@ def test_calibration_controls_decoder_frequency_and_clipping(tmp_path, write_cal
     torch.testing.assert_close(output, torch.full_like(output, calibration.ranges.elevation.maximum))
     output.mean().backward()
     assert model._network[-1].bias.grad.item() > 0
-    assert not model.log_pixel_step.requires_grad
+    assert not model.cardinal_difference_asinh_divisor.requires_grad
     assert not list(model.output_response.parameters())

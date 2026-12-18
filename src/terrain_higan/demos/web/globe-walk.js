@@ -470,7 +470,9 @@ class GlobeWalk {
       this.stateKey = stateKey;
       controller.onState({
         ready: this.prepared,
-        pending: controller.sequence.length + building,
+        loaded: this.selection.ordered.length - controller.sequence.length,
+        total: this.selection.ordered.length,
+        preparing: !this.prepared,
         visible: renderer.patchTiles?.size || 0,
         cached: controller.tiles.size,
         capacity: controller.capacity,

@@ -166,9 +166,12 @@ def test_z0_exports_best_batch_weights_between_window_edges(tmp_path, monkeypatc
         base_dir=tmp_path, patch_mean_pdf_path=tmp_path / "pdf.pt",
     )
     config.patch_mean_pdf_path.touch()
-    for name in ("_probe_generator_export", "_discover_shards", "PatchLoaderStage",
+    for name in ("_probe_generator_export", "PatchLoaderStage",
                  "SelectRealPatchesStage", "TensorBoardLogStage", "materialize_trained_z0_maps"):
         monkeypatch.setattr(train, name, Mock())
+    shard = config.base_dir / "z0/3x3/shard-0000"
+    shard.parent.mkdir(parents=True)
+    torch.arange(18, dtype=torch.float32).numpy().tofile(shard)
     monkeypatch.setattr(train, "load_patch_mean_pdf", lambda *args, **kwargs: torch.ones(2, 2))
     model = torch.nn.Linear(1, 1)
     monkeypatch.setattr(train, "Z0Generator", lambda: model)
@@ -206,5 +209,7 @@ def test_z0_exports_best_batch_weights_between_window_edges(tmp_path, monkeypatc
         "generator_step_030000.safetensors", "generator_step_030001.safetensors",
     ]
     state = json.loads((config.model_run_dir / "training_state.json").read_text())
+    saved_config = json.loads((config.model_run_dir / "training_config.json").read_text())
+    assert saved_config["critic_difference_asinh_divisor"] > 0
     assert state["export_step"] == 30_002 and state["export_elevation_loss"] == 94.
     train.materialize_trained_z0_maps.assert_called_once()

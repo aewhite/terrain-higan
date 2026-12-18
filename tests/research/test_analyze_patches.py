@@ -44,23 +44,43 @@ class AnalyzePatchesTests(unittest.TestCase):
                 batch_size=2, sample_size=4, **kwargs,
             )
 
-    def test_weighted_totals_include_final_batches_and_ignore_z11(self):
+    def test_cardinal_differences_use_only_valid_bilinear_edges(self):
+        parent = torch.tensor([[[[0., 8.], [16., 32.]]]], dtype=torch.float64)
+        varied = parent.repeat_interleave(2, -2).repeat_interleave(2, -1)
+        patches = torch.cat((varied, torch.full_like(varied, 123.45)))
+        std_m = analysis.load_elevation_normalization().std_m
+        expected = torch.tensor([5., 0., 7., 0., 9., 0., 11., 0.], dtype=torch.float64).sort().values / std_m
+        actual = analysis.cardinal_edge_magnitudes(patches, std_m)
+        torch.testing.assert_close(actual.sort().values, expected)
+
+        result = analysis._analyze_cardinal_differences(patches)
+        self.assertEqual((result.patch_count, result.edge_count, result.zero_count), (2, 8, 4))
+        self.assertEqual(result.raw_histogram.counts.sum(), 4)
+        signed = torch.cat((expected, -expected))
+        self.assertAlmostEqual(result.linear.divisor, signed.std(correction=0).item())
+        self.assertAlmostEqual((signed / result.asinh.divisor).asinh().std(correction=0).item(), 1.0)
+        for fit in (result.linear, result.asinh):
+            self.assertEqual(fit.histogram.counts.sum(), 16)
+            self.assertEqual(fit.histogram.counts[len(fit.histogram.counts) // 2], 8)
+
+    def test_weighted_totals_include_final_batches_and_z11(self):
         raw0 = self.write_level(0, 3, 4)
         raw1 = self.write_level(1, 4)
         raw10 = self.write_level(10, 10)
-        self.write_level(11, 10)
+        raw11 = self.write_level(11, 10)
         result = self.scan()
-        raw = torch.from_numpy(np.concatenate([part.ravel() for part in (raw0, raw1, raw10)]))
+        raw = torch.from_numpy(np.concatenate([part.ravel() for part in (raw0, raw1, raw10, raw11)]))
         stats = result.physical_total
-        self.assertEqual(stats.patch_count, 14)
-        self.assertEqual(stats.flat_patch_count, 3)
+        self.assertEqual(stats.patch_count, 19)
+        self.assertEqual(stats.flat_patch_count, 4)
         self.assertEqual(stats.elevation_m.count, len(raw))
         self.assertAlmostEqual(stats.elevation_m.mean, raw.double().mean().item(), delta=0.0002)
         self.assertEqual(int(stats.elevation.histogram.counts.sum()), len(raw))
-        self.assertEqual(int(stats.patch_means.histogram.counts.sum()), 14)
+        self.assertEqual(int(stats.patch_means.histogram.counts.sum()), 19)
         self.assertEqual(result.z10_source.patch_count, 5)
-        self.assertEqual([level.z_level for level in result.levels], [0, 1, 10])
-        self.assertFalse((self.root / "output/z11_patch_mean_pdf.pt").exists())
+        self.assertEqual([level.z_level for level in result.levels], [0, 1, 10, 11])
+        self.assertTrue((self.root / "output/z11_patch_mean_pdf.pt").exists())
+        self.assertIsNotNone(result.levels[-1].sample.components)
         for level in result.levels:
             self.assertEqual(level.sample.sample_count, 4)
         self.assertFalse((self.root / "output/patch_analysis.json").exists())
@@ -79,6 +99,11 @@ class AnalyzePatchesTests(unittest.TestCase):
         ])
         noisy = raw.double() + 0.001 * noise
         self.assertEqual(result.dataset.flat_patch_count, 4)
+        cardinal = result.cardinal_differences
+        self.assertEqual(cardinal.zero_count, cardinal.edge_count)
+        self.assertIsNone(cardinal.raw_histogram)
+        self.assertIsNone(cardinal.linear)
+        self.assertIsNone(cardinal.asinh)
         self.assertAlmostEqual(result.dataset.elevation_m.minimum, noisy.min().item(), places=12)
         self.assertAlmostEqual(result.dataset.elevation_m.maximum, noisy.max().item(), places=12)
         self.assertAlmostEqual(
@@ -212,6 +237,16 @@ class AnalyzePatchesTests(unittest.TestCase):
         for level in results.levels:
             figure = analysis.write_level_charts(level)
             try:
+                # The first row shows the same elevation distribution in both units.
+                for normalized, meters in zip(figure.axes[:2], figure.axes[2:4]):
+                    assert normalized.get_xlabel() == "Normalized elevation"
+                    assert meters.get_xlabel() == "Elevation (m)"
+                    assert normalized.get_yscale() == meters.get_yscale()
+                    values, edges, _ = normalized.patches[0].get_data()
+                    meter_values, meter_edges, _ = meters.patches[0].get_data()
+                    np.testing.assert_array_equal(values, meter_values)
+                    np.testing.assert_allclose(meter_edges, analysis.denormalize_elevation(edges))
+
                 asinh = [axis for axis in figure.axes if "asinh fit" in axis.get_title()]
                 self.assertEqual(len(asinh), 3 if level.z_level else 0)
                 components = level.sample.components
@@ -239,6 +274,18 @@ class AnalyzePatchesTests(unittest.TestCase):
 
                 curves = [axis for axis in figure.axes if axis.get_title().startswith("High-frequency sin/cos")]
                 self.assertEqual(len(curves), 1 if level.z_level else 0)
+                cardinal_axes = [axis for axis in figure.axes if axis.get_title().startswith("Cardinal differences")]
+                self.assertEqual(len(cardinal_axes), 2 if level.z_level else 0)
+                if cardinal_axes:
+                    linear, asinh = cardinal_axes
+                    self.assertEqual(linear.get_xlim(), asinh.get_xlim())
+                    self.assertEqual(linear.get_ylim(), asinh.get_ylim())
+                    for axis, fit in zip(cardinal_axes, (level.cardinal_differences.linear, level.cardinal_differences.asinh)):
+                        values, edges, _ = axis.patches[0].get_data()
+                        histogram = fit.histogram
+                        np.testing.assert_array_equal(edges, histogram.edges)
+                        expected = np.where(histogram.counts > 0, 100 * histogram.counts / histogram.counts.sum(), np.nan)
+                        np.testing.assert_allclose(values, expected)
                 image_axes = [axis for axis in figure.axes if axis.images]
                 self.assertEqual(len(image_axes), 4 * len(level.sample.example_patches))
                 if level.z_level:
@@ -342,14 +389,29 @@ class AnalyzePatchesTests(unittest.TestCase):
         self.assertIsNone(result.z10_source)
         with self.assertRaises(FileNotFoundError):
             self.scan(z_levels=[10])
-        for invalid_level in (-1, 11):
-            with self.assertRaisesRegex(ValueError, "between 0 and 10"):
+        for invalid_level in (-1, 15):
+            with self.assertRaisesRegex(ValueError, "between 0 and 14"):
                 self.scan(z_levels=[invalid_level])
+
+    def test_default_roots_discover_etopo_and_fabdem(self):
+        self.write_level(1, 4)
+        self.write_level(11, 8)
+        etopo = self.root / "dataset"
+        fabdem = self.root / "fabdem"
+        fabdem.mkdir()
+        (etopo / "z11").rename(fabdem / "z11")
+        with (patch.object(analysis, "DEFAULT_ETOPO_BASE_DIR", etopo),
+              patch.object(analysis, "DEFAULT_FABDEM_BASE_DIR", fabdem),
+              patch.object(analysis, "write_analysis_report")):
+            result = analysis.analyze_patches(output_dir=self.root / "output", device="cpu",
+                                              batch_size=2, sample_size=4, fabdem_patch_size=8)
+        self.assertEqual([(level.z_level, level.patch_size) for level in result.levels], [(1, 4), (11, 8)])
+        self.assertEqual(result.metadata["source_dirs"], [str(etopo), str(fabdem)])
 
 
 def test_report_includes_flat_patches_and_replaces_obsolete_artifacts(tmp_path) -> None:
     base_dir = tmp_path / "dataset"
-    for z_level, patch_size in ((0, 3), (1, 4)):
+    for z_level, patch_size in ((0, 3), (1, 4), (11, 10)):
         shard_dir = base_dir / f"z{z_level}" / f"{patch_size}x{patch_size}"
         shard_dir.mkdir(parents=True)
         flat = np.full((patch_size, patch_size), 100.0, dtype=np.float32)
@@ -363,7 +425,7 @@ def test_report_includes_flat_patches_and_replaces_obsolete_artifacts(tmp_path) 
         (tmp_path / name).write_bytes(b"old chart")
     stats = analysis.analyze_patches(base_dir=base_dir, output_dir=tmp_path, batch_size=2, device="cpu").levels
 
-    assert len(stats) == 2
+    assert len(stats) == 3
     for level in stats:
         assert level.dataset.patch_count == 3
         assert level.dataset.flat_patch_count == 2
@@ -373,5 +435,5 @@ def test_report_includes_flat_patches_and_replaces_obsolete_artifacts(tmp_path) 
     assert stats[1].sample.components is not None
 
     pngs = list(tmp_path.glob("*.png"))
-    assert {path.name for path in pngs} == {"z0_analysis.png", "z1_analysis.png"}
+    assert {path.name for path in pngs} == {"z0_analysis.png", "z1_analysis.png", "z11_analysis.png"}
     assert all(path.read_bytes().startswith(b"\x89PNG") for path in pngs)

@@ -25,6 +25,7 @@ const screenshots = path.join(rootDir, "runs/demo-measurement");
       const errors = [];
       page.on("pageerror", (error) => errors.push(error.message));
       await page.goto(baseUrl + "?backend=wasm#seed=4829347&z=0");
+      assert(!(await page.locator(".measurement").isVisible()));
       await page.waitForFunction(
         () => Number(document.querySelector("#world").dataset.modelRuns) > 0,
         {},
@@ -108,7 +109,7 @@ const screenshots = path.join(rootDir, "runs/demo-measurement");
       await page.locator('[data-map="contour"]').click();
       assert.equal(await page.locator("#distance").innerText(), expected);
       await page.locator("#clear-measurement").click();
-      assert.equal(await page.locator("#distance").innerText(), "--");
+      assert(!(await page.locator(".measurement").isVisible()));
       assert(await page.locator("#clear-measurement").isDisabled());
       await page.mouse.click(100, 400);
       await page.mouse.click(200, 400);
@@ -116,7 +117,7 @@ const screenshots = path.join(rootDir, "runs/demo-measurement");
       assert.equal(await page.locator("#distance").innerText(), "0 m");
       await page.locator(".advanced summary").click();
       await page.locator("#randomize").click();
-      assert.equal(await page.locator("#distance").innerText(), "--");
+      assert(!(await page.locator(".measurement").isVisible()));
       assert.deepEqual(errors, []);
       await page.close();
 
@@ -144,7 +145,7 @@ const screenshots = path.join(rootDir, "runs/demo-measurement");
       await deep.keyboard.press("-");
       assert.equal(await deep.locator("#distance").innerText(), `${50 * deviceScaleFactor} m`);
       await deep.keyboard.press("Escape");
-      assert.equal(await deep.locator("#distance").innerText(), "--");
+      assert.notEqual(await deep.locator(".measurement").getAttribute("hidden"), null);
       await deep.touchscreen.tap(20, 620);
       await deep.mouse.move(30, 620);
       await deep.mouse.down();

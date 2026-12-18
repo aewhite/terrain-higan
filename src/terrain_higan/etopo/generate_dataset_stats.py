@@ -8,6 +8,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
+from terrain_higan.constants import MAX_ETOPO_PATCH_Z_LEVEL
 from terrain_higan.etopo.normalization import fit_asinh_divisor as _divisor
 from terrain_higan.dataset_stats import (
     DEFAULT_STATS_DIR, TerrainStats, ElevationNormalization, load_dataset_stats,
@@ -17,7 +18,7 @@ from terrain_higan.etopo.dataloader import DEFAULT_ETOPO_BASE_DIR, _discover_sha
 from terrain_higan.models.zn_training_constants import PATCH_SIZES
 from terrain_higan.paths import DEFAULT_DATA_DIR
 from terrain_higan.projects.zn_map_upscaler.config import ZnUpscalerConfig
-from terrain_higan.projects.zn_map_upscaler.reference_patches import reference_patch_batches
+from terrain_higan.projects.zn_map_upscaler.reference_patches import load_configured_refiner, reference_patch_batches
 
 BATCH_SIZE = 8192
 CALIBRATION_PATCHES = 2_000_000
@@ -60,7 +61,6 @@ def _physical_batches(paths, size):
 @torch.inference_mode()
 def generate_dataset_stats(
     z: int, *, device=None, maps_dir: Path = DEFAULT_DATA_DIR / "maps",
-    refiner_path: Path | None = None,
 ) -> None:
     """Replace zN calibration/PDF; z11+ upscales random predecessor-map crops."""
     if not 0 <= z <= 20:
@@ -74,16 +74,16 @@ def generate_dataset_stats(
     normalization = load_elevation_normalization() if z else None
     size = PATCH_SIZES[z]
     reference_config = None
-    if z > 10:
+    if z > MAX_ETOPO_PATCH_Z_LEVEL:
         reference_config = ZnUpscalerConfig(
-            z_level=z, maps_dir=Path(maps_dir), analysis_dir=DEFAULT_STATS_DIR,
-            refiner_path=refiner_path,
+            z_level=z, maps_dir=Path(maps_dir), analysis_dir=DEFAULT_STATS_DIR, use_fabdem_references=False,
         )
+        refiner, reference_checkpoint = load_configured_refiner(reference_config, device=device)
         source_z = z - 1
         sample_count = CALIBRATION_PATCHES
         sample_ids = np.arange(sample_count)
         batches = reference_patch_batches(reference_config, sample_count=sample_count,
-                                          device=device, seed=SAMPLE_SEED)
+                                          device=device, seed=SAMPLE_SEED, refiner=refiner)
     else:
         source_z = z
         paths = _discover_shards(DEFAULT_ETOPO_BASE_DIR, z, size)
@@ -98,7 +98,7 @@ def generate_dataset_stats(
         batches = _physical_batches(paths, size)
     # Cache the actual stochastic outputs on the host; do not regenerate fit samples.
     samples = np.empty((sample_count, 1, size, size), dtype=np.float32)
-    parents = np.empty((sample_count, 1, 5, 5), dtype=np.float32) if z > 10 else None
+    parents = np.empty((sample_count, 1, 5, 5), dtype=np.float32) if reference_config is not None else None
     mean, m2 = torch.zeros(2, dtype=torch.float64, device=device).unbind()
     minimum, residual_min, deviation_min = torch.full((3,), float("inf"), dtype=torch.float64, device=device).unbind()
     maximum, residual_max, deviation_max = torch.full((3,), -float("inf"), dtype=torch.float64, device=device).unbind()
@@ -142,7 +142,7 @@ def generate_dataset_stats(
     for start in range(0, sample_count, BATCH_SIZE):
         batch = slice(start, start + BATCH_SIZE)
         normalized = torch.as_tensor(samples[batch], dtype=torch.float64, device=device)
-        if z <= 10:
+        if reference_config is None:
             normalized = (normalized - normalization.mean_m) / normalization.std_m
         means = normalized.mean((2, 3), keepdim=True)
         deviations[batch] = normalized - means
@@ -170,10 +170,10 @@ def generate_dataset_stats(
     if reference_config is not None:
         document.update(
             reference_source="stochastic_patch_refiner",
-            refiner_path=str(reference_config.refiner_path.resolve()),
+            refiner_path=str(reference_checkpoint),
             input_map_source_dir=str(reference_config.input_map_source_dir.resolve()),
             reference_sampling="mean_balanced_5x5",
-            reference_training_z_level=10,
+            reference_training_z_level=reference_config.refiner_z_level,
             patches_per_batch=reference_config.patches_per_batch,
             reference_z_level=z,
             residual_baseline="nearest(selected 5x5 parent)",
@@ -188,7 +188,5 @@ if __name__ == "__main__":
     parser.add_argument("z", type=int)
     parser.add_argument("--device", default=None, help="Defaults to CUDA when available, otherwise CPU")
     parser.add_argument("--maps-dir", type=Path, default=DEFAULT_DATA_DIR / "maps")
-    parser.add_argument("--refiner-path", type=Path)
     args = parser.parse_args()
-    generate_dataset_stats(args.z, device=args.device, maps_dir=args.maps_dir,
-                           refiner_path=args.refiner_path)
+    generate_dataset_stats(args.z, device=args.device, maps_dir=args.maps_dir)

@@ -1,5 +1,7 @@
 """Forward layers for portable checkpoints."""
 
+import math
+
 import torch
 from torch import nn
 from torch.nn import functional as F
@@ -56,24 +58,30 @@ def build_conv_network(layers: list[dict]) -> FineGridUpscalerNetwork:
     return FineGridUpscalerNetwork(*(layer_types[layer["type"]](**layer["options"]) for layer in layers))
 
 
-def upscaler_sin_cos_frequencies(log_pixel_step: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-    """Return low and high frequencies, with a quarter-cycle per typical step at the high frequency."""
-    high = 0.25 * (-log_pixel_step).exp()
-    return high / 8.0, high
+class CardinalDifferences(nn.Module):
+    """Compute north, east, south, and west neighbor minus center with a valid convolution."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        kernel = torch.tensor((
+            ((0, 1, 0), (0, -1, 0), (0, 0, 0)),
+            ((0, 0, 0), (0, -1, 1), (0, 0, 0)),
+            ((0, 0, 0), (0, -1, 0), (0, 1, 0)),
+            ((0, 0, 0), (1, -1, 0), (0, 0, 0)),
+        ), dtype=torch.float32).unsqueeze(1)
+        self.register_buffer("kernel", kernel, persistent=False)
+
+    def forward(self, grid: torch.Tensor) -> torch.Tensor:
+        return F.conv2d(grid, self.kernel)
 
 
 def upscaler_features(
-    upscaled_input: torch.Tensor, noise: torch.Tensor, log_pixel_step: torch.Tensor,
+    upscaled_input: torch.Tensor, noise: torch.Tensor, differences: torch.Tensor,
 ) -> torch.Tensor:
-    # The outermost bilinear sample depends on pixels outside a cropped parent tile.
+    # Keep the outermost bilinear samples only as neighbors of the feature centers.
     elevation = upscaled_input[..., 1:-1, 1:-1]
-    features = [elevation]
-    for frequency in upscaler_sin_cos_frequencies(log_pixel_step):
-        phase = frequency * 2.0 * torch.pi * elevation
-        features.extend((phase.sin(), phase.cos()))
-    fine_noise = F.pixel_shuffle(noise.clamp(-5.0, 5.0), 2)
-    features.append(fine_noise[..., 1:-1, 1:-1])
-    return torch.cat(features, dim=1)
+    fine_noise = F.pixel_shuffle(noise.clamp(-5.0, 5.0), 2)[..., 1:-1, 1:-1]
+    return torch.cat((elevation, differences, fine_noise), dim=1)
 
 
 class ElevationClipper(nn.Module):
@@ -94,5 +102,8 @@ class ScaledSinh(nn.Module):
         self.register_buffer("vs", torch.tensor(1.0))
         self.register_buffer("vh", torch.tensor(1.0))
 
-    def forward(self, values: torch.Tensor) -> torch.Tensor:
-        return torch.sinh(values / self.vs) / self.vh
+    def forward(self, values: torch.Tensor, minimum: torch.Tensor, maximum: torch.Tensor) -> torch.Tensor:
+        limit = math.log(torch.finfo(values.dtype).max) - 1.0
+        bounds = torch.asinh(torch.stack((minimum, maximum)) * self.vh).clamp(-limit, limit)
+        argument = (values / self.vs).clamp(*bounds.unbind())
+        return torch.sinh(argument) / self.vh

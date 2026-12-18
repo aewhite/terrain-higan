@@ -4,7 +4,6 @@ from pathlib import Path
 
 import torch
 
-from terrain_higan.constants import DEFAULT_UPSCALER_LOG_PIXEL_STEP
 from terrain_higan.dataset_stats import TerrainStats, ElevationNormalization
 from terrain_higan.projects.z0_generator.config import Z0GeneratorConfig
 from terrain_higan.projects.z0_generator.models import Z0Generator
@@ -25,13 +24,13 @@ def export_test_weights(output: Path):
         Z0Generator(stats=stats[0], normalization=normalization), Z0GeneratorConfig(),
         output_dir=output / "z0_generator/latest", update_latest=False,
     )
-    limit = torch.finfo(torch.float32).max
+    # Keep the untrained residual chain within the synthetic terrain's calibrated bounds.
     calibration = UpscalerCalibration(
         residual_vs=1.0,
-        residual_vh=1.0,
-        log_pixel_step=DEFAULT_UPSCALER_LOG_PIXEL_STEP,
-        residual=ValueRange(-limit, limit),
-        elevation=ValueRange(-limit, limit),
+        residual_vh=4.0,
+        cardinal_difference_asinh_divisor=0.125,
+        residual=ValueRange(-0.2, 0.2),
+        elevation=ValueRange(stats[0].dataset_minimum_value, stats[0].dataset_maximum_value),
     )
     for z in range(1, 21):
         config = ZnUpscalerConfig(z_level=z)

@@ -44,8 +44,8 @@ class PatchRefiner(nn.Module):
 
     def __init__(self, z_level=10, *, residual_vs=1.0, residual_vh=1.0):
         super().__init__()
-        if not 1 <= z_level <= 10:
-            raise ValueError("Patch refiner zoom must be between 1 and 10")
+        if not 1 <= z_level <= 14:
+            raise ValueError("Patch refiner zoom must be between 1 and 14")
         self.z_level = z_level
         self.patch_size = PATCH_SIZES[z_level]
         self.parent_size = parent_size = self.patch_size // 2

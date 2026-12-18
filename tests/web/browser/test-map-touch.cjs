@@ -105,9 +105,9 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
       await touch("touchMove", [[1, 100, 470]]);
       assert((await camera()).x < initial.x, "remaining finger pans");
       await touch("touchEnd", []);
-      assert.equal(
-        await page.locator("#distance").innerText(),
-        "--",
+      assert.notEqual(
+        await page.locator(".measurement").getAttribute("hidden"),
+        null,
         "pinch cannot place measurement",
       );
       await touch("touchStart", [
@@ -157,10 +157,7 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
         await touch("touchEnd", []);
         await page.waitForFunction(() => {
           const saved = new URLSearchParams(location.hash.slice(1));
-          return (
-            Number(saved.get("x")) === Math.round(Number(world.dataset.viewX)) &&
-            Number(saved.get("y")) === Math.round(Number(world.dataset.viewY))
-          );
+          return saved.get("x") === world.dataset.viewX && saved.get("y") === world.dataset.viewY;
         });
       }
       await page.reload();
@@ -181,7 +178,7 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
           ),
       );
       assert.equal(await page.locator("#render-progress-value").evaluate((p) => p.value), 0.25);
-      assert.match(await page.locator("#render-progress-label").innerText(), /25%/);
+      assert.match(await page.locator("#render-progress-label").innerText(), /25% · 1\/4 tiles/);
       const progressBounds = await page.locator("#render-progress").boundingBox();
       const scaleBounds = await page.locator(".scale").boundingBox();
       assert(
@@ -224,11 +221,11 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
     });
     await mobile.goto(baseUrl + "?backend=wasm#seed=4829347");
     await mobile.waitForFunction(
-      () => /Ready|Model failed/.test(document.querySelector("#status").textContent),
+      () => /Ready|Model failed/.test(document.querySelector("#render-indicator").title),
       {},
       { timeout: 180000 },
     );
-    assert.equal(await mobile.locator("#status").innerText(), "Ready");
+    assert.equal(await mobile.locator("#render-indicator").getAttribute("title"), "Ready");
     assert.equal(await mobile.locator("#world").getAttribute("data-inference-workers"), "1");
     assert.equal(await mobile.locator("#world").getAttribute("data-max-parallel-runs"), "1");
     assert.equal(await mobile.locator("#render-progress-value").evaluate((p) => p.value), 1);

@@ -88,7 +88,7 @@ def fit_asinh_divisor(values, *, chunk_size=8192 * 100):
 
 
 def asinh_patch_deviations(patches: torch.Tensor, divisor: float | torch.Tensor):
-    """Shared critic transform: subtract patch mean, divide by a fixed divisor, asinh."""
+    """Subtract each patch mean, divide by a fixed divisor, and apply asinh."""
     means = patches.mean(dim=(2, 3), keepdim=True)
     return torch.asinh((patches - means) / divisor), means
 

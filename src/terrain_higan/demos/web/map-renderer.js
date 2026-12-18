@@ -1,5 +1,8 @@
 "use strict";
 (() => {
+  const styleKey = ({ seed, map, shadows = true, exaggeration = 1 }) =>
+    `${seed}:${map}:${shadows}:${exaggeration}`;
+
   class MapRenderer {
     constructor(canvas) {
       this.canvas = canvas;
@@ -15,7 +18,9 @@
     region(view) {
       const ratio = 2 ** (view.zoom - view.level);
       return {
-        identity: `${view.seed}:${view.map}:${view.level}`,
+        style: styleKey(view),
+        level: view.level,
+        maxModel: view.maxModel ?? Infinity,
         left: Math.floor(view.left) - 1,
         top: Math.floor(view.top) - 1,
         width: Math.ceil(this.canvas.width / ratio) + 3,
@@ -26,7 +31,9 @@
     covers(mosaic, region) {
       return (
         mosaic &&
-        mosaic.identity === region.identity &&
+        mosaic.style === region.style &&
+        mosaic.level === region.level &&
+        mosaic.maxModel === region.maxModel &&
         region.left >= mosaic.left &&
         region.top >= mosaic.top &&
         region.left + region.width <= mosaic.left + mosaic.surface.width &&
@@ -103,26 +110,24 @@
           if (surface.height !== height) surface.height = height;
           const mosaic = {
             ...region,
-            level: view.level,
-            seed: view.seed,
-            map: view.map,
             left: region.left - 128,
             top: region.top - 128,
             surface,
             context: surface.getContext("2d", { alpha: false }),
             applied: new Set(),
           };
+          mosaic.context.imageSmoothingEnabled = false;
           const sources = [...tiles.values()].filter(
             (tile) =>
-              tile.seed === view.seed &&
-              tile.map === view.map &&
+              styleKey(tile) === region.style &&
+              tile.zoom <= region.maxModel &&
               this.intersects(mosaic, this.rectangle(mosaic, tile, view.size)),
           );
           // Keep committed pixels after their source tiles leave the LRU, and
           // place them above coarser cached data but below new native tiles.
           const previous = this.front;
           const retained =
-            previous && previous.seed === view.seed && previous.map === view.map
+            previous?.style === region.style && previous.maxModel <= region.maxModel
               ? {
                   image: previous.surface,
                   zoom: previous.level,
@@ -165,8 +170,7 @@
         // existing mosaic instead of clearing and redrawing the whole cache.
         const missing = [...tiles.values()].filter(
           (tile) =>
-            tile.seed === view.seed &&
-            tile.map === view.map &&
+            styleKey(tile) === region.style &&
             tile.zoom === view.level &&
             !this.front.applied.has(tile.key) &&
             this.intersects(this.front, this.rectangle(this.front, tile, view.size)),
@@ -182,7 +186,7 @@
       const mosaic = this.front;
       this.context.fillStyle = "#082c50";
       this.context.fillRect(0, 0, this.canvas.width, this.canvas.height);
-      if (!mosaic || mosaic.seed !== view.seed || mosaic.map !== view.map) return;
+      if (mosaic?.style !== styleKey(view) || mosaic.maxModel > (view.maxModel ?? Infinity)) return;
       // Transform the committed image using its own model level, even while
       // a different zoom level's replacement is still being prepared.
       const scale = 2 ** (view.zoom - mosaic.level);
@@ -194,7 +198,7 @@
       const width = Math.min(mosaic.surface.width - x, Math.ceil(this.canvas.width / scale) + 3);
       const height = Math.min(mosaic.surface.height - y, Math.ceil(this.canvas.height / scale) + 3);
       if (width <= 0 || height <= 0) return;
-      this.context.imageSmoothingEnabled = view.zoom !== view.level;
+      this.context.imageSmoothingEnabled = false;
       this.context.drawImage(
         mosaic.surface,
         x,

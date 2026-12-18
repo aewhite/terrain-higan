@@ -73,13 +73,20 @@ button {
   pointer-events: none;
   display: flex;
   justify-content: flex-end;
-  padding: 18px;
+  padding: max(10px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right)) 10px 10px;
+}
+.control-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: var(--panel-padding);
 }
 .brand {
   display: flex;
+  flex: 1;
   align-items: center;
   gap: 10px;
-  margin-bottom: 16px;
 }
 .brand h1 {
   font-size: 14px;
@@ -118,10 +125,22 @@ button {
   backdrop-filter: blur(12px);
 }
 .controls {
-  max-height: calc(100dvh - 86px);
+  --panel-padding: 13px;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  max-height: calc(
+    100dvh - max(10px, env(safe-area-inset-top)) - max(10px, env(safe-area-inset-bottom)) - 76px
+  );
+  width: min(
+    270px,
+    calc(
+      100vw - max(10px, env(safe-area-inset-left)) - max(10px, env(safe-area-inset-right)) - 54px
+    )
+  );
+}
+.control-body {
   overflow-y: auto;
-  width: min(270px, calc(100vw - 36px));
-  padding: 13px;
+  padding: 0 var(--panel-padding) var(--panel-padding);
 }
 .field {
   display: grid;
@@ -156,14 +175,11 @@ select:focus {
   border-color: #77c7a7;
   box-shadow: 0 0 0 2px rgba(119, 199, 167, 0.17);
 }
-.icon,
-.command {
+.icon {
   border: 1px solid rgba(211, 232, 220, 0.23);
   border-radius: 3px;
   color: #e8f2eb;
   background: rgba(10, 31, 35, 0.88);
-}
-.icon {
   width: 36px;
   height: 36px;
   flex: 0 0 36px;
@@ -171,8 +187,7 @@ select:focus {
   font-size: 18px;
   line-height: 1;
 }
-.icon:hover,
-.command:hover {
+.icon:hover {
   background: #17433f;
   border-color: #77c7a7;
 }
@@ -232,6 +247,9 @@ select:focus {
   align-items: center;
   gap: 8px;
 }
+.measurement[hidden] {
+  display: none;
+}
 .measurement strong {
   margin-left: auto;
   min-width: 0;
@@ -252,9 +270,53 @@ select:focus {
   border: 0;
   margin-top: 0;
 }
-.seed-field {
-  margin-top: 14px;
-  margin-bottom: 0;
+.advanced summary + .field {
+  margin-top: 12px;
+}
+.inline-field {
+  align-items: center;
+  grid-template-columns: 1fr 76px;
+  margin-bottom: 8px;
+}
+.inline-field select {
+  padding: 5px 7px;
+  font-size: 12px;
+}
+.inline-field input[type="checkbox"] {
+  justify-self: end;
+  width: auto;
+  margin: 0 7px;
+  accent-color: #91d8ba;
+}
+.viewer-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 7px;
+  margin-bottom: 13px;
+}
+.viewer-actions .icon {
+  display: grid;
+  place-items: center;
+}
+.viewer-actions svg {
+  width: 18px;
+  height: 18px;
+}
+#share[data-copied] .share-symbol,
+#share:not([data-copied]) .copy-check {
+  display: none;
+}
+#share[data-copied] {
+  color: #91d8ba;
+}
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+  overflow: hidden;
+  white-space: nowrap;
 }
 .advanced summary:focus-visible,
 .experimental summary:focus-visible,
@@ -356,7 +418,6 @@ kbd {
 .view-links {
   display: flex;
   gap: 14px;
-  margin: -2px 0 15px;
   font-size: 11px;
 }
 .view-links a {
@@ -365,9 +426,6 @@ kbd {
 }
 .view-links [aria-current] {
   color: #edf5ef;
-}
-.globe-relief {
-  margin-top: 14px;
 }
 .globe-help {
   color: #9fb5aa;
@@ -436,12 +494,8 @@ kbd {
   text-overflow: ellipsis;
 }
 @media (max-width: 620px) {
-  .shell {
-    padding: 10px;
-  }
   .controls {
-    padding: 10px;
-    max-height: calc(100dvh - 74px);
+    --panel-padding: 10px;
   }
   .scale {
     bottom: 10px;
@@ -449,28 +503,20 @@ kbd {
   }
 }
 
-#toggle-controls {
-  display: none;
-}
-.mobile-ui #toggle-controls {
-  display: block;
-  position: fixed;
-  top: max(10px, env(safe-area-inset-top));
-  right: max(10px, env(safe-area-inset-right));
+body:not(.controls-expanded) #toggle-controls {
   width: 44px;
   height: 44px;
-  z-index: 2;
+  flex-basis: 44px;
 }
-.mobile-ui:not(.controls-expanded) .shell {
+body:not(.controls-expanded) .controls {
+  width: fit-content;
+}
+body:not(.controls-expanded) .control-heading {
+  padding: 0;
+}
+body:not(.controls-expanded) .brand,
+body:not(.controls-expanded) .control-body {
   display: none;
-}
-.mobile-ui .shell {
-  padding: calc(max(10px, env(safe-area-inset-top)) + 54px) 10px 10px;
-}
-.mobile-ui .controls {
-  max-height: calc(
-    100dvh - max(10px, env(safe-area-inset-top)) - max(10px, env(safe-area-inset-bottom)) - 152px
-  );
 }
 .mobile-ui #toggle-shortcuts,
 .mobile-ui #experimental {
@@ -483,12 +529,17 @@ kbd {
   width: 158px;
   pointer-events: none;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 6px;
 }
 .map-tools .scale {
   position: static;
 }
 .render-progress {
+  justify-self: end;
+  min-width: 100%;
+  width: max-content;
+  max-width: 220px;
   padding: 8px 10px;
   background: rgba(7, 21, 25, 0.82);
   color: #d2e4d9;

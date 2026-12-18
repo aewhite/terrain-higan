@@ -89,14 +89,15 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
         const started = Date.now();
         await page.goto(baseUrl + view + "#seed=4829347&z=0");
         await page.waitForFunction(
-          () => /Ready|Error|Model failed/.test(document.getElementById("status").textContent),
+          () =>
+            ["ready", "failed"].includes(document.getElementById("render-indicator").dataset.state),
           {},
           { timeout: 180000 },
         );
         assert.equal(
-          await page.locator("#status").innerText(),
+          await page.locator("#render-indicator").getAttribute("title"),
           "Ready",
-          await page.locator("#status").getAttribute("title"),
+          await page.locator("#render-indicator").getAttribute("title"),
         );
         const result = await page.evaluate(() => ({
           backend: document.getElementById("backend").textContent,
@@ -198,11 +199,14 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
             gestureActive = false;
           });
           await page.waitForFunction(
-            () => /Ready|Error|Model failed/.test(document.getElementById("status").textContent),
+            () =>
+              ["ready", "failed"].includes(
+                document.getElementById("render-indicator").dataset.state,
+              ),
             {},
             { timeout: 180000 },
           );
-          assert.equal(await page.locator("#status").innerText(), "Ready");
+          assert.equal(await page.locator("#render-indicator").getAttribute("title"), "Ready");
           const uploads = await page.evaluate(() => uploadFrames);
           assert.equal(
             new Set(uploads).size,
@@ -282,22 +286,25 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
           await page.goto(baseUrl + "globe.html#seed=4829347");
           const ready = () =>
             page.waitForFunction(
-              () => /Ready|Error/.test(document.getElementById("status").textContent),
+              () =>
+                ["ready", "failed"].includes(
+                  document.getElementById("render-indicator").dataset.state,
+                ),
               {},
               { timeout: 180000 },
             );
           await ready();
           assert.equal(
-            await page.locator("#status").innerText(),
+            await page.locator("#render-indicator").getAttribute("title"),
             "Ready",
-            await page.locator("#status").getAttribute("title"),
+            await page.locator("#render-indicator").getAttribute("title"),
           );
           await page.reload();
           await ready();
           assert.equal(
-            await page.locator("#status").innerText(),
+            await page.locator("#render-indicator").getAttribute("title"),
             "Ready",
-            await page.locator("#status").getAttribute("title"),
+            await page.locator("#render-indicator").getAttribute("title"),
           );
           assert.equal(
             modelRequests.length,

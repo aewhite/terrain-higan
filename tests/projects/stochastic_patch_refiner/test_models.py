@@ -92,7 +92,7 @@ def test_standardization_is_shared_and_log_std_tracks_scale():
     torch.testing.assert_close(prepared.normalized, transformed_prepared.normalized)
     torch.testing.assert_close(transformed_prepared.log_std, prepared.log_std + torch.tensor(3.).log())
 
-@pytest.mark.parametrize("z_level", range(1, 11))
+@pytest.mark.parametrize("z_level", range(1, 15))
 def test_all_zoom_levels_produce_residuals_and_scores(z_level):
     model = PatchRefiner(z_level, residual_vs=1.7, residual_vh=2.1)
     critic = PatchCritic(model.patch_size)

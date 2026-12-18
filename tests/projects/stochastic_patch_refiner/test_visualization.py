@@ -2,7 +2,7 @@ import torch
 from matplotlib.axes import Axes
 
 from terrain_higan.projects.stochastic_patch_refiner.models import expand_parent
-from terrain_higan.projects.stochastic_patch_refiner.visualization import comparison_images, comparison_values
+from terrain_higan.projects.stochastic_patch_refiner.visualization import comparison_images, comparison_values, main_comparison_images
 
 
 def test_comparison_uses_shared_real_scales_and_preserves_relative_amplitude():
@@ -57,3 +57,29 @@ def test_zero_residual_preview_uses_parent_std_and_shows_generated_detail(monkey
     for image in images.values():
         assert image.dtype == torch.uint8 and image.shape[0] == 3
         assert image.min() < image.max()
+
+
+def test_main_comparison_shares_active_teacher_ranges_and_handles_flat_parents(monkeypatch):
+    parents = torch.zeros(2, 1, 5, 5)
+    base = expand_parent(parents)
+    residual = torch.tensor([[1., -1.], [-1., 1.]]).tile(5, 5)
+    predecessor, fabdem, student = base.clone(), base.clone(), base.clone()
+    predecessor[0] = 2 * residual
+    fabdem[0] = 100 * residual  # Weight zero, so it should not control the scale.
+    student[0] = residual
+    displayed = []
+    imshow = Axes.imshow
+
+    def record_image(axis, values, **kwargs):
+        displayed.append(torch.from_numpy(values))
+        return imshow(axis, values, **kwargs)
+
+    monkeypatch.setattr(Axes, "imshow", record_image)
+    images = main_comparison_images(parents, predecessor, fabdem, student, student,
+                                    normalization={"mean_m": 0., "std_m": 1.},
+                                    fabdem_weight=torch.tensor([0., 1.]))
+    assert len(displayed) == 14
+    torch.testing.assert_close(displayed[2], displayed[1] * 0.5)
+    torch.testing.assert_close(displayed[9], displayed[8] * 0.5)
+    assert all(torch.isfinite(values).all() for values in displayed)
+    assert set(images) == {"local_comparison", "residual_comparison"}

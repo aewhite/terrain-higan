@@ -20,7 +20,7 @@ def test_current_checkpoint_round_trip(tmp_path):
         calibration=TEST_UPSCALER_CALIBRATION,
     ).eval()
     with torch.no_grad():
-        model.log_pixel_step.fill_(-3.0)
+        model.cardinal_difference_asinh_divisor.fill_(0.3)
     path = tmp_path / "renamed.safetensors"
     metadata = {
         "layers": json.dumps(upscaler_layers(model)),
@@ -30,7 +30,7 @@ def test_current_checkpoint_round_trip(tmp_path):
     loaded = load_zn_map_upscaler(path)
     assert not loaded.training
     assert upscaler_layers(loaded) == upscaler_layers(model)
-    torch.testing.assert_close(loaded.log_pixel_step, model.log_pixel_step)
+    torch.testing.assert_close(loaded.cardinal_difference_asinh_divisor, model.cardinal_difference_asinh_divisor)
     for name, tensor in model.state_dict().items():
         torch.testing.assert_close(loaded.state_dict()[name], tensor, rtol=0, atol=0)
     parents = torch.randn(2, 1, 13, 15) * 0.01

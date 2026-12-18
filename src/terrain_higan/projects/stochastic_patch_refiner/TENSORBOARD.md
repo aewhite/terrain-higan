@@ -13,6 +13,25 @@ before its optimizer update. Image previews and diversity use the updated
 generator on a fixed set of parents and two fixed noise realizations selected at
 the first step. Those previews are training examples, not held-out validation.
 
+## Main refiners
+
+For `--source main`, `routing/` shows mean branch weights, the FABDEM weight
+histogram, and the fractions below, between, and above the elevation gates.
+`loss/predecessor/critic_interpolation` and `loss/fabdem/critic_interpolation`
+show each branch's interpolation contribution after applying routing weights.
+Start with `images/local_comparison` and `images/residual_comparison`. These
+show the same fixed parents at every image step, with samples from each
+elevation band present in the first batch. Each row shows the active teachers
+and two student draws with fixed noise. Both comparison views label the parent
+mean and FABDEM weight. The two student draws share the same display range as
+the active teachers. A gray `Weight 0` panel marks an inactive teacher.
+
+`images/parent`, `images/generated_a`, and `images/generated_b` use the global
+terrain palette. The per-branch teacher and student grids use matching subsets
+of the fixed parents. The student grids show draw A. Parent-preservation error
+and noise sensitivity appear under `preservation/parent_max_error` and
+`diversity/fixed_parent_rms`.
+
 ## Compare the images
 
 Start with **`images/local_comparison`** and **`images/residual_comparison`**.

@@ -31,6 +31,9 @@ py-modules = []
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+"terrain_higan.research" = ["training_viewer.html"]
+
 [project.optional-dependencies]
 test = ["pytest>=9"]
 

@@ -52,13 +52,18 @@ globalThis.TerrainHiGAN ||= {};
     // Floor/ceil retain the correct registration for negative and odd coordinates.
     const left = Math.floor((x - HALO) / 2);
     const top = Math.floor((y - HALO) / 2);
-    return {
-      zoom: zoom - 1,
-      x: left,
-      y: top,
-      width: Math.ceil((x + width + HALO) / 2) - left,
-      height: Math.ceil((y + height + HALO) / 2) - top,
-    };
+    // Bilinear interpolation needs one more parent sample beyond the convolution
+    // halo so the upscaler's slope features use real neighbors at block edges.
+    return padRegion(
+      {
+        zoom: zoom - 1,
+        x: left,
+        y: top,
+        width: Math.ceil((x + width + HALO) / 2) - left,
+        height: Math.ceil((y + height + HALO) / 2) - top,
+      },
+      1,
+    );
   }
 
   function padRegion(region, padding) {
@@ -84,19 +89,15 @@ globalThis.TerrainHiGAN ||= {};
     const { left = 0, top = 0, right = width, bottom = values.length / width } = bounds;
     let min = Infinity,
       max = -Infinity,
-      sum = 0,
-      sumSquares = 0,
       count = 0;
     for (let y = top; y < bottom; y++)
       for (let x = left; x < right; x++) {
         const value = elevationMeters(values[y * width + x]);
         min = Math.min(min, value);
         max = Math.max(max, value);
-        sum += value;
-        sumSquares += value * value;
         count++;
       }
-    return { min, max, sum, sumSquares, count };
+    return { min, max, count };
   }
 
   Object.assign(TerrainHiGAN, {

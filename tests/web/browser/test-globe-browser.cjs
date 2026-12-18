@@ -13,7 +13,8 @@ async function ready(page) {
     () => {
       const canvas = document.getElementById("world");
       const state = {
-        status: document.getElementById("status").textContent,
+        status: document.getElementById("render-indicator").title,
+        failed: document.getElementById("render-indicator").dataset.state === "failed",
         ready: canvas.dataset.ready,
         loadingPlanet: canvas.dataset.loadingPlanet,
         meshPending: canvas.dataset.meshPending,
@@ -29,7 +30,7 @@ async function ready(page) {
         state.progress === 1 &&
         state.progressHidden &&
         state.samples > 0;
-      return state.status === "Error" || complete ? state : false;
+      return state.failed || complete ? state : false;
     },
     {},
     { timeout: 360000 },
@@ -61,10 +62,10 @@ async function ready(page) {
       addEventListener("DOMContentLoaded", () => {
         globalThis.statusLabels = [];
         globalThis.meshStates = [];
-        const status = document.getElementById("status");
-        new MutationObserver(() => statusLabels.push(status.textContent)).observe(status, {
-          childList: true,
-          subtree: true,
+        const indicator = document.getElementById("render-indicator");
+        new MutationObserver(() => statusLabels.push(indicator.title)).observe(indicator, {
+          attributes: true,
+          attributeFilter: ["title"],
         });
         const canvas = document.getElementById("world");
         new MutationObserver(() =>
@@ -94,13 +95,13 @@ async function ready(page) {
       ),
       "Ready waits for committed meshes",
     );
-    assert(await page.locator("#seed").isVisible());
+    assert.equal(await page.locator("#seed").count(), 0);
     console.log("Overview ready", report.overviewMs);
     report.overview = await page.locator("#world").evaluate((canvas) => ({ ...canvas.dataset }));
     assert(Number(report.overview.visibleTiles) > 0);
     assert.equal(await page.locator("#world").getAttribute("width"), "640");
     assert(
-      Number(report.overview.samplePixels) <= 1.50001,
+      Number(report.overview.samplePixels) <= 1.00001,
       "model samples stay near physical pixel resolution",
     );
     assert(
@@ -108,27 +109,30 @@ async function ready(page) {
         statusLabels.every((label) => ["Loading", "Ready"].includes(label)),
       ),
     );
-    assert(
-      await page.locator("#status").evaluate((status) => status.scrollWidth <= status.clientWidth),
-    );
     await page.screenshot({ path: path.join(output, "overview.png") });
     await page.keyboard.press("f");
+    await page.evaluate(() => {
+      const prototype = TerrainHiGAN.globe.GlobeRenderer.prototype;
+      const surfacePick = prototype.surfacePick;
+      prototype.surfacePick = function (...args) {
+        return (globalThis.lastSurfacePick = surfacePick.apply(this, args));
+      };
+    });
     await page.mouse.move(220, 220);
-    assert.notEqual(await page.locator("#position").innerText(), "--");
+    await page.waitForFunction(() => globalThis.lastSurfacePick);
+    const grabbed = await page.evaluate(() => lastSurfacePick);
     assert.notEqual(await page.locator("#elevation").innerText(), "--");
-    const grabbed = await page.locator("#position").innerText();
     await page.mouse.down();
     await page.mouse.move(260, 240, { steps: 8 });
     await page.mouse.up();
-    const moved = await page.locator("#position").innerText();
-    const coordinates = (label) => label.match(/-?[\d.]+/g).map(Number);
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(done)));
+    const moved = await page.evaluate(() => lastSurfacePick);
     assert(
-      coordinates(grabbed).every(
-        (value, axis) => Math.abs(value - coordinates(moved)[axis]) < 0.05,
-      ),
+      Math.hypot(...grabbed.map((value, axis) => value - moved[axis])) < 0.001,
       "dragging carries the grabbed location with the pointer",
     );
     await page.mouse.click(240, 220);
+    assert.equal(await page.locator(".measurement").getAttribute("hidden"), null);
     await page.mouse.click(300, 260);
     const distance = await page.locator("#distance").innerText();
     assert.match(distance, /km/);
@@ -136,6 +140,7 @@ async function ready(page) {
     await ready(page);
     assert.equal(await page.locator("#distance").innerText(), distance);
     await page.keyboard.press("f");
+    assert(await page.locator(".measurement").isVisible());
     await page.getByRole("button", { name: "Elevation", exact: true }).click();
     await page.waitForFunction(
       () =>
@@ -193,22 +198,26 @@ async function ready(page) {
     await ready(page);
     await page.keyboard.press("f");
     await page.getByText("Advanced", { exact: true }).click();
-    await page.locator("#exaggeration").selectOption("5");
-    await page.locator("#seed").fill("19");
-    await page.locator("#seed").press("Enter");
+    await page.locator("#exaggeration").selectOption("7");
+    const readSeed = () => new URLSearchParams(new URL(page.url()).hash.slice(1)).get("seed");
+    const previousSeed = readSeed();
+    await page.getByRole("button", { name: "New world" }).click();
+    await page.waitForFunction(
+      (seed) => new URLSearchParams(location.hash.slice(1)).get("seed") !== seed,
+      previousSeed,
+    );
+    const newSeed = readSeed();
     await ready(page);
-    assert.equal(await page.locator("#seed").inputValue(), "19");
-    await page.waitForFunction(() => location.hash.includes("seed=19"));
     const savedUrl = page.url();
     await page.reload();
     await ready(page);
-    assert.equal(await page.locator("#seed").inputValue(), "19");
-    assert.equal(await page.locator("#exaggeration").inputValue(), "5");
+    assert.equal(readSeed(), newSeed);
+    assert.equal(await page.locator("#exaggeration").inputValue(), "7");
     const beforeReload = new URLSearchParams(new URL(savedUrl).hash.slice(1));
     const afterReload = new URLSearchParams(new URL(page.url()).hash.slice(1));
     for (const name of ["lat", "lon", "altitude"])
       assert(Math.abs(Number(beforeReload.get(name)) - Number(afterReload.get(name))) < 0.11);
-    assert.match(await page.locator("#flat-link").getAttribute("href"), /seed=19/);
+    assert((await page.locator("#flat-link").getAttribute("href")).includes(`seed=${newSeed}&`));
     assert.deepEqual(errors, []);
     await page.close();
 
@@ -219,7 +228,7 @@ async function ready(page) {
     await retina.goto(`${baseUrl}globe.html?workers=1#lat=89.99&lon=179.99`);
     await ready(retina);
     assert.equal(await retina.locator("#world").getAttribute("width"), "640");
-    assert(Number(await retina.locator("#world").getAttribute("data-sample-pixels")) <= 1.50001);
+    assert(Number(await retina.locator("#world").getAttribute("data-sample-pixels")) <= 1.00001);
     await retina.screenshot({ path: path.join(output, "pole-retina.png") });
     await retina.close();
 
@@ -252,7 +261,7 @@ async function ready(page) {
     await failure.route("**/assets/models/*.onnx*", (route) => route.abort());
     await failure.goto(`${baseUrl}globe.html?workers=1`);
     await failure.waitForFunction(
-      () => document.getElementById("status").textContent === "Error",
+      () => document.getElementById("render-indicator").dataset.state === "failed",
       {},
       { timeout: 60000 },
     );

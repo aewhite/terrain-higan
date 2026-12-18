@@ -134,7 +134,7 @@ def load_zn_map_upscaler(model_path: Path) -> ZnUpscalerModel:
     calibration = UpscalerCalibration(
         residual_vs=state_dict["output_response.vs"].item(),
         residual_vh=state_dict["output_response.vh"].item(),
-        log_pixel_step=state_dict["log_pixel_step"].item(),
+        cardinal_difference_asinh_divisor=state_dict["cardinal_difference_asinh_divisor"].item(),
         residual=ValueRange(state_dict["residual_clipper.min_x"].item(), state_dict["residual_clipper.max_x"].item()),
         elevation=ValueRange(state_dict["global_clipper.min_x"].item(), state_dict["global_clipper.max_x"].item()),
     )

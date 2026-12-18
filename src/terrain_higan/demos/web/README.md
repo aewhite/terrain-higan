@@ -29,18 +29,19 @@ plus `zn_map_upscaler/z1/latest/upscaler.onnx` through `z10`,
 
 The map starts in **Elevation**, with green lowlands, brown highlands, pale
 peaks, and blue depth tints. **Terrain** uses muted land and ocean colors.
-Both palettes blend broad landforms with finer slopes and use 6× vertical
-exaggeration for lighting at the current sample spacing. Elevation follows the
-[Terrain Diffusion relief renderer](https://github.com/xandergos/terrain-diffusion/blob/master/terrain_diffusion/inference/relief_map.py)
-and the published figure's row orientation. The Elevation palette uses a fixed
-range from sea level to 9,000 m on land and a fixed depth scale at sea.
+**Terrain shadows** in Advanced controls hillshade, which starts on. **Terrain**
+and **Elevation** use the same upper-left lighting. **Vertical exaggeration**
+defaults to Off (1×) and scales slopes up to 10× when hillshade is enabled.
+Shared view URLs retain both settings. Elevation uses the
+[Terrain Diffusion relief palette](https://github.com/xandergos/terrain-diffusion/blob/master/terrain_diffusion/inference/relief_map.py)
+with a fixed range from sea level to 9,000 m on land and a fixed depth scale at sea.
 Elevation readouts use the original heights.
 
 ## Globe viewer
 
 Open `/src/terrain_higan/demos/web/globe.html` on the same server for the 3D
 viewer, or follow **3D globe** from the map. Both pages share the panel
-design, palettes, seed controls, local ONNX exports, and worker runtime. The globe
+design, palettes, local ONNX exports, and worker runtime. The globe
 generates an Earth-sized planet with its own seed identity; it does not reproduce
 the infinite map's locations or real Earth's continents.
 
@@ -52,7 +53,7 @@ The globe supports the complete z0–z20 hierarchy.
 
 - Pinch with two fingers to zoom and pan on touch screens. Lifting one finger
   resumes rotation; pinching does not place distance measurements.
-- A blank shaded planet appears while the first coarse tiles load. Once those
+- A blank planet appears while the first coarse tiles load. Once those
   six coarse faces are ready, the planet shows generated terrain immediately
   and refines it in place. The progress bar stays visible until full detail is ready.
 - Drag to carry the grabbed surface location with the pointer. Movement naturally
@@ -70,11 +71,10 @@ The globe supports the complete z0–z20 hierarchy.
   generated terrain height, including negative values below water.
 - Stars fade into the background at orbital distances and disappear when zooming
   toward the surface.
-- Advanced offers true-scale relief (default), 5× or 10× exaggeration. Seed,
-  palette, camera position/up direction, and exaggeration survive URL reloads.
-  Links between pages carry the seed and palette while each viewer keeps its own
-  camera representation.
-  Saved camera positions support the full latitude range from −90° to +90°.
+- In Advanced, **Terrain shadows** starts on and **Vertical exaggeration** starts off.
+  Vertical exaggeration scales terrain heights up to 10×. Share preserves the
+  seed, palette, model cap, shadows, relief, and globe camera position
+  and orientation. Saved positions support latitudes from −90° to +90°.
 - `Home` restores the orbital view, `R` randomizes, `F` hides the panel, and `?`
   opens help. The scale represents the center of the view. Statistics use a
   28×18 grid of visible reference-sphere rays, excluding sky, and sample the
@@ -87,11 +87,10 @@ with the planar model’s 524 km. S2 cells vary in area and local sample spacing
 The projection follows [Google S2’s coordinate transforms](https://github.com/google/s2geometry/blob/master/src/s2/s2coords.h),
 with the axes rotated to the renderer’s Y-up convention.
 
-Globe lighting uses a local sun 45° above the tangent plane. In orbit,
-**Elevation** uses upper-right light and shades the terrain slopes at 6× their
-true scale. It shares the 2D map's fixed elevation palette. The relief control
-sets the geometry scale separately. Other palettes use
-upper-left light, and walking shades the terrain at its displayed scale.
+With terrain shadows enabled, globe lighting uses an upper-left sun 45° above
+the tangent plane in every palette. **Elevation** shares the 2D map's fixed
+elevation palette. Lighting follows the displayed geometry, including the
+vertical exaggeration setting.
 
 Model levels are independent of mesh subdivision. Canonical center samples have
 cross-face halos, globe-specific Philox noise, and a fixed four-sample overlap
@@ -137,8 +136,8 @@ model tiles do not allocate meshes, and unchanged frames do not render again.
 Preview patches choose 4–64 subdivisions using camera distance, spherical curvature,
 source-height curvature, and actual S2 chart interpolation error, targeting a
 quarter-physical-pixel geometric error. Native patches use at least 16 subdivisions
-through z8 and 32 for z9 and above; nonlinear chart regions can refine
-above those minima. Subdivisions always cover the camera-refined spatial footprint rather than
+through z8, 32 from z9 through z14, and 64 at finer levels. Nonlinear chart
+regions can refine above those minima. Subdivisions always cover the camera-refined spatial footprint rather than
 the coarse source's original area. Mesh construction caches halo points and shares static
 UV/index layouts. Height lookups use face/depth indexes rather than sorting
 the tile cache, and pointer readouts are coalesced to animation frames.
@@ -147,24 +146,23 @@ across face boundaries, subdivision counts, and model LODs. Finer boundary verti
 follow the coarser edge in 3D rather than independently projecting onto the sphere;
 skirts provide secondary coverage. Metric-correct normals avoid artificial shading
 seams on flat terrain. Refinement is screen-driven and limited to
-z20. Refinement measures projected model-sample spacing in physical screen pixels,
-including device pixel ratio, and refines when samples exceed 1.5 pixels on desktop
-or two pixels on mobile. The mobile camera clearance follows that spacing so z20
-remains reachable.
-This tolerates near-pixel detail instead of forcing another model level when a
-sample is just over one pixel, which would halve its spacing again.
-The former 48-branch refinement cap is removed. Native center samples feed color
-textures without the old half-pixel averaging; separate vertex samples preserve
-shared mesh boundaries. Camera clipping adapts to surface clearance, and local
+the selected maximum model. The globe refines when projected sample spacing
+exceeds one rendered pixel on desktop and mobile. At the closest zoom,
+camera clearance targets native z20 spacing and stays independent of the
+selected model cap.
+Native center samples feed color
+textures. Magnified textures use nearest-neighbor sampling. Reduced textures
+use linear sampling. Separate vertex samples preserve shared mesh boundaries.
+Camera clipping adapts to surface clearance, and local
 mesh coordinates preserve precision at the finest levels. Camera clearance also
 accounts for the vertex-interpolated surface used by coarse previews. Interior
 vertex samples reuse the native texture halo instead of gathering those model
 samples a second time; canonical cross-face vertices retain their original path.
 
 The initial coarse model dependencies and worker sessions can take time to load.
-The State row uses short, stable `Loading`, `Ready`, and `Error` labels. Ready is
-debounced; model passes do not rewrite the status. Hover Error for its full cause.
-The page remains navigable, and failures do not display substitute terrain. Globe
+The title indicator reflects loading, ready, and failed states. Readiness
+waits for the meshes. Hover the indicator or progress panel for error details.
+The page remains navigable after a failure. Globe
 source and locally copied renderer assets participate in the existing model/code
 bundle hash and reload policy.
 
@@ -230,6 +228,9 @@ overlapping requests await that producer instead of duplicating inference.
 Blocks are published only after inference completes and are never mutated.
 Arbitrary requests, parent inputs, and rendering halos are assembled from those
 canonical blocks, so request shape and colormap cannot change stored elevations.
+Each upscaler reads one extra parent sample on every side beyond its convolution
+halo. This gives the bilinear interpolation the neighbors it needs to avoid seams
+at inference block edges.
 Seed, camera
 position, zoom, and colormap are retained in the URL hash. Its noise field is the
 same coordinate-addressed Philox algorithm used by `terrain_higan.inference`. Matching
@@ -257,8 +258,10 @@ alongside the existing inference metrics.
 
 Mobile retains 128px map display tiles, a 16 MiB terrain cache, at most four model
 sessions, and bounded dependency preparation. WebGPU runs whole inference blocks.
-Only the mobile WASM fallback splits output into 32px patches and disables CPU
-memory arenas. Its windows preserve the model halo and pixel-shuffle phase.
+The mobile WASM fallback disables CPU memory arenas and splits large outputs
+into 32px z0 or 28px upscaler patches. The smaller upscaler patches leave room
+for cardinal neighbors within the 24px parent input window. These windows
+preserve the model's pixel-shuffle phase.
 Generated mobile loaders cap the shared-memory reservation at 256 MiB for both
 the CPU and WebGPU/JSEP builds, replacing the upstream 4 GiB maximum. The loader
 transformation is checked against the pinned ONNX Runtime package.
@@ -271,8 +274,9 @@ WASM parents to WebGPU can change the generated world for an existing seed;
 results are reproducible within the chosen backend, not identical across providers.
 
 Z11 through z20 use their corresponding z11s through z20s checkpoints.
-Current super-level training references come from the frozen z10 stochastic
-patch refiner applied to selected 5×5 predecessor-map crops.
+Super-level training references come from the frozen main patch refiner applied
+to selected 5×5 predecessor-map crops. The refiner matches the target zoom
+through z14, and z15–z20 reuse z14.
 Each export embeds its
 own measured residual scale and stats-derived fixed bounds, initialized from the level's
 `data/stats/zN/stats.json`. ONNX receives `input_map` and `noise` in the model's
@@ -283,7 +287,7 @@ nearest-upscaled 5x5 parent. New z1 through z20 exports use bilinear parent
 upsampling and add the learned residual directly. Responsive clipping applies
 fixed dataset-derived residual and pixel bounds.
 
-Zoom changes reuse cached model tiles, with one filtered draw for fractional scales.
+Zoom changes reuse cached model tiles and scale the committed mosaic to the current view.
 Small pans crop the existing native-pixel mosaic instead of rebuilding it, and
 elevation statistics wait until interaction pauses. Mobile display density is
 bounded to reduce canvas and geometry work during gestures. The 2D viewer keeps
@@ -300,18 +304,18 @@ preview. Obsolete display requests release immediately; shared block producers
 already in progress can finish.
 
 Rendering progress appears above the distance scale while work is pending. It
-uses short single-line labels (Runtime, Download, Check, Load, Generate), then
-disappears when the view is ready. Full failure details remain in the panel title
-and the sidebar State readout; an allocation failure is labeled Out of memory. The ruler fills the
-scale panel; its label uses that full width.
+shows the current phase, percentage, and completed/requested tile count, then
+disappears when the view is ready. The tile count excludes canvas and mesh work.
+Hover the progress panel for the full cause of a render failure. Allocation
+failures appear as Out of memory. The distance ruler fills the scale panel.
 
 The ⛶ button at the top left enters fullscreen on supported browsers and is
 hidden when unavailable. On iPhone, Safari’s Share → Add to Home Screen can open
 the viewer as a standalone app (enable Open as Web App if shown).
 
-On phones and tablets, controls start collapsed. Use the top-right menu button
-to expand or collapse them. Keyboard shortcuts and the experimental walking
-controls are hidden on mobile in both portrait and landscape.
+Use the button in the panel header to collapse it to one icon or reopen it. The panel starts
+collapsed on phones and tablets. The experimental walking controls are hidden
+in both viewers.
 
 Press `F` to enter map-only focus mode, keeping the distance scale in the map's
 bottom-right corner. Press `F` again or `Escape` to restore the controls. Use the
@@ -335,13 +339,13 @@ or `Escape` removes the measurement (after exiting focus mode, if active).
 Changing the seed also clears it.
 
 The `Contours` colormap draws minor and major elevation lines over a land-and-water
-base. Lines are detected directly from the unblurred elevation field.
+base. Lines are detected directly from the elevation field.
 Its interval adapts from 1,000 m at continental levels
 down to 10 m at the deepest model levels.
 
-The controls show the model elevation at the pointer in real time. They also show
-the exact minimum, maximum, mean, and standard deviation across the current
-viewport once its visible tiles are ready.
+The controls show the model elevation at the pointer and the minimum and maximum
+elevation across the viewport. The Distance row appears when you place the first
+endpoint and stays visible until you clear the measurement.
 
 The runtime assets are intentionally separate rather than embedded in one HTML
 file. `npm ci` copies the pinned ONNX Runtime browser files into `assets/runtime/`.
@@ -377,14 +381,18 @@ Only model output is rendered. If WebGPU initialization fails, the worker retrie
 with the WASM CPU backend. If inference still fails, the actual error remains
 visible and no procedural terrain is substituted.
 
-The main metrics show render state, visible tile progress, and elevation statistics.
-The title's indicator is yellow while rendering and green when the view is ready;
-failures turn it red and show the error in the State row. Both viewers show the
-world seed in the main panel. Without a seed in the URL, the current timestamp in
-milliseconds becomes the seed; clearing the seed field also selects a new timestamp.
-The selected seed is saved in the URL for reproducible links and reloads.
-Advanced contains the Compute provider, execution readout, current Model, and
-weights bundle. Generation, noise, caching, and ONNX execution stay off the main
+**New world** generates a new seed. Without a seed in the URL, the viewer starts
+with the current timestamp in milliseconds. **Share** copies a link to the
+current viewer with its seed, camera, palette, shadows, exaggeration, and maximum model.
+The link also carries runtime options explicitly set in the URL.
+The same weights are required to reproduce the same terrain. Links between the
+2D map and globe carry the seed, palette, shadows, exaggeration, and model cap.
+
+**Maximum model** in Advanced limits the inference chain while keeping the
+camera zoom available. It defaults to z20. A z14 cap uses models through z14 as
+needed. The map supports caps from z0 and the globe from z2, which supplies
+its root tiles. Advanced also shows Tiles, Compute, Execution, the current
+Model, and the weights bundle. Generation, noise, caching, and ONNX execution stay off the main
 UI thread. The inference queue serializes session loading, execution, and mobile
 session eviction. Cancellation skips obsolete queued work; an active model call
 can finish and populate reusable cache blocks. The CPU fallback yields between

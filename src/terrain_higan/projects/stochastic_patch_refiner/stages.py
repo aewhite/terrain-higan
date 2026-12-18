@@ -13,6 +13,27 @@ from terrain_higan.training.patch_losses import critic_loss_components, generato
 from terrain_higan.visualization.grids import make_logging_image_grid
 
 
+def critic_interpolation_loss(critic, normalize, real_si, fake_si, real_scores, fake_scores, conditioning,
+                              *, weights=None, batch_size=None):
+    with torch.no_grad():
+        indices = (fake_scores < real_scores).flatten().nonzero(as_tuple=True)[0]
+        if indices.numel() == 0:
+            return real_scores.new_zeros(())
+        baseline = fake_scores[indices]
+        fraction = torch.rand_like(baseline)
+        fake = fake_si[indices]
+        # A linear offset in SI units preserves every 2x2 block mean.
+        offset = fraction[:, :, None, None] * (real_si[indices] - fake)
+        neighbors = normalize(torch.cat((fake + offset, fake - offset)))
+        paired_conditioning = tuple(value[indices] for value in conditioning)
+        neighbor_conditioning = tuple(torch.cat((value, value)) for value in paired_conditioning)
+    toward, away = critic(neighbors, *neighbor_conditioning).chunk(2)
+    penalties = 0.5 * (F.relu(baseline - toward) + F.relu(away - baseline))
+    if weights is None:
+        return penalties.mean()
+    return (penalties.mean(dim=1) * weights[indices].detach()).sum() / batch_size
+
+
 @dataclass
 class StepData:
     candidate_patches: torch.Tensor = field(init=False)
@@ -24,8 +45,8 @@ class StepData:
     residual_block_means: torch.Tensor = field(init=False)
     real_scores: torch.Tensor = field(init=False)
     fake_scores: torch.Tensor = field(init=False)
-    real_probe_scores: torch.Tensor = field(init=False)
-    generated_probe_scores: torch.Tensor = field(init=False)
+    real_probe_scores: torch.Tensor | None = None
+    generated_probe_scores: torch.Tensor | None = None
     metrics: dict = field(default_factory=dict)
 
 
@@ -36,21 +57,8 @@ class TrainStage:
         self.gparams, self.cparams = tuple(generator.parameters()), tuple(critic.parameters())
 
     def _critic_interpolation_loss(self, real_si_residual, fake_si_residual, real_scores, fake_scores, conditioning):
-        with torch.no_grad():
-            eligible = (fake_scores < real_scores).flatten()
-            indices = eligible.nonzero(as_tuple=True)[0]
-            if indices.numel() == 0:
-                return real_scores.new_zeros(())
-            baseline = fake_scores[indices]
-            fraction = torch.rand_like(baseline)
-            fake = fake_si_residual[indices]
-            # A linear offset in SI units preserves every 2x2 block mean.
-            offset = fraction[:, :, None, None] * (real_si_residual[indices] - fake)
-            neighbors = self.generator.normalize_si_residual(torch.cat((fake + offset, fake - offset)))
-            paired_conditioning = tuple(value[indices] for value in conditioning)
-            neighbor_conditioning = tuple(torch.cat((value, value)) for value in paired_conditioning)
-        toward_scores, away_scores = self.critic(neighbors, *neighbor_conditioning).chunk(2)
-        return 0.5 * (F.relu(baseline - toward_scores) + F.relu(away_scores - baseline)).mean()
+        return critic_interpolation_loss(self.critic, self.generator.normalize_si_residual,
+                                         real_si_residual, fake_si_residual, real_scores, fake_scores, conditioning)
 
     def run(self, context):
         data = context.step_data
@@ -71,9 +79,12 @@ class TrainStage:
         critic_loss = (adversarial + self.config.critic_center_loss_weight * center
                        + self.config.critic_l1_loss_weight * l1)
         generator_adversarial = generator_adversarial_loss(fake_scores)
-        self.probes.refresh()
-        real_probes, generated_probes = self.probes(residuals).chunk(2)
-        hyperplane = sorted_hyperplane_loss(generated_probes, real_probes)
+        hyperplane = generator_adversarial.new_zeros(())
+        if self.probes is not None:
+            self.probes.refresh()
+            real_probes, generated_probes = self.probes(residuals).chunk(2)
+            hyperplane = sorted_hyperplane_loss(generated_probes, real_probes)
+            data.real_probe_scores, data.generated_probe_scores = real_probes.detach(), generated_probes.detach()
         parent_mean_loss = block_means.square().mean()
         generator_loss = (generator_adversarial + self.config.hyperplane_loss_weight * hyperplane
                           + self.config.parent_mean_loss_weight * parent_mean_loss)
@@ -98,7 +109,6 @@ class TrainStage:
         data.real_residual, data.fake_residual = residuals.detach().chunk(2)
         data.residual_block_means = block_means.detach()
         data.real_scores, data.fake_scores = real_scores.detach(), fake_scores.detach()
-        data.real_probe_scores, data.generated_probe_scores = real_probes.detach(), generated_probes.detach()
         data.metrics = {name: value.detach() for name, value in (
             ("loss/generator", generator_loss), ("loss/generator_adversarial", generator_adversarial),
             ("loss/generator_hyperplane", hyperplane),
@@ -138,9 +148,10 @@ class LogStage:
                                 ("elevations/log_std", parent.log_std)):
                 self.writer.add_histogram(name, value, step)
         if step % self.config.image_every_steps == 0:
-            for index in range(data.real_probe_scores.shape[1]):
-                self.writer.add_histogram(f"probes/{index}/real", data.real_probe_scores[:, index], step)
-                self.writer.add_histogram(f"probes/{index}/generated", data.generated_probe_scores[:, index], step)
+            if data.real_probe_scores is not None:
+                for index in range(data.real_probe_scores.shape[1]):
+                    self.writer.add_histogram(f"probes/{index}/real", data.real_probe_scores[:, index], step)
+                    self.writer.add_histogram(f"probes/{index}/generated", data.generated_probe_scores[:, index], step)
             fixed_parent, real, noise_a, noise_b = self.preview
             first, first_residual, _ = self.generator.forward_prepared(fixed_parent, noise_a)
             second, second_residual, _ = self.generator.forward_prepared(fixed_parent, noise_b)
@@ -177,9 +188,15 @@ class CheckpointStage:
         path = self.config.model_run_dir / "training_state.pt"
         temporary = path.with_suffix(".tmp")
         torch.save(dict(
-            step=step, critic=self.critic.state_dict(), generator=self.generator.state_dict(),
-            generator_optimizer=self.gopt.state_dict(), critic_optimizer=self.copt.state_dict(),
+            step=step, critic=_checkpoint_state(self.critic), generator=self.generator.state_dict(),
+            generator_optimizer=self.gopt.state_dict(), critic_optimizer=_checkpoint_state(self.copt),
             torch_rng=torch.get_rng_state(),
             cuda_rng=torch.cuda.get_rng_state(self.config.device) if torch.device(self.config.device).type == "cuda" else None,
         ), temporary)
         temporary.replace(path)
+
+
+def _checkpoint_state(value):
+    if isinstance(value, dict):
+        return {name: item.state_dict() for name, item in value.items()}
+    return value.state_dict()
