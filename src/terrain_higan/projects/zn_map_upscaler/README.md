@@ -95,9 +95,12 @@ in addition to the one-pixel border trim on each side.
 The layer spec and loss weights are saved in `training_config.json`. The
 cardinal features require newly trained upscaler weights.
 
-Training loads `<data>/stats/zN/calibration.json`. At z1–z10, a missing file,
-residual geometric mean, or either cardinal difference asinh divisor triggers a fit
-from the level's ETOPO shards.
+Training loads `<data>/stats/zN/calibration.json`. At z1–z10, a missing file triggers
+a fit from the level's ETOPO shards. Existing files must include the residual
+geometric mean and both cardinal difference asinh divisors. To replace an
+incomplete z1 file, run `python -m terrain_higan.training.patch_calibration 1`.
+Use the target zoom and pass the same `--base-dir` and `--stats-dir` if your
+training run uses custom roots.
 At z11–z20 with measured references, training fits calibration with the same
 balanced sampler it uses for training. The absolute elevation clip uses pixel
 extrema from eligible FABDEM candidates recorded before reservoir sampling and

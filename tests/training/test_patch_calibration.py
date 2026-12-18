@@ -136,13 +136,30 @@ def test_calibration_command_preserves_sample_fits_and_scans_all_shards_for_rang
     assert critic_features[:, 1:].std(correction=0).item() == pytest.approx(1)
     assert calibration.critic_difference_asinh_divisor != pytest.approx(asinh_divisor)
 
-    del document["residual_geometric_mean"]
-    del document["cardinal_difference_asinh_divisor"]
-    document["cardinal_difference_rms"] = 0.1
-    calibration_path.write_text(json.dumps(document))
-    older_calibration = patch_calibration.load_patch_calibration(1, stats_dir=stats_dir)
-    assert older_calibration.residual_geometric_mean is None
-    assert older_calibration.cardinal_difference_asinh_divisor is None
+    for field in (
+        "residual_geometric_mean",
+        "cardinal_difference_asinh_divisor",
+        "critic_difference_asinh_divisor",
+    ):
+        incomplete = document.copy()
+        del incomplete[field]
+        for malformed in (incomplete, document | {field: None}):
+            calibration_path.write_text(json.dumps(malformed))
+            with pytest.raises(ValueError, match=rf"Regenerate calibration for z1\. .*{field}"):
+                patch_calibration.load_patch_calibration(1, stats_dir=stats_dir)
+
+    calibration_path.write_text(json.dumps(document | {"cardinal_difference_rms": 0.1}))
+    with pytest.raises(ValueError, match=r"Regenerate calibration for z1\. .*cardinal_difference_rms"):
+        patch_calibration.load_patch_calibration(1, stats_dir=stats_dir)
+
+
+def test_calibration_requires_nonzero_parent_differences(tmp_path):
+    patches = torch.tensor([[-1., 1.], [1., -1.]]).repeat(2, 2).reshape(1, 1, 4, 4)
+    with pytest.raises(ValueError, match="No nonzero parent-grid differences"):
+        patch_calibration.generate_patch_calibration(
+            1, stats_dir=tmp_path, device="cpu", normalized_batches=[patches],
+        )
+    assert not (tmp_path / "z1/calibration.json").exists()
 
 
 def test_load_rejects_an_unsupported_calibration_format(tmp_path):

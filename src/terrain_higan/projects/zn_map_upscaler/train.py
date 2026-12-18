@@ -115,19 +115,13 @@ def _train_and_save(config: ZnUpscalerConfig) -> None:
         try:
             calibration = load_patch_calibration(config.z_level, stats_dir=config.analysis_dir)
         except FileNotFoundError:
-            calibration = None
-        if (calibration is None or calibration.residual_geometric_mean is None
-                or calibration.cardinal_difference_asinh_divisor is None
-                or calibration.critic_difference_asinh_divisor is None):
             print(f"Generating patch calibration for z{config.z_level}", flush=True)
             generate_patch_calibration(config.z_level, base_dir=config.base_dir, stats_dir=config.analysis_dir, device=device)
             calibration = load_patch_calibration(config.z_level, stats_dir=config.analysis_dir)
     critic_divisor = calibration.critic_difference_asinh_divisor
-    if calibration.patch_size != config.patch_size or critic_divisor is None or calibration.asinh.residual is None:
-        raise ValueError(f"Expected calibrated {config.patch_size}x{config.patch_size} critic differences and residuals for z{config.z_level}")
+    if calibration.patch_size != config.patch_size:
+        raise ValueError(f"Expected {config.patch_size}x{config.patch_size} calibration for z{config.z_level}")
     residual_geometric_mean = calibration.residual_geometric_mean
-    if residual_geometric_mean is None or not 0 < residual_geometric_mean < float("inf"):
-        raise ValueError(f"Expected a positive finite residual geometric mean for z{config.z_level}")
     model = ZnUpscalerModel(
         layer_specs=config.model_layer_specs,
         calibration=UpscalerCalibration.from_patch_calibration(calibration),

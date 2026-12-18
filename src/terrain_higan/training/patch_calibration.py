@@ -5,7 +5,7 @@ import argparse
 import json
 import math
 from collections.abc import Iterable, Iterator
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
@@ -86,9 +86,19 @@ class PatchCalibration:
     range_patch_count: int
     ranges: PatchValueRanges
     sin_cos: SinCosCalibration
-    residual_geometric_mean: float | None = None
-    cardinal_difference_asinh_divisor: float | None = None
-    critic_difference_asinh_divisor: float | None = None
+    residual_geometric_mean: float
+    cardinal_difference_asinh_divisor: float
+    critic_difference_asinh_divisor: float
+
+    def __post_init__(self) -> None:
+        for name in (
+            "residual_geometric_mean",
+            "cardinal_difference_asinh_divisor",
+            "critic_difference_asinh_divisor",
+        ):
+            value = getattr(self, name)
+            if value is None or not math.isfinite(value) or value <= 0:
+                raise ValueError(f"{name} must be positive and finite")
 
 
 def add_patch_noise(
@@ -254,16 +264,21 @@ def load_patch_calibration(z_level: int, *, stats_dir: Path = DEFAULT_STATS_DIR)
     """Read saved calibration for this zoom without opening any dataset shards."""
     path = Path(stats_dir) / f"z{z_level}" / "calibration.json"
     document = json.loads(path.read_text(encoding="utf-8"))
-    if document.pop("format_version", None) != CALIBRATION_FORMAT_VERSION or document["z_level"] != z_level:
+    if document.pop("format_version", None) != CALIBRATION_FORMAT_VERSION or document.get("z_level") != z_level:
         raise ValueError(f"Unexpected calibration format or zoom level in {path}. Regenerate calibration for z{z_level}.")
-    asinh = document.pop("asinh")
-    for name in ("structure", "residual", "si_residual"):
-        if asinh[name] is not None:
-            asinh[name] = AsinhFit(**asinh[name])
-    ranges = PatchValueRanges(**{name: ValueRange(**bounds) for name, bounds in document.pop("ranges").items()})
-    sin_cos = SinCosCalibration(**document.pop("sin_cos"))
-    scalars = {field.name: document[field.name] for field in fields(PatchCalibration) if field.name in document}
-    return PatchCalibration(asinh=PatchAsinhFits(**asinh), ranges=ranges, sin_cos=sin_cos, **scalars)
+    try:
+        asinh = document["asinh"]
+        for name in ("structure", "residual", "si_residual"):
+            if asinh[name] is not None:
+                asinh[name] = AsinhFit(**asinh[name])
+        document["asinh"] = PatchAsinhFits(**asinh)
+        document["ranges"] = PatchValueRanges(**{
+            name: ValueRange(**bounds) for name, bounds in document["ranges"].items()
+        })
+        document["sin_cos"] = SinCosCalibration(**document["sin_cos"])
+        return PatchCalibration(**document)
+    except (KeyError, TypeError, ValueError) as error:
+        raise ValueError(f"Invalid calibration in {path}. Regenerate calibration for z{z_level}. {error}") from error
 
 
 def _patch_batch_bounds(
@@ -439,6 +454,8 @@ def generate_patch_calibration(
     magnitudes = _parent_cardinal_magnitudes(torch.cat(cardinal_samples).to(device), cardinal_unit)
     cardinal_divisor = fit_cardinal_asinh_divisor(magnitudes)
     del cardinal_samples, magnitudes
+    if cardinal_divisor is None:
+        raise ValueError(f"No nonzero parent-grid differences found for z{z_level} calibration")
     critic_divisor = fit_critic_difference_asinh_divisor(torch.cat(critic_samples).to(device), cardinal_unit)
     del critic_samples
     elevation, *components = (

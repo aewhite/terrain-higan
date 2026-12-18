@@ -87,10 +87,9 @@ class UpscalerCalibration:
     @classmethod
     def from_patch_calibration(cls, calibration: PatchCalibration) -> "UpscalerCalibration":
         fit = calibration.asinh.residual
-        divisor = calibration.cardinal_difference_asinh_divisor
-        if fit is None or divisor is None:
-            raise ValueError(f"Missing residual or cardinal difference asinh fit for z{calibration.z_level}")
-        return cls(fit.vs, fit.vh, divisor,
+        if fit is None:
+            raise ValueError(f"Missing residual asinh fit for z{calibration.z_level}")
+        return cls(fit.vs, fit.vh, calibration.cardinal_difference_asinh_divisor,
                    calibration.ranges.residual, calibration.ranges.elevation)
 
 

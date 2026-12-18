@@ -361,6 +361,9 @@ write to a different stats root with `--stats-dir`.
 
 Training code can read the file with
 `terrain_higan.training.patch_calibration.load_patch_calibration(z_level)`.
+Rerun the calibration command for any existing file missing the residual
+geometric mean, the parent cardinal difference divisor, or the critic
+cardinal difference divisor.
 The stochastic patch refiner loads the SI residual fit for its selected zoom,
 generating the calibration when it is missing. Its settings and artifacts are
 described in the [refiner README](../src/terrain_higan/projects/stochastic_patch_refiner/README.md).

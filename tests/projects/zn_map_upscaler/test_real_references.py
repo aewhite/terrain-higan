@@ -377,10 +377,7 @@ def test_training_etopo_references_use_calibration(tmp_path, z_level, write_cali
     if config.critic_interpolation_loss_weight:
         save_generator(PatchRefiner(z_level), config.refiner_path, normalization=asdict(load_elevation_normalization()))
     if z_level == 10:
-        calibration_path = config.analysis_dir / "z10/calibration.json"
-        old_calibration = json.loads(calibration_path.read_text())
-        del old_calibration["critic_difference_asinh_divisor"]
-        calibration_path.write_text(json.dumps(old_calibration))
+        (config.analysis_dir / "z10/calibration.json").unlink()
     config.patch_mean_pdf_path.parent.mkdir(parents=True, exist_ok=True)
     torch.save(torch.tensor([[-1., 1.], [1., 1.]]), config.patch_mean_pdf_path)
     shard.parent.mkdir(parents=True)
