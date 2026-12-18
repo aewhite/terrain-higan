@@ -7,6 +7,8 @@
     WalkMinimap,
     WALK_CEILING,
     WALK_MAX_SPEED,
+    MIN_GLOBE_LEVEL,
+    MAX_GLOBE_LEVEL,
     RADIUS,
     GLOBE_VERSION,
     greatCircle,
@@ -21,7 +23,14 @@
     map: ["realistic", "elevation", "contour"].includes(hash.get("map"))
       ? hash.get("map")
       : "realistic",
-    exaggeration: [1, 5, 10].includes(numeric("relief", 1)) ? numeric("relief", 1) : 1,
+    shadows: hash.get("shadows") !== "0",
+    exaggeration: TerrainHiGAN.readViewOption(hash.get("relief"), 1, 10, 1),
+    maxModel: TerrainHiGAN.readViewOption(
+      hash.get("maxModel"),
+      MIN_GLOBE_LEVEL,
+      MAX_GLOBE_LEVEL,
+      MAX_GLOBE_LEVEL,
+    ),
   };
   try {
     if (hash.has("seed")) state.seed = TerrainHiGAN.parseSeed(hash.get("seed")).toString();
@@ -46,10 +55,11 @@
     terrainUpdateTimer = 0,
     lastTerrainUpdate = -Infinity;
   const showStatus = (label, phase, detail = label) => {
-    if (element("status").textContent !== label) element("status").textContent = label;
-    element("status").title = detail;
-    element("render-indicator").dataset.state = phase;
-    element("render-indicator").setAttribute("aria-label", `Globe ${label.toLowerCase()}`);
+    const indicator = element("render-indicator");
+    const name = `Globe ${label.toLowerCase()}`;
+    if (indicator.title !== detail) indicator.title = detail;
+    if (indicator.dataset.state !== phase) indicator.dataset.state = phase;
+    if (indicator.getAttribute("aria-label") !== name) indicator.setAttribute("aria-label", name);
   };
   const distanceLabel = (meters) =>
     meters >= 1000
@@ -62,44 +72,47 @@
     TerrainHiGAN.setRenderError(message);
     console.error(message);
   };
+  const viewParams = () => {
+    const view = renderer.view();
+    return new URLSearchParams({
+      globe: GLOBE_VERSION,
+      seed: state.seed,
+      map: state.map,
+      lat: String(view.latitude),
+      lon: String(view.longitude),
+      altitude: String(view.altitude),
+      shadows: state.shadows ? "1" : "0",
+      relief: state.exaggeration.toString(),
+      maxModel: String(state.maxModel),
+      up: renderer.camera.up.toArray().join(","),
+      ...(walk?.active
+        ? {
+            mode: "walk",
+            heading: walk.heading
+              .toArray()
+              .map((value) => value.toFixed(10))
+              .join(","),
+            pitch: walk.pitch.toFixed(6),
+            speed: walk.requestedSpeed.toString(),
+            anchor: walk.anchor
+              .toArray()
+              .map((value) => value.toFixed(10))
+              .join(","),
+            orbitRelief: walk.previousRelief.toString(),
+          }
+        : {}),
+    });
+  };
   const updateURL = () => {
     if (urlTimer && walk?.active) return;
     clearTimeout(urlTimer);
     urlTimer = setTimeout(() => {
       urlTimer = 0;
-      const view = renderer.view();
-      const params = new URLSearchParams({
-        globe: GLOBE_VERSION,
-        seed: state.seed,
-        map: state.map,
-        lat: view.latitude.toFixed(6),
-        lon: view.longitude.toFixed(6),
-        altitude: view.altitude.toFixed(1),
-        relief: state.exaggeration.toString(),
-        up: renderer.camera.up
-          .toArray()
-          .map((value) => value.toFixed(8))
-          .join(","),
-        ...(walk?.active
-          ? {
-              mode: "walk",
-              heading: walk.heading
-                .toArray()
-                .map((value) => value.toFixed(10))
-                .join(","),
-              pitch: walk.pitch.toFixed(6),
-              speed: walk.requestedSpeed.toString(),
-              anchor: walk.anchor
-                .toArray()
-                .map((value) => value.toFixed(10))
-                .join(","),
-              orbitRelief: walk.previousRelief.toString(),
-            }
-          : {}),
-      });
-      history.replaceState(null, "", `${location.pathname}${location.search}#${params}`);
+      const hash = `#${viewParams()}`;
+      if (location.hash !== hash) history.replaceState(null, "", hash);
     }, 200);
-    element("flat-link").href = `./#seed=${state.seed}&map=${state.map}`;
+    element("flat-link").href =
+      `./#seed=${state.seed}&map=${state.map}&shadows=${Number(state.shadows)}&exaggeration=${state.exaggeration}&maxModel=${state.maxModel}`;
   };
   const updateMeasurement = () => {
     const preview =
@@ -110,6 +123,7 @@
     renderer.measure(measurementStart, end, !measurementEnd);
     element("distance").textContent =
       measurementStart && end ? distanceLabel(greatCircle(measurementStart, end)) : "--";
+    element("distance").parentElement.hidden = !measurementStart;
     element("clear-measurement").disabled = !measurementStart;
   };
   const clearMeasurement = () => {
@@ -119,17 +133,14 @@
   };
   const updatePointer = () => {
     if (!pointer) {
-      element("position").textContent = element("elevation").textContent = "--";
+      element("elevation").textContent = "--";
       return;
     }
     const point = renderer.surfacePick(pointer.x, pointer.y);
     if (!point) {
-      element("position").textContent = element("elevation").textContent = "--";
+      element("elevation").textContent = "--";
       return;
     }
-    const latitude = (Math.asin(point[1]) * 180) / Math.PI;
-    const longitude = (Math.atan2(-point[2], point[0]) * 180) / Math.PI;
-    element("position").textContent = `${latitude.toFixed(2)}°, ${longitude.toFixed(2)}°`;
     const height = renderer.sample(point, controller.display);
     element("elevation").textContent = height === null ? "Loading" : elevationLabel(height);
     element("elevation").title =
@@ -139,16 +150,13 @@
   };
   const updateStats = () => {
     if (walk?.active) {
-      for (const id of ["view-min", "view-max", "view-mean", "view-stddev"])
-        element(id).textContent = "--";
+      for (const id of ["view-min", "view-max"]) element(id).textContent = "--";
       canvas.dataset.samples = 0;
       return;
     }
     const tiles = controller.display;
     let minimum = Infinity,
       maximum = -Infinity,
-      sum = 0,
-      squares = 0,
       count = 0;
     for (let row = 0; row < 18; row++)
       for (let column = 0; column < 28; column++) {
@@ -161,20 +169,11 @@
         if (value === null) continue;
         minimum = Math.min(minimum, value);
         maximum = Math.max(maximum, value);
-        sum += value;
-        squares += value * value;
         count++;
       }
-    const values = count
-      ? [
-          minimum,
-          maximum,
-          sum / count,
-          Math.sqrt(Math.max(0, squares / count - (sum / count) ** 2)),
-        ]
-      : null;
-    ["view-min", "view-max", "view-mean", "view-stddev"].forEach((id, index) => {
-      element(id).textContent = values ? elevationLabel(values[index]) : "--";
+    const values = [minimum, maximum];
+    ["view-min", "view-max"].forEach((id, index) => {
+      element(id).textContent = count ? elevationLabel(values[index]) : "--";
       element(id).title = `${count} visible screen-ray samples; terrain heights include bathymetry`;
     });
     canvas.dataset.samples = count;
@@ -209,11 +208,12 @@
     }
     hudUpdated = now;
     hudStatus = hudState;
-    if (walk.active) TerrainHiGAN.setRenderProgress(walk.prepared ? 1 : 0, 1, controller.failed);
     state.exaggeration = renderer.exaggeration;
     element("exaggeration").value = state.exaggeration;
     element("exaggeration").disabled = walk.active;
-    element("toggle-walk").disabled = !walk.active && renderer.view().altitude >= WALK_CEILING;
+    element("toggle-walk").disabled =
+      !walk.active &&
+      (state.maxModel < MAX_GLOBE_LEVEL || renderer.view().altitude >= WALK_CEILING);
     element("toggle-walk").textContent = walk.active ? "Exit walk" : "Walk";
     element("walk-controls").hidden = !walk.active;
     element("walk-hint").textContent = walk.active
@@ -286,6 +286,7 @@
   };
   renderer = new GlobeRenderer(canvas, queueView);
   renderer.map = state.map;
+  renderer.shadows = state.shadows;
   renderer.exaggeration = state.exaggeration;
   renderer.setView(
     Math.max(-90, Math.min(90, numeric("lat", 20))),
@@ -303,6 +304,11 @@
     renderer,
     (data) => worker.postMessage(data),
     (status) => {
+      if (status.error) {
+        if (walk?.active) walk.pause();
+        fail(status.error);
+        return;
+      }
       if (!initialGlobeReady && (status.previewReady || status.ready)) {
         initialGlobeReady = true;
         if (!status.ready) TerrainHiGAN.setRenderPhase("Refining");
@@ -310,15 +316,7 @@
       renderer.setLoading(!initialGlobeReady && !walk?.active);
       if (renderer.meshPending && !controller.sequence.length)
         TerrainHiGAN.setRenderPhase("Refining");
-      TerrainHiGAN.setRenderProgress(
-        status.ready ? 1 : status.visible,
-        status.ready ? 1 : status.visible + status.pending,
-      );
-      if (status.error) {
-        if (walk?.active) walk.pause();
-        fail(status.error);
-        return;
-      }
+      TerrainHiGAN.setRenderProgress(status.loaded, status.total, { preparing: status.preparing });
       if (status.ready) {
         if (!readyTimer)
           readyTimer = setTimeout(() => {
@@ -330,8 +328,7 @@
         readyTimer = 0;
         showStatus("Loading", "rendering");
       }
-      element("visible-tiles").textContent =
-        `${status.visible} / ${status.visible + status.pending}`;
+      element("visible-tiles").textContent = `${status.loaded} / ${status.total}`;
       const levels = controller.display.map((tile) => tile.level);
       if (levels.length) {
         const low = Math.min(...levels),
@@ -339,6 +336,9 @@
         element("model").textContent =
           low === high ? TerrainHiGAN.modelName(high) : `z${low}–${high}${high > 10 ? "s" : ""}`;
         canvas.dataset.maxModelLevel = high;
+      } else {
+        element("model").textContent = "Loading";
+        delete canvas.dataset.maxModelLevel;
       }
       canvas.dataset.visibleTiles = status.visible;
       canvas.dataset.cachedTiles = status.cached;
@@ -355,10 +355,12 @@
       canvas.dataset.samplePixels = status.samplePixels;
     },
   );
+  controller.setMaxModel(state.maxModel);
   walk = new GlobeWalk(renderer, controller, queueView);
   walk.bindInput(canvas);
   minimap = new WalkMinimap(walk);
   element("toggle-walk").addEventListener("click", () => {
+    if (element("experimental").hidden) return;
     clearMeasurement();
     if (walk.active) walk.exit();
     else walk.enter();
@@ -438,7 +440,7 @@
       .forEach((button) =>
         button.setAttribute("aria-pressed", String(button.dataset.map === state.map)),
       );
-    renderer.restyle(controller.tiles.values(), state.map, state.exaggeration);
+    renderer.restyle(controller.tiles.values(), state.map, state.exaggeration, state.shadows);
     queueView();
   };
   document.querySelectorAll("[data-map]").forEach((button) =>
@@ -447,27 +449,41 @@
       selectPalette();
     }),
   );
-  element("exaggeration").value = state.exaggeration;
+  TerrainHiGAN.fillViewOptions(element("exaggeration"), 1, 10, state.exaggeration, (value) =>
+    value === 1 ? "Off (1×)" : `${value}×`,
+  );
+  TerrainHiGAN.fillViewOptions(
+    element("max-model"),
+    MIN_GLOBE_LEVEL,
+    MAX_GLOBE_LEVEL,
+    state.maxModel,
+    (value) => `z${value}`,
+  );
+  TerrainHiGAN.bindShare(viewParams);
+  element("shadows").checked = state.shadows;
+  element("shadows").addEventListener("change", () => {
+    state.shadows = element("shadows").checked;
+    selectPalette();
+  });
   element("exaggeration").addEventListener("change", () => {
     state.exaggeration = Number(element("exaggeration").value);
     selectPalette();
   });
+  element("max-model").addEventListener("change", () => {
+    const level = Number(element("max-model").value);
+    if (walk.active && level < MAX_GLOBE_LEVEL) walk.exit();
+    state.maxModel = level;
+    controller.setMaxModel(level);
+    queueView();
+    updateURL();
+  });
   const setSeed = (seed) => {
     if (walk.active) walk.pause();
     state.seed = seed;
-    element("seed").value = seed;
     clearMeasurement();
     startWorker();
     queueView();
   };
-  element("seed").value = state.seed;
-  element("seed").addEventListener("change", () => {
-    try {
-      setSeed(TerrainHiGAN.parseSeed(element("seed").value).toString());
-    } catch {
-      element("seed").value = state.seed;
-    }
-  });
   element("randomize").addEventListener("click", () => {
     const words = crypto.getRandomValues(new Uint32Array(2));
     setSeed(((BigInt(words[0]) << 32n) | BigInt(words[1])).toString());
@@ -704,7 +720,12 @@
     controller.fail("Graphics context lost; reload to retry");
   });
   selectPalette();
-  if (hash.get("mode") === "walk" && numeric("altitude", RADIUS * 2) < WALK_CEILING) {
+  if (
+    !element("experimental").hidden &&
+    state.maxModel === MAX_GLOBE_LEVEL &&
+    hash.get("mode") === "walk" &&
+    numeric("altitude", RADIUS * 2) < WALK_CEILING
+  ) {
     element("experimental").open = true;
     const heading = (hash.get("heading") || "").split(",").map(Number);
     const anchor = (hash.get("anchor") || "").split(",").map(Number);
@@ -718,9 +739,7 @@
           ? anchor
           : null,
     });
-    walk.previousRelief = [1, 5, 10].includes(numeric("orbitRelief", 1))
-      ? numeric("orbitRelief", 1)
-      : 1;
+    walk.previousRelief = TerrainHiGAN.readViewOption(hash.get("orbitRelief"), 1, 10, 1);
     walk.pause();
   }
   startWorker();

@@ -20,21 +20,16 @@ def test_refiner_dependencies_follow_training_modes():
 
     assert prerequisites("upscaler_z3")["etopo_refiner_z3"].conditional
     assert prerequisites("upscaler_z4")["etopo_refiner_z4"].conditional
-    for target in range(11, 15):
+    for target in range(11, 21):
         key = f"upscaler_z{target}s"
         dependencies = prerequisites(key)
-        assert not dependencies["etopo_refiner_z10"].conditional
-        assert not dependencies[f"fabdem_data_z{target}"].conditional
+        assert all("refiner" not in source for source in dependencies)
+        assert not dependencies["etopo_data_z10"].conditional
+        fabdem = f"fabdem_data_z{min(target, 14)}"
+        assert not dependencies[fabdem].conditional
         diagram = build_model_flow(key, workflow)
-        assert any(edge.source == "etopo_refiner_z10" and edge.target == "reference" for edge in diagram.edges)
-    for target, source in ((15, 14), (20, 14)):
-        key = f"upscaler_z{target}s"
-        refiner = f"main_refiner_z{source}"
-        dependencies = prerequisites(key)
-        assert not dependencies[refiner].conditional
-        assert all(not source.startswith("etopo_") for source in dependencies)
-        diagram = build_model_flow(key, workflow)
-        assert any(edge.source == refiner and edge.target == "reference" for edge in diagram.edges)
+        assert any(edge.source == "etopo_data_z10" and edge.target == "reference" for edge in diagram.edges)
+        assert any(edge.source == fabdem and edge.target == "reference" for edge in diagram.edges)
 
     assert set(prerequisites("main_refiner_z11")) == {
         "normalization", "etopo_refiner_z10", "fabdem_refiner_z11", "router_z11", "maps_z10",

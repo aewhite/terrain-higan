@@ -225,7 +225,12 @@ def test_upscaler_cli_uses_config_defaults_and_explicit_level_overrides(monkeypa
     assert config.minimum_steps == 12345
     assert config.critic_interpolation_loss_weight == 0
     train.main(["--z-level", "11"])
+    assert launch.call_args.args[0].critic_interpolation_loss_weight == (
+        train.ZnUpscalerConfig(z_level=11).critic_interpolation_loss_weight
+    )
+    train.main(["--z-level", "11", "--critic-interpolation-loss-weight", "0", "--reference-match-temperature-m", "0"])
     assert launch.call_args.args[0].critic_interpolation_loss_weight == 0
+    assert launch.call_args.args[0].reference_match_temperature_m == 0
 
 
 def test_training_cli_forwards_tensorboard_options_and_builds_chain_in_order(monkeypatch):

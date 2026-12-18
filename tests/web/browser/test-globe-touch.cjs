@@ -32,14 +32,17 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
         () => world.dataset.loadingPlanet === "true" && world.dataset.walkAltitude,
       );
       assert.equal(
-        await page.locator("#status").innerText(),
+        await page.locator("#render-indicator").getAttribute("title"),
         "Loading",
-        JSON.stringify({ errors, title: await page.locator("#status").getAttribute("title") }),
+        JSON.stringify({
+          errors,
+          title: await page.locator("#render-indicator").getAttribute("title"),
+        }),
       );
       assert.equal(await page.locator("#render-progress-value").evaluate((p) => p.value), 0);
       assert(await page.locator("#toggle-fullscreen").isVisible());
       assert.equal(await page.locator("#terrain-controls").isVisible(), !mobile);
-      assert.equal(await page.locator("#toggle-controls").isVisible(), mobile);
+      assert(await page.locator("#toggle-controls").isVisible());
       if (mobile) {
         await page.locator("#toggle-controls").click();
         assert(await page.locator("#terrain-controls").isVisible());
@@ -108,7 +111,7 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
       await page.close();
     }
     const phone = await browser.newPage({
-      viewport: { width: 375, height: 812 },
+      viewport: { width: 320, height: 240 },
       deviceScaleFactor: 2,
       hasTouch: true,
       userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile Safari",
@@ -121,12 +124,14 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
     });
     await phone.goto(baseUrl + "globe.html?workers=1&backend=wasm#seed=4829347");
     await phone.waitForFunction(
-      () => /Ready|Error/.test(document.getElementById("status").textContent),
+      () => ["ready", "failed"].includes(document.getElementById("render-indicator").dataset.state),
       {},
       { timeout: 180000 },
     );
-    assert.equal(await phone.locator("#status").innerText(), "Ready");
+    assert.equal(await phone.locator("#render-indicator").getAttribute("title"), "Ready");
     assert(cpuRuntime.length > 0, "mobile globe uses compact runtime and small inference patches");
+    const samplePixels = Number(await phone.locator("#world").getAttribute("data-sample-pixels"));
+    assert(samplePixels > 0 && samplePixels <= 1.00001, "mobile globe resolves physical pixels");
     assert(!(await phone.locator("#render-progress").isVisible()));
     assert.deepEqual(errors, []);
     await phone.close();

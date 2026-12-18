@@ -57,7 +57,7 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
                     .buffer,
                   elevations: new Float32Array(request.width * request.height).fill(normalized)
                     .buffer,
-                  elevationStats: { min: 100, max: 100, mean: 100, stddev: 0 },
+                  elevationStats: { min: 100, max: 100, count: request.width * request.height },
                 });
               else
                 Object.assign(data, {
@@ -80,6 +80,7 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
     );
     assert.equal(await page.locator("#experimental").getAttribute("open"), null);
     assert(!(await page.locator("#toggle-walk").isVisible()));
+    await page.locator("#experimental").evaluate((section) => (section.hidden = false));
     await page.locator("#experimental > summary").click();
     assert(await page.locator("#toggle-walk").isVisible());
     await page.locator("#toggle-walk").click();
@@ -174,7 +175,7 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
     assert.equal(await page.locator("#walk-world").count(), 0);
     assert.equal(await page.locator(".walk-minimap").count(), 0);
     await page.waitForFunction(
-      () => document.getElementById("status").textContent === "Ready",
+      () => document.getElementById("render-indicator").title === "Ready",
       {},
       { timeout: 30000 },
     );
@@ -193,14 +194,9 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
       {},
       { timeout: 300000 },
     );
-    await page.locator("#seed").fill("2");
-    await page.locator("#seed").dispatchEvent("change");
+    await page.getByRole("button", { name: "New world" }).click();
     assert.equal(await page.locator("#walk-world").count(), 0);
-    assert.equal(await page.locator("#seed").inputValue(), "2");
-    assert.equal(
-      await page.evaluate(() => new URLSearchParams(location.hash.slice(1)).get("seed")),
-      "2",
-    );
+    assert.notEqual(new URLSearchParams(new URL(page.url()).hash.slice(1)).get("seed"), "1");
     assert.deepEqual(errors, []);
     console.log(
       "Planar walk browser: preparation, mini map, FOV heading/aspect, motion, cached restyle, exit and reentry passed",

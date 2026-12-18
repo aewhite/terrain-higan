@@ -8,10 +8,9 @@
     [
       "backend",
       "threads",
-      "seed",
-      "blur",
+      "shadows",
       "exaggeration",
-      "status",
+      "max-model",
       "render-indicator",
       "visible-tiles",
       "shortcuts-dialog",
@@ -19,12 +18,9 @@
       "model",
       "bundle",
       "resolution",
-      "position",
       "elevation",
       "view-min",
       "view-max",
-      "view-mean",
-      "view-stddev",
       "scale-label",
       "distance",
       "clear-measurement",
@@ -48,8 +44,9 @@
     x: 0,
     y: 0,
     colormap: "elevation",
-    blur: false,
+    shadows: true,
     exaggeration: 1,
+    maxModel: TerrainHiGAN.MAX_ZOOM,
     dragging: false,
     pointer: null,
     measurementStart: null,
@@ -62,20 +59,23 @@
       ? `${Math.round(meters / 1000)} km`
       : `${meters >= 1 ? Math.round(meters) : Math.round(meters * 10) / 10} m`;
   let urlTimer = 0;
+  const viewParams = () =>
+    new URLSearchParams({
+      seed: state.seed.toString(),
+      z: String(state.zoom),
+      x: String(state.x),
+      y: String(state.y),
+      map: state.colormap,
+      shadows: state.shadows ? "1" : "0",
+      exaggeration: String(state.exaggeration),
+      maxModel: String(state.maxModel),
+    });
   const saveUrl = () => {
     clearTimeout(urlTimer);
     urlTimer = 0;
     if (walkView) return;
-    const hash = new URLSearchParams({
-      seed: state.seed.toString(),
-      z: String(state.zoom),
-      x: String(Math.round(state.x)),
-      y: String(Math.round(state.y)),
-      map: state.colormap,
-    });
-    if (state.blur) hash.set("blur", "1");
-    if (state.exaggeration !== 1) hash.set("exaggeration", String(state.exaggeration));
-    if (location.hash !== `#${hash}`) history.replaceState(null, "", `#${hash}`);
+    const hash = `#${viewParams()}`;
+    if (location.hash !== hash) history.replaceState(null, "", hash);
   };
   const updateUrl = () => {
     clearTimeout(urlTimer);
@@ -97,9 +97,14 @@
     if (!Number.isFinite(state.y)) state.y = 0;
     if (["realistic", "elevation", "contour"].includes(saved.get("map")))
       state.colormap = saved.get("map");
-    state.blur = saved.get("blur") === "1";
-    ui.exaggeration.value = saved.get("exaggeration") ?? "1";
-    state.exaggeration = Number(ui.exaggeration.value) || 1;
+    state.shadows = saved.get("shadows") !== "0";
+    state.exaggeration = TerrainHiGAN.readViewOption(saved.get("exaggeration"), 1, 10, 1);
+    state.maxModel = TerrainHiGAN.readViewOption(
+      saved.get("maxModel"),
+      0,
+      TerrainHiGAN.MAX_ZOOM,
+      TerrainHiGAN.MAX_ZOOM,
+    );
   };
   let modelWorker = null,
     modelBundle = TerrainHiGAN.bundle,
@@ -107,16 +112,16 @@
   let pixelRatio = TerrainHiGAN.displayPixelRatio();
   // Display tiles group cached model samples at one sample per physical canvas pixel.
   const tileSize = TerrainHiGAN.mobileView ? 128 : 256;
-  const modelZoom = () => Math.ceil(state.zoom);
+  const modelZoom = () => Math.min(Math.ceil(state.zoom), state.maxModel);
   const displayScale = () => 2 ** (state.zoom - modelZoom());
   const updateProgress = () => {
     const loaded = controller.sequence.filter((tile) => controller.tiles.has(tile.key)).length;
     const preparing = viewport && !mapRenderer.ready(mapView(), tileRevision);
-    TerrainHiGAN.setRenderProgress(
-      loaded,
-      controller.sequence.length + Number(!!preparing),
-      !!controller.error,
-    );
+    TerrainHiGAN.setRenderProgress(loaded, controller.sequence.length, {
+      preparing,
+      failed: !!controller.error,
+    });
+    ui["visible-tiles"].textContent = `${loaded} / ${controller.sequence.length}`;
     if (preparing && loaded === controller.sequence.length)
       TerrainHiGAN.setRenderPhase("Draw tiles");
     if (!controller.error) {
@@ -126,7 +131,6 @@
     }
   };
   const showRenderState = (phase, message) => {
-    ui.status.textContent = message;
     ui["render-indicator"].dataset.state = phase;
     ui["render-indicator"].title = message;
     ui["render-indicator"].setAttribute("aria-label", `Terrain: ${message}`);
@@ -136,10 +140,7 @@
     send: (request) => modelWorker.postMessage(request),
     onTile: receiveTile,
     onStatus: () => {
-      if (walkView) return;
-      const loaded = controller.sequence.filter((tile) => controller.tiles.has(tile.key)).length;
-      updateProgress();
-      ui["visible-tiles"].textContent = `${loaded} / ${controller.sequence.length}`;
+      if (!walkView) updateProgress();
     },
     onError: (message) => {
       TerrainHiGAN.setRenderError(message);
@@ -152,7 +153,7 @@
     tileSequence = [],
     viewport = null;
   const tileKeyPrefix = () =>
-    `${state.seed}:${modelZoom()}:${state.colormap}:${state.blur}:${state.exaggeration}`;
+    `${state.seed}:${modelZoom()}:${state.colormap}:${state.shadows}:${state.exaggeration}`;
   const tileKey = (tileX, tileY) => `${tileKeyPrefix()}:${tileX}:${tileY}`;
   const formatElevation = (value) => `${Math.round(value).toLocaleString()} m`;
   let statsTimer = 0,
@@ -174,16 +175,14 @@
   const updateViewStats = () => {
     let min = Infinity,
       max = -Infinity,
-      sum = 0,
-      sumSquares = 0,
       count = 0,
       loaded = 0;
     for (const requested of tileSequence) {
       const tile = visibleTiles.get(requested.key);
       if (!tile) continue;
       loaded++;
-      const left = Math.max(tile.x, Math.ceil(viewport.left)) - tile.x,
-        top = Math.max(tile.y, Math.ceil(viewport.top)) - tile.y;
+      const left = Math.max(tile.x, Math.floor(viewport.left)) - tile.x,
+        top = Math.max(tile.y, Math.floor(viewport.top)) - tile.y;
       const right =
           Math.min(tile.x + tileSize, Math.ceil(viewport.left + canvas.width / displayScale())) -
           tile.x,
@@ -196,23 +195,17 @@
           : summarizeElevations(tile.elevations, tileSize, { left, top, right, bottom });
       min = Math.min(min, stats.min);
       max = Math.max(max, stats.max);
-      sum += stats.sum;
-      sumSquares += stats.sumSquares;
       count += stats.count;
     }
     if (!count) {
-      [ui["view-min"], ui["view-max"], ui["view-mean"], ui["view-stddev"]].forEach((element) => {
+      [ui["view-min"], ui["view-max"]].forEach((element) => {
         element.textContent = "Loading";
       });
       return;
     }
-    const mean = sum / count,
-      variance = Math.max(0, sumSquares / count - mean * mean);
     const suffix = loaded === tileSequence.length ? "" : ` (${loaded}/${tileSequence.length})`;
     ui["view-min"].textContent = formatElevation(min) + suffix;
     ui["view-max"].textContent = formatElevation(max) + suffix;
-    ui["view-mean"].textContent = formatElevation(mean) + suffix;
-    ui["view-stddev"].textContent = formatElevation(Math.sqrt(variance)) + suffix;
   };
   const queueViewStats = () => {
     clearTimeout(statsTimer);
@@ -244,6 +237,7 @@
     const start = state.measurementStart;
     const end = state.measurementEnd || (start && cursor ? cursorWorldPoint() : null);
     ui.distance.textContent = start && end ? measurementLabel(start, end) : "--";
+    ui.distance.parentElement.hidden = !start;
     ui["clear-measurement"].disabled = !start;
     if (!start) return;
     const mpp = metersPerPixel(modelZoom());
@@ -297,10 +291,11 @@
   const mapView = () => ({
     seed: state.seed.toString(),
     map: state.colormap,
-    blur: state.blur,
+    shadows: state.shadows,
     exaggeration: state.exaggeration,
     zoom: state.zoom,
     level: modelZoom(),
+    maxModel: state.maxModel,
     left: viewport.left,
     top: viewport.top,
     size: tileSize,
@@ -401,14 +396,13 @@
     render();
   };
   const updateUi = () => {
-    ui.seed.value = state.seed.toString();
-    ui.blur.checked = state.blur;
+    ui.shadows.checked = state.shadows;
+    ui.shadows.disabled = state.colormap === "contour" && !walkView;
     ui.exaggeration.value = String(state.exaggeration);
     ui.exaggeration.disabled = state.colormap === "contour";
     document.getElementById("globe-link").href =
-      `./globe.html#seed=${state.seed}&map=${state.colormap}`;
+      `./globe.html#seed=${state.seed}&map=${state.colormap}&shadows=${Number(state.shadows)}&relief=${state.exaggeration}&maxModel=${Math.max(2, state.maxModel)}`;
     ui.resolution.textContent = `${formatDistance(metersPerPixel(state.zoom))} / px`;
-    ui.position.textContent = `${Math.round(state.x)}, ${Math.round(state.y)}`;
     const scale = metersPerPixel(state.zoom) * pixelRatio * TerrainHiGAN.scalePixels;
     ui["scale-label"].textContent = formatDistance(scale);
     document
@@ -465,7 +459,7 @@
       controller.setView(tileSequence, {
         seed: state.seed.toString(),
         map: state.colormap,
-        blur: state.blur,
+        shadows: state.shadows,
         exaggeration: state.exaggeration,
         zoom: modelZoom(),
       });
@@ -660,19 +654,6 @@
     render();
     saveUrl();
   });
-  ui.seed.addEventListener("change", () => {
-    try {
-      const seed = TerrainHiGAN.parseSeed(ui.seed.value);
-      stopZoom();
-      exitWalk(false);
-      state.seed = seed;
-      clearMeasurement();
-      render();
-      saveUrl();
-    } catch (_) {
-      ui.seed.value = state.seed.toString();
-    }
-  });
   document.querySelectorAll("[data-map]").forEach((button) =>
     button.addEventListener("click", () => {
       state.colormap = button.dataset.map;
@@ -685,14 +666,24 @@
       saveUrl();
     }),
   );
-  const updateRelief = () => {
-    state.blur = ui.blur.checked;
+  ui.exaggeration.addEventListener("change", () => {
     state.exaggeration = Number(ui.exaggeration.value);
     render();
     saveUrl();
-  };
-  ui.blur.addEventListener("change", updateRelief);
-  ui.exaggeration.addEventListener("change", updateRelief);
+  });
+  ui.shadows.addEventListener("change", () => {
+    state.shadows = ui.shadows.checked;
+    if (walkView) walkView.restyle(state.colormap, state.shadows);
+    else render();
+    saveUrl();
+  });
+  ui["max-model"].addEventListener("change", () => {
+    const level = Number(ui["max-model"].value);
+    if (walkView && level < TerrainHiGAN.MAX_ZOOM) exitWalk(false);
+    state.maxModel = level;
+    render();
+    saveUrl();
+  });
   ui["clear-measurement"].addEventListener("click", clearMeasurement);
   const shortcuts = ui["shortcuts-dialog"];
   const toggleShortcuts = () => {
@@ -770,6 +761,17 @@
     }
   };
   loadUrl();
+  TerrainHiGAN.fillViewOptions(ui.exaggeration, 1, 10, state.exaggeration, (value) =>
+    value === 1 ? "Off (1×)" : `${value}×`,
+  );
+  TerrainHiGAN.fillViewOptions(
+    ui["max-model"],
+    0,
+    TerrainHiGAN.MAX_ZOOM,
+    state.maxModel,
+    (value) => `z${value}`,
+  );
+  TerrainHiGAN.bindShare(viewParams);
   const exitWalk = (renderMap = true) => {
     if (!walkView) return;
     Object.assign(state, walkView.dispose());
@@ -780,10 +782,12 @@
     }
   };
   document.getElementById("toggle-walk").addEventListener("click", async () => {
+    if (document.getElementById("experimental").hidden) return;
     if (walkView) {
       exitWalk();
       return;
     }
+    if (state.maxModel < TerrainHiGAN.MAX_ZOOM) return;
     const button = document.getElementById("toggle-walk");
     button.disabled = true;
     try {
@@ -802,7 +806,7 @@
       clearMeasurement();
       walkView = new TerrainHiGAN.globe.PlanarWalkView(state, exitWalk);
     } catch (error) {
-      ui.status.textContent = error.message;
+      TerrainHiGAN.setRenderError(error.message);
       console.error(error);
       render();
     } finally {

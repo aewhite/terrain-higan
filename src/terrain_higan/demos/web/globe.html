@@ -16,16 +16,6 @@
   <body class="globe-view">
     <canvas id="world" tabindex="0" aria-label="Interactive generated terrain globe"></canvas>
     <button
-      id="toggle-controls"
-      class="icon panel"
-      type="button"
-      aria-label="Show controls"
-      aria-expanded="false"
-      aria-controls="terrain-controls"
-    >
-      ☰
-    </button>
-    <button
       id="toggle-fullscreen"
       hidden
       class="icon panel"
@@ -38,122 +28,202 @@
     </button>
     <main class="shell">
       <header class="topbar">
-        <section id="terrain-controls" class="controls panel" aria-label="Terrain controls">
-          <div class="brand">
-            <h1>Terrain HiGAN</h1>
-            <span
-              id="render-indicator"
-              data-state="rendering"
-              role="status"
-              aria-label="Generating globe"
-            ></span>
-            <button
-              id="toggle-shortcuts"
-              class="icon"
-              type="button"
-              title="Keyboard shortcuts (?)"
-              aria-label="Keyboard shortcuts"
-              aria-haspopup="dialog"
-              aria-expanded="false"
-              aria-controls="shortcuts-dialog"
-            >
-              ?
-            </button>
-          </div>
-          <nav class="view-links" aria-label="Viewer">
-            <a id="flat-link" href="./">2D map</a><span aria-current="page">3D globe</span>
-          </nav>
-          <div class="field seed-field">
-            <label for="seed">World seed</label>
-            <div class="row">
-              <input id="seed" inputmode="numeric" maxlength="20" aria-label="World seed" />
+        <section class="controls panel" aria-label="Terrain controls">
+          <div class="control-heading">
+            <div class="brand">
+              <h1>Terrain HiGAN</h1>
+              <span
+                id="render-indicator"
+                data-state="rendering"
+                role="status"
+                aria-label="Generating globe"
+                title="Loading"
+              ></span>
               <button
-                id="randomize"
+                id="toggle-shortcuts"
                 class="icon"
                 type="button"
-                title="Randomize seed"
-                aria-label="Randomize seed"
+                title="Keyboard shortcuts (?)"
+                aria-label="Keyboard shortcuts"
+                aria-haspopup="dialog"
+                aria-expanded="false"
+                aria-controls="shortcuts-dialog"
               >
-                &#8635;
+                <!-- Lucide keyboard icon, ISC License.
+                Copyright (c) 2026 Lucide Icons and Contributors
+                Permission to use, copy, modify, and/or distribute this software for any
+                purpose with or without fee is hereby granted, provided that the above
+                copyright notice and this permission notice appear in all copies.
+                THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+                WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+                MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+                ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+                WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+                ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+                OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+              -->
+                <svg
+                  xmlns="http://www.w3.org/2000/svg"
+                  width="18"
+                  height="18"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M10 8h.01" />
+                  <path d="M12 12h.01" />
+                  <path d="M14 8h.01" />
+                  <path d="M16 12h.01" />
+                  <path d="M18 8h.01" />
+                  <path d="M6 8h.01" />
+                  <path d="M7 16h10" />
+                  <path d="M8 12h.01" />
+                  <rect width="20" height="16" x="2" y="4" rx="2" />
+                </svg>
               </button>
             </div>
-          </div>
-          <div class="field">
-            <span class="label">Colormap</span>
-            <div class="segmented" role="group" aria-label="Colormap">
-              <button data-map="realistic" aria-pressed="true" type="button">Terrain</button>
-              <button data-map="elevation" aria-pressed="false" type="button">Elevation</button>
-              <button data-map="contour" aria-pressed="false" type="button">Contours</button>
-            </div>
-          </div>
-          <div class="measurement">
-            <span>Distance</span><strong id="distance" aria-live="polite">--</strong>
             <button
-              id="clear-measurement"
+              id="toggle-controls"
               class="icon"
               type="button"
-              disabled
-              aria-label="Clear measurement"
-              title="Clear measurement"
+              aria-label="Show controls"
+              aria-expanded="false"
+              aria-controls="terrain-controls"
             >
-              &#215;
+              ☰
             </button>
           </div>
-          <div class="readout" role="group" aria-label="Terrain metrics">
-            <span>State</span><strong id="status">Loading</strong> <span>Visible tiles</span
-            ><strong id="visible-tiles">--</strong> <span>Altitude</span
-            ><strong id="altitude">--</strong> <span>m / px (center)</span
-            ><strong id="resolution">--</strong> <span>Position</span
-            ><strong id="position">--</strong> <span>Elevation</span
-            ><strong id="elevation">--</strong> <span>Sample min</span
-            ><strong id="view-min">--</strong> <span>Sample max</span
-            ><strong id="view-max">--</strong> <span>Sample mean</span
-            ><strong id="view-mean">--</strong> <span>Sample std</span
-            ><strong id="view-stddev">--</strong>
-          </div>
-          <details class="advanced">
-            <summary>Advanced</summary>
-            <div class="field globe-relief">
-              <label for="exaggeration">Vertical exaggeration</label>
-              <select id="exaggeration">
-                <option value="1">1× · true scale</option>
-                <option value="5">5×</option>
-                <option value="10">10×</option>
-              </select>
+          <div id="terrain-controls" class="control-body">
+            <div class="viewer-toolbar">
+              <nav class="view-links" aria-label="Viewer">
+                <a id="flat-link" href="./">2D map</a><span aria-current="page">3D globe</span>
+              </nav>
+              <div class="row viewer-actions">
+                <button
+                  id="randomize"
+                  class="icon"
+                  type="button"
+                  title="New world"
+                  aria-label="New world"
+                >
+                  <svg
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.8"
+                    stroke-linecap="round"
+                    aria-hidden="true"
+                  >
+                    <rect x="4" y="4" width="16" height="16" rx="3" />
+                    <path
+                      d="M8.5 8.5h.01M15.5 8.5h.01M12 12h.01M8.5 15.5h.01M15.5 15.5h.01"
+                      stroke-width="2.5"
+                    />
+                  </svg>
+                </button>
+                <button id="share" class="icon" type="button" title="Share" aria-label="Share">
+                  <svg
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.8"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <g class="share-symbol">
+                      <path d="m8.6 10.6 6.8-4.2m-6.8 7 6.8 4.2" />
+                      <circle cx="6" cy="12" r="3" />
+                      <circle cx="18" cy="5" r="3" />
+                      <circle cx="18" cy="19" r="3" />
+                    </g>
+                    <path class="copy-check" d="m5 12 5 5 9-10" />
+                  </svg>
+                </button>
+              </div>
+              <span id="share-status" class="visually-hidden" role="status"></span>
             </div>
-            <div class="readout">
-              <span>Compute</span><strong id="backend">Starting</strong> <span>Execution</span
-              ><strong id="threads">--</strong> <span>Model</span
-              ><strong id="model">Loading</strong> <span>Weights</span
-              ><strong id="bundle">Loading</strong>
+            <div class="field">
+              <span class="label">Colormap</span>
+              <div class="segmented" role="group" aria-label="Colormap">
+                <button data-map="realistic" aria-pressed="true" type="button">Terrain</button>
+                <button data-map="elevation" aria-pressed="false" type="button">Elevation</button>
+                <button data-map="contour" aria-pressed="false" type="button">Contours</button>
+              </div>
             </div>
-          </details>
-          <details id="experimental" class="experimental">
-            <summary>Experimental</summary>
-            <div class="walk-toolbar">
-              <button id="toggle-walk" type="button" disabled>Walk</button>
-              <span id="walk-hint">Zoom below 20 km to walk</span>
+            <div class="measurement" hidden>
+              <span>Distance</span><strong id="distance" aria-live="polite">--</strong>
+              <button
+                id="clear-measurement"
+                class="icon"
+                type="button"
+                disabled
+                aria-label="Clear measurement"
+                title="Clear measurement"
+              >
+                &#215;
+              </button>
             </div>
-            <div id="walk-controls" class="walk-controls" hidden>
-              <div class="row">
-                <button id="pause-walk" type="button">Resume</button>
-                <label for="walk-speed">Speed</label>
-                <input id="walk-speed" type="range" min="0" max="50" step="0.1" value="1.4" />
+            <div class="readout" role="group" aria-label="Terrain metrics">
+              <span>Altitude</span><strong id="altitude">--</strong> <span>m / px (center)</span
+              ><strong id="resolution">--</strong> <span>Elevation</span
+              ><strong id="elevation">--</strong> <span>Sample min</span
+              ><strong id="view-min">--</strong> <span>Sample max</span
+              ><strong id="view-max">--</strong>
+            </div>
+            <details class="advanced">
+              <summary>Advanced</summary>
+              <div class="field inline-field">
+                <label for="shadows">Terrain shadows</label>
+                <input id="shadows" type="checkbox" checked />
+              </div>
+              <div class="field inline-field">
+                <label for="exaggeration">Vertical exaggeration</label>
+                <select id="exaggeration"></select>
+              </div>
+              <div class="field inline-field">
+                <label for="max-model">Maximum model</label>
+                <select id="max-model"></select>
               </div>
               <div class="readout">
-                <span>Walk</span><strong id="walk-status">Paused</strong>
-                <span>Requested speed</span><strong id="walk-requested">1.4 m/s</strong>
-                <span>Actual speed</span><strong id="walk-actual">0 m/s</strong>
-                <span>Height above ground</span><strong id="walk-ground">--</strong
-                ><span>Mouse steering</span><strong id="walk-mouse">Bound</strong>
+                <span>Tiles</span><strong id="visible-tiles">--</strong> <span>Compute</span
+                ><strong id="backend">Starting</strong> <span>Execution</span
+                ><strong id="threads">--</strong> <span>Model</span
+                ><strong id="model">Loading</strong> <span>Weights</span
+                ><strong id="bundle">Loading</strong>
               </div>
-              <p>
-                WASD / arrows move · release keys to stop · mouse looks and steers · click the view
-                to free/bind mouse · wheel changes speed · Space pauses · 2 m eye height · 50 m/s
-                max · z20 near entry · 20 km walking area · elevation-aware spherical horizon
-              </p>
-            </div>
-          </details>
+            </details>
+            <details id="experimental" class="experimental" hidden>
+              <summary>Experimental</summary>
+              <div class="walk-toolbar">
+                <button id="toggle-walk" type="button" disabled>Walk</button>
+                <span id="walk-hint">Zoom below 20 km to walk</span>
+              </div>
+              <div id="walk-controls" class="walk-controls" hidden>
+                <div class="row">
+                  <button id="pause-walk" type="button">Resume</button>
+                  <label for="walk-speed">Speed</label>
+                  <input id="walk-speed" type="range" min="0" max="50" step="0.1" value="1.4" />
+                </div>
+                <div class="readout">
+                  <span>Walk</span><strong id="walk-status">Paused</strong>
+                  <span>Requested speed</span><strong id="walk-requested">1.4 m/s</strong>
+                  <span>Actual speed</span><strong id="walk-actual">0 m/s</strong>
+                  <span>Height above ground</span><strong id="walk-ground">--</strong
+                  ><span>Mouse steering</span><strong id="walk-mouse">Bound</strong>
+                </div>
+                <p>
+                  WASD / arrows move · release keys to stop · mouse looks and steers · click the
+                  view to free/bind mouse · wheel changes speed · Space pauses · 2 m eye height · 50
+                  m/s max · z20 near entry · 20 km walking area · elevation-aware spherical horizon
+                </p>
+              </div>
+            </details>
+          </div>
         </section>
       </header>
     </main>
@@ -185,14 +255,6 @@
       <table class="shortcuts-table">
         <tbody>
           <tr>
-            <td>Move while walking</td>
-            <td><kbd>WASD</kbd> / arrows</td>
-          </tr>
-          <tr>
-            <td>Free / bind walking mouse</td>
-            <td>Click view</td>
-          </tr>
-          <tr>
             <td>Rotate globe</td>
             <td>Drag</td>
           </tr>
@@ -205,7 +267,7 @@
             <td>Two clicks</td>
           </tr>
           <tr>
-            <td>New seed</td>
+            <td>New world</td>
             <td><kbd>R</kbd></td>
           </tr>
           <tr>
@@ -231,19 +293,8 @@
         </tbody>
       </table>
       <p class="globe-help">
-        An Earth-sized generated planet. Enter Walk below 20 km above sea level. The complete scene
-        is prepared in all directions before movement begins, with z20s detail near the entry point
-        and progressively coarser terrain across the 20 km walking area and distant scenery.
-        Visibility uses spherical Earth geometry, including both your elevation above sea level and
-        each terrain feature's elevation, without atmospheric refraction. The camera stays 2 m above
-        the rendered ground, including the seabed, and moves at no more than 50 m/s. W/Up and S/Down
-        move forward/back; A/Left and D/Right strafe. Release keys to stop. Mouse position looks and
-        steers; click the view to free or bind mouse steering. Looking up/down does not change
-        height. Wheel and +/− change speed. Space pauses or resumes controls; Escape pauses.
-        Movement stops 20 km from the starting spot. Exit and re-enter to prepare another area.
-        Exiting walk restores orbit clearance above water or terrain. Distances follow great circles
-        and ignore terrain height. Elevation reports the generated seabed beneath water. Statistics
-        sample the visible surface.
+        Distances follow great circles across the globe. Elevation reports the generated seabed
+        beneath water. Minimum and maximum elevations sample the visible surface.
       </p>
     </dialog>
     <script>
@@ -279,11 +330,13 @@
         const progress = document.getElementById("render-progress");
         progress.hidden = false;
         progress.dataset.state = "failed";
+        progress.title = error.message;
         document.getElementById("render-progress-label").textContent =
           "Render failed: " + error.message;
-        document.getElementById("status").textContent = "Error";
-        document.getElementById("status").title = error.message;
-        document.getElementById("render-indicator").dataset.state = "failed";
+        const indicator = document.getElementById("render-indicator");
+        indicator.dataset.state = "failed";
+        indicator.setAttribute("aria-label", "Globe failed");
+        indicator.title = error.message;
         console.error(error);
       });
     </script>

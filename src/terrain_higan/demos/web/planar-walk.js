@@ -257,19 +257,25 @@ class PlanarWalkView {
     };
     this.renderer = new PlanarRenderer(this.canvas, queue, { x: state.x, y: state.y });
     this.renderer.map = state.colormap;
+    this.renderer.shadows = state.shadows;
     this.controller = new GlobeTileController(
       this.renderer,
       (data) => this.worker.postMessage(data),
       (status) => {
-        element("status").textContent =
-          status.error || (status.ready ? "Ready" : "Preparing terrain");
+        const label = status.error || (status.ready ? "Ready" : "Preparing terrain");
+        element("render-indicator").title = label;
+        element("render-indicator").setAttribute("aria-label", label);
         element("render-indicator").dataset.state = status.error
           ? "failed"
           : status.ready
             ? "ready"
             : "rendering";
-        element("visible-tiles").textContent =
-          `${status.visible || 0} / ${(status.visible || 0) + (status.pending || 0)}`;
+        if (!status.error) {
+          TerrainHiGAN.setRenderProgress(status.loaded, status.total, {
+            preparing: status.preparing,
+          });
+          element("visible-tiles").textContent = `${status.loaded} / ${status.total}`;
+        }
         if (status.ready) {
           const levels = this.controller.display.map((tile) => tile.level);
           const low = Math.min(...levels),
@@ -370,7 +376,6 @@ class PlanarWalkView {
     this.controller.update();
     const walk = this.walk,
       element = (id) => document.getElementById(id);
-    TerrainHiGAN.setRenderProgress(walk.prepared ? 1 : 0, 1, this.controller.failed);
     element("walk-status").textContent = this.controller.failed ? "Terrain failed" : walk.status;
     element("walk-mouse").textContent = walk.mouseBound ? "Bound" : "Free";
     element("walk-requested").textContent = `${walk.requestedSpeed.toFixed(1)} m/s`;
@@ -380,19 +385,10 @@ class PlanarWalkView {
     element("pause-walk").disabled = !walk.prepared || this.controller.failed;
     element("pause-walk").textContent = walk.paused ? "Resume" : "Pause";
     const position = this.renderer.camera.position;
-    element("position").textContent =
-      `${Math.round(this.renderer.origin.x + position.x * RADIUS)}, ${Math.round(this.renderer.origin.y + position.z * RADIUS)}`;
     element("elevation").textContent = walk.prepared
       ? `${Math.round(position.y * RADIUS - 2)} m`
       : "Loading";
-    for (const id of [
-      "resolution",
-      "scale-label",
-      "view-min",
-      "view-max",
-      "view-mean",
-      "view-stddev",
-    ])
+    for (const id of ["resolution", "scale-label", "view-min", "view-max"])
       element(id).textContent = "--";
     Object.assign(this.canvas.dataset, {
       walk: walk.active,
@@ -407,9 +403,9 @@ class PlanarWalkView {
     this.renderer.draw();
   }
 
-  restyle(map) {
+  restyle(map, shadows = this.renderer.shadows) {
     this.walk.pause();
-    this.renderer.restyle(this.controller.tiles.values(), map, 1);
+    this.renderer.restyle(this.controller.tiles.values(), map, 1, shadows);
     this.update();
   }
 

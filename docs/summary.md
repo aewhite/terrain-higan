@@ -39,18 +39,19 @@ data/datasets/etopo2022/15s/z{zoom}/{patch_size}x{patch_size}/shard-*
 
 `src/terrain_higan/main.py` configures PyTorch, starts TensorBoard, and trains
 z0 followed by the z1–z10 upscalers. Each stage exports its model and rebuilds
-its map pool. The entry point then retrains the canonical z10 refiner on ETOPO.
-At z11 and z12, it trains the upscaler with measured FABDEM references and
-uses the z10 refiner for unmatched parent crops. The z11 upscaler rebuilds the
-maps used to start z12. The single-level trainer supports the same reference
-path at z13 and z14.
+its map pool. Use the single-level trainer for subsequent upscalers.
 
 From z11–z20, the upscaler trains with a critic, hyperplanes, and a 2×2
-parent-mean loss. At z11–z14, the trainer matches FABDEM samples to generated
-parents by mean elevation and uses the frozen z10 refiner to fill the remaining
-reference slots. At z15–z20, it uses the frozen main z14 refiner. At z1–z10,
-it selects references from ETOPO shards. Critic interpolation is off by default
-at all map upscaler zooms.
+parent-mean loss. At z11–z20, the trainer matches FABDEM samples to generated
+parents by sampling close mean-centered 5×5 matches within a mean-elevation
+tolerance, then matches remaining parents to z10 ETOPO. It caps ETOPO contrast
+using the paired 5×5 ranges before scoring and shifts selected ETOPO targets to
+the parent mean. FABDEM uses the target zoom through z14 and reuses z14 shards
+with those same adjustments at z15–z20. The batch retains equal counts from
+each source. At z1–z10, the trainer selects references from ETOPO shards.
+Critic interpolation defaults to weight 1.0 with measured references. It matches the pooled
+generated patch to a separate measured endpoint and aligns the endpoint's
+mean before scoring the mirrored samples.
 TensorBoard startup keeps the 25 newest timestamped runs across its log root.
 
 ### ETOPO Data Loading
@@ -106,6 +107,7 @@ These extrapolate mean log magnitudes, not coefficient signs or full distributio
 Floored coefficients remain limited by the diagnostic's 1e-12 log floor.
 
 - `process_etopo.py` samples random LAEA-projected patches from an ETOPO2022 VRT, downsamples them into zoom levels `z0` through `z10`, writes binary shard files, and logs preview images to TensorBoard.
+- `fabdem.process_fabdem` uses shared projected windows for z11–z14 and samples each chunk into shuffled shards with the same format.
 - `analyze_patches.py` scans ETOPO z0–z10 and FABDEM z11–z14 shards and produces statistics, histogram PNGs, a PDF report, and patch-mean PDF tensors.
 - Each analyzed level produces one `zN_analysis.png`. The z1–z14 figures include linear histograms of asinh-transformed structure, residuals, and SI residuals, plus a direct histogram of SI structure. The report PDF includes the fitted scales and aggregate statistics.
 - `shuffle_shards.py` and `fixup_zero_samples.py` are maintenance utilities for generated shards.
@@ -208,8 +210,11 @@ The generator adds a sinh response to its bilinear parent baseline.
 The response uses the zoom's residual calibration.
 The raw output before ScaledSinh is trained toward zero mean and unit population
 standard deviation across the batch.
-The generator clips the residual and final elevation to their cumulative
-reference ranges for the training run. Checkpoints retain the observed bounds.
+The generator clips the residual to the reference range for the training run.
+For measured z11–z14 runs, the absolute elevation clip uses extrema across
+eligible target-zoom FABDEM candidates before reservoir sampling and eligible
+z10 ETOPO shards before reference selection.
+Checkpoints retain the resulting bounds.
 
 Z0 and zn critics and hyperplanes use the original z0-normalized elevation and
 four calibrated cardinal differences. A one-pixel replicate pad preserves the
@@ -374,14 +379,14 @@ The stats record the required main refiner's checkpoint and source map directory
 ### Train the Generator and Upscalers
 
 Prepare shared z0 stats, each target zoom's patch-mean PDF, and the predecessor
-map pool. Z11–z14 use measured FABDEM shards and the z10 fallback refiner.
+map pool. Z11–z14 use measured FABDEM shards at the target zoom and ETOPO shards at z10.
 Z15–z20 use the main z14 refiner.
 
 ```bash
 python -m terrain_higan.projects.z0_generator.train
 ```
 
-Then train one upscaler level, or use `terrain_higan.main` for the complete chain:
+Then train one upscaler level, or use `terrain_higan.main` for the chain through z10:
 
 ```bash
 python -m terrain_higan.projects.zn_map_upscaler.train --z-level 1

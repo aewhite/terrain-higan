@@ -10,11 +10,11 @@ fs.mkdirSync(screenshots, { recursive: true });
 
 async function ready(page, timeout = 120000) {
   await page.waitForFunction(
-    () => /Ready|Model failed/.test(document.querySelector("#status").textContent),
+    () => /Ready|Model failed/.test(document.querySelector("#render-indicator").title),
     {},
     { timeout },
   );
-  assert.equal(await page.locator("#status").innerText(), "Ready");
+  assert.equal(await page.locator("#render-indicator").getAttribute("title"), "Ready");
 }
 
 async function inspectCanvas(page, name) {
@@ -229,8 +229,8 @@ async function checkCoastlineSeam(browser) {
     await page.goto(baseUrl + "?backend=wasm&threads=4#seed=4829347&z=0");
     await ready(page);
     assert.equal(new URLSearchParams(new URL(page.url()).hash.slice(1)).get("z"), "0");
-    assert(await page.locator("#seed").isVisible());
-    assert.equal(await page.locator("#seed").inputValue(), "4829347");
+    assert.equal(await page.locator("#seed").count(), 0);
+    assert.equal(new URLSearchParams(new URL(page.url()).hash.slice(1)).get("seed"), "4829347");
     await page.locator(".advanced summary").click();
     assert.equal(await page.locator("#model").innerText(), "z0");
     assert.match(await page.locator("#bundle").innerText(), /^[0-9a-f]{8}$/);
@@ -241,16 +241,16 @@ async function checkCoastlineSeam(browser) {
     assert.equal(await page.locator("#zoom-in, #zoom-out").count(), 0);
     await page.locator("#toggle-shortcuts").click();
     assert(await page.locator("#shortcuts-dialog").isVisible());
-    assert.equal(await page.locator(".shortcuts-table tbody tr").count(), 10);
+    assert(await page.getByText("Measure distance", { exact: true }).isVisible());
     await page.keyboard.press("Escape");
     assert(!(await page.locator("#shortcuts-dialog").isVisible()));
     assert.equal(await page.locator("#world").getAttribute("data-max-parallel-runs"), "1");
     assert(await page.evaluate(() => crossOriginIsolated));
     assert.deepEqual(await page.evaluate(() => [world.width, world.height]), [800, 640]);
-    await page.waitForFunction(() => / m$/.test(document.querySelector("#view-mean").textContent));
+    await page.waitForFunction(() => / m$/.test(document.querySelector("#view-min").textContent));
     await page.mouse.move(40, 160);
     assert.match(await page.locator("#elevation").innerText(), / m$/);
-    for (const id of ["view-min", "view-max", "view-mean", "view-stddev"])
+    for (const id of ["view-min", "view-max"])
       assert.match(await page.locator(`#${id}`).innerText(), / m$/);
     await page.keyboard.press("f");
     assert(await page.locator("body").evaluate((body) => body.classList.contains("map-only")));
@@ -306,7 +306,7 @@ async function checkCoastlineSeam(browser) {
     release();
     await ready(page);
     assert.equal(await page.locator("#model").innerText(), "z1");
-    assert.equal(await page.locator("#status").innerText(), "Ready");
+    assert.equal(await page.locator("#render-indicator").getAttribute("title"), "Ready");
     const after = Number(await page.locator("#world").getAttribute("data-model-runs"));
     const coarseRequests = await page.evaluate(
       () => terrainRequests.filter((zoom) => zoom === 0).length,
@@ -388,7 +388,7 @@ async function checkCoastlineSeam(browser) {
     );
     await failurePage.goto(baseUrl + "?backend=wasm");
     await failurePage.waitForFunction(() =>
-      document.querySelector("#status").textContent.startsWith("Model failed:"),
+      document.querySelector("#render-indicator").title.startsWith("Model failed:"),
     );
     await assert.rejects(ready(failurePage));
     await failurePage.close();

@@ -70,7 +70,7 @@ importScripts(
             face < 0 ||
             face >= TerrainHiGAN.globe.FACE_COUNT ||
             depth < 0 ||
-            depth > TerrainHiGAN.globe.MAX_GLOBE_LEVEL - 2 ||
+            depth > TerrainHiGAN.globe.MAX_GLOBE_LEVEL - TerrainHiGAN.globe.MIN_GLOBE_LEVEL ||
             tileX < 0 ||
             tileY < 0 ||
             tileX >= 2 ** depth ||

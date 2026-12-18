@@ -362,8 +362,9 @@ def generate_patch_calibration(
     device: torch.device | str = "cuda",
     normalized_batches: Iterable[torch.Tensor | tuple[torch.Tensor, torch.Tensor]] | None = None,
     save_mean_pdf: bool = False,
+    elevation_bounds: ValueRange | None = None,
 ) -> Path:
-    """Fit from shards, normalized targets, or normalized (target, parent) batches."""
+    """Fit patch statistics, optionally using separately measured elevation extrema."""
     if normalized_batches is None and z_level not in CALIBRATION_Z_LEVELS:
         raise ValueError("Select a calibration zoom from z1 through z14 for physical shards")
     fabdem = normalized_batches is None and z_level >= 11
@@ -440,7 +441,10 @@ def generate_patch_calibration(
     del cardinal_samples, magnitudes
     critic_divisor = fit_critic_difference_asinh_divisor(torch.cat(critic_samples).to(device), cardinal_unit)
     del critic_samples
-    ranges = PatchValueRanges(*(ValueRange(low, high) for low, high in zip(minimums.tolist(), maximums.tolist())))
+    elevation, *components = (
+        ValueRange(low, high) for low, high in zip(minimums.tolist(), maximums.tolist())
+    )
+    ranges = PatchValueRanges(elevation_bounds if elevation_bounds is not None else elevation, *components)
     calibration = PatchCalibration(
         z_level=z_level, patch_size=patch_size, sample_count=len(patches), batch_size=batch_size,
         noise_std_m=noise_std_m, noise_seed=noise_seed, asinh=fit_patch_asinh(patches.to(device)),

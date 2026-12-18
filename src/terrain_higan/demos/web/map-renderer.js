@@ -1,7 +1,7 @@
 "use strict";
 (() => {
-  const styleKey = ({ seed, map, blur = false, exaggeration = 1 }) =>
-    `${seed}:${map}:${blur}:${exaggeration}`;
+  const styleKey = ({ seed, map, shadows = true, exaggeration = 1 }) =>
+    `${seed}:${map}:${shadows}:${exaggeration}`;
 
   class MapRenderer {
     constructor(canvas) {
@@ -20,6 +20,7 @@
       return {
         style: styleKey(view),
         level: view.level,
+        maxModel: view.maxModel ?? Infinity,
         left: Math.floor(view.left) - 1,
         top: Math.floor(view.top) - 1,
         width: Math.ceil(this.canvas.width / ratio) + 3,
@@ -32,6 +33,7 @@
         mosaic &&
         mosaic.style === region.style &&
         mosaic.level === region.level &&
+        mosaic.maxModel === region.maxModel &&
         region.left >= mosaic.left &&
         region.top >= mosaic.top &&
         region.left + region.width <= mosaic.left + mosaic.surface.width &&
@@ -114,16 +116,18 @@
             context: surface.getContext("2d", { alpha: false }),
             applied: new Set(),
           };
+          mosaic.context.imageSmoothingEnabled = false;
           const sources = [...tiles.values()].filter(
             (tile) =>
               styleKey(tile) === region.style &&
+              tile.zoom <= region.maxModel &&
               this.intersects(mosaic, this.rectangle(mosaic, tile, view.size)),
           );
           // Keep committed pixels after their source tiles leave the LRU, and
           // place them above coarser cached data but below new native tiles.
           const previous = this.front;
           const retained =
-            previous?.style === region.style
+            previous?.style === region.style && previous.maxModel <= region.maxModel
               ? {
                   image: previous.surface,
                   zoom: previous.level,
@@ -182,7 +186,7 @@
       const mosaic = this.front;
       this.context.fillStyle = "#082c50";
       this.context.fillRect(0, 0, this.canvas.width, this.canvas.height);
-      if (mosaic?.style !== styleKey(view)) return;
+      if (mosaic?.style !== styleKey(view) || mosaic.maxModel > (view.maxModel ?? Infinity)) return;
       // Transform the committed image using its own model level, even while
       // a different zoom level's replacement is still being prepared.
       const scale = 2 ** (view.zoom - mosaic.level);
@@ -194,7 +198,7 @@
       const width = Math.min(mosaic.surface.width - x, Math.ceil(this.canvas.width / scale) + 3);
       const height = Math.min(mosaic.surface.height - y, Math.ceil(this.canvas.height / scale) + 3);
       if (width <= 0 || height <= 0) return;
-      this.context.imageSmoothingEnabled = view.blur === true && view.zoom !== view.level;
+      this.context.imageSmoothingEnabled = false;
       this.context.drawImage(
         mosaic.surface,
         x,

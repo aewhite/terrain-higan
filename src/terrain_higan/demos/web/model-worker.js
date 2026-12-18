@@ -18,7 +18,7 @@ importScripts(
     padRegion,
     crop,
     renderRegion,
-    renderingPadding,
+    RENDERING_PADDING,
     summarizeElevations,
   } = TerrainHiGAN;
   class ObsoleteRequest extends Error {}
@@ -78,7 +78,7 @@ importScripts(
         request.assertCurrent();
         reply({ type: "status", message: `Generating z${data.zoom} terrain` });
         const beforeRuns = runtime.metrics.modelRuns;
-        const padding = renderingPadding(data.map, data.blur);
+        const padding = RENDERING_PADDING;
         const region = padRegion(
           { zoom: data.zoom, x: data.x, y: data.y, width: data.width, height: data.height },
           padding,

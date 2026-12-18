@@ -56,8 +56,6 @@ def load_configured_refiner(config, *, device):
     path = config.refiner_path
     zoom = config.refiner_z_level
     kind = "main refiner" if config.uses_main_refiner else "refiner"
-    if config.use_fabdem_references:
-        kind = "fallback refiner"
     if not path.is_file():
         raise FileNotFoundError(
             f"z{config.z_level} requires a trained z{zoom} {kind} at {path}. Train and export it first."

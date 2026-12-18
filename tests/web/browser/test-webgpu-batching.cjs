@@ -185,14 +185,15 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
       });
       await ui.goto(baseUrl + view + "#seed=4829347");
       await ui.waitForFunction(
-        () => /Ready|Error|Model failed/.test(document.getElementById("status").textContent),
+        () =>
+          ["ready", "failed"].includes(document.getElementById("render-indicator").dataset.state),
         {},
         { timeout: 180000 },
       );
       assert.equal(
-        await ui.locator("#status").innerText(),
+        await ui.locator("#render-indicator").getAttribute("title"),
         "Ready",
-        await ui.locator("#status").getAttribute("title"),
+        await ui.locator("#render-indicator").getAttribute("title"),
       );
       const before = await ui.evaluate(() => {
         const prototype =
@@ -212,11 +213,12 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
       await ui.mouse.up();
       await ui.waitForFunction((before) => location.hash !== before, before);
       await ui.waitForFunction(
-        () => /Ready|Error|Model failed/.test(document.getElementById("status").textContent),
+        () =>
+          ["ready", "failed"].includes(document.getElementById("render-indicator").dataset.state),
         {},
         { timeout: 180000 },
       );
-      assert.equal(await ui.locator("#status").innerText(), "Ready");
+      assert.equal(await ui.locator("#render-indicator").getAttribute("title"), "Ready");
       const uploads = await ui.evaluate(() => uploadFrames);
       assert(uploads.length > 0, "navigation exercises replacement uploads");
       assert.equal(new Set(uploads).size, uploads.length, "at most one replacement per frame");

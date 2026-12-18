@@ -21,7 +21,13 @@ const plain = (value) => JSON.parse(JSON.stringify(value));
   assert.throws(() => seeded.parseSeed("invalid"), { name: "SyntaxError" });
   await require("../support/test-blocks.cjs")();
   for (const { region, parent } of fixtures.geometry)
-    assert.deepEqual(plain(api.parentRegion(region)), parent);
+    assert.deepEqual(plain(api.parentRegion(region)), {
+      ...parent,
+      x: parent.x - 1,
+      y: parent.y - 1,
+      width: parent.width + 2,
+      height: parent.height + 2,
+    });
   assert.deepEqual(
     Array.from(api.philox4x32(fixtures.philox.counter, fixtures.philox.key)),
     fixtures.philox.output,
@@ -92,6 +98,7 @@ const plain = (value) => JSON.parse(JSON.stringify(value));
     { values: Float32Array.from([-10000, -1, 0, 9000]), width: 4, height: 1, zoom: 19 },
     "elevation",
     0,
+    { shadows: false },
   );
   assert.deepEqual(Array.from(relief.slice(0, 8)), [0, 25, 115, 255, 173, 224, 255, 255]);
   assert(relief[9] > relief[8] && relief[9] > relief[10]);
@@ -120,23 +127,6 @@ const plain = (value) => JSON.parse(JSON.stringify(value));
     1,
   );
   assert(east[36] > west[36]);
-  assert(
-    api.computeHillshade(
-      Float32Array.from({ length: 64 }, (_, i) => i % 8),
-      8,
-      8,
-      1,
-      "elevation",
-    )[36] <
-      api.computeHillshade(
-        Float32Array.from({ length: 64 }, (_, i) => 7 - (i % 8)),
-        8,
-        8,
-        1,
-        "elevation",
-      )[36],
-    "Elevation follows the published figure's light direction after the row flip",
-  );
   for (const sampleSpacingMeters of [0.5, 512, 524288]) {
     const spacedSlope = api.computeHillshade(
       Float32Array.from({ length: 64 }, (_, index) => (index % 8) * sampleSpacingMeters),
@@ -148,12 +138,12 @@ const plain = (value) => JSON.parse(JSON.stringify(value));
   }
   const slope = Float32Array.from({ length: 64 }, (_, index) => (index % 8) / 8);
   const steepSlope = Float32Array.from(slope, (height) => height * 6);
-  const trueSlopeShade = api.computeHillshade(slope, 8, 8, 1, "elevation");
-  const exaggeratedShade = api.computeHillshade(slope, 8, 8, 1, "elevation", {
+  const trueSlopeShade = api.computeHillshade(slope, 8, 8, 1);
+  const exaggeratedShade = api.computeHillshade(slope, 8, 8, 1, {
     exaggeration: 6,
   });
   assert.notDeepEqual(exaggeratedShade, trueSlopeShade);
-  assert.deepEqual(exaggeratedShade, api.computeHillshade(steepSlope, 8, 8, 1, "elevation"));
+  assert.deepEqual(exaggeratedShade, api.computeHillshade(steepSlope, 8, 8, 1));
   for (const map of ["realistic", "elevation"]) {
     const renderSlope = (zoom) => {
       const spacing = api.metersPerPixel(zoom);
@@ -162,7 +152,14 @@ const plain = (value) => JSON.parse(JSON.stringify(value));
           2000 - ((index % 3) - 1) * 0.25 * spacing - (Math.floor(index / 3) - 1) * 0.125 * spacing,
         ),
       );
-      return api.renderRegion({ values, width: 3, height: 3, zoom }, map, 1);
+      const shaded = api.renderRegion({ values, width: 3, height: 3, zoom }, map, 1);
+      const hillshade = api.computeHillshade(values, 3, 3, spacing).subarray(4, 5);
+      assert.deepEqual(
+        shaded,
+        api.colorizeRelief(values.subarray(4, 5), hillshade, map),
+        `${map} applies the shared hillshade`,
+      );
+      return shaded;
     };
     const reference = renderSlope(19);
     for (const zoom of [9, 10, 15, 20]) {
@@ -195,18 +192,10 @@ const plain = (value) => JSON.parse(JSON.stringify(value));
   assert.deepEqual(plain(api.summarizeElevations(Float32Array.from([0, 1]))), {
     min: 0,
     max: 1,
-    sum: 1,
-    sumSquares: 1,
     count: 2,
   });
-  for (const [map, blur] of [
-    ["realistic", true],
-    ["elevation", true],
-    ["realistic", false],
-    ["elevation", false],
-    ["contour", false],
-  ]) {
-    const padding = api.renderingPadding(map, blur);
+  for (const map of ["realistic", "elevation", "contour"]) {
+    const padding = api.RENDERING_PADDING;
     const size = 2 * padding + 9;
     const zoom = 10;
     const flat = new Float32Array(size ** 2).fill(normalized(100));
@@ -214,7 +203,7 @@ const plain = (value) => JSON.parse(JSON.stringify(value));
     const center = Math.floor(size / 2);
     peak[center * size + center] = normalized(1600);
     const render = (values, width = size) =>
-      api.renderRegion({ values, width, height: size, zoom }, map, padding, { blur });
+      api.renderRegion({ values, width, height: size, zoom }, map, padding, { shadows: true });
     const baseline = render(flat);
     const rendered = render(peak);
     assert.notDeepEqual(rendered, baseline, `${map} preserves an isolated peak`);
@@ -379,21 +368,29 @@ const plain = (value) => JSON.parse(JSON.stringify(value));
     return tile;
   };
   for (const map of ["realistic", "elevation", "contour"]) {
-    const smooth = await renderTile(map, { blur: true });
-    const sharp = await renderTile(map);
-    const exaggerated = await renderTile(map, { exaggeration: 6 });
-    assert.deepEqual(sharp.elevations, smooth.elevations, "blur only affects presentation");
+    const unlit = await renderTile(map, { shadows: false });
+    const unlitExaggerated = await renderTile(map, { shadows: false, exaggeration: 6 });
+    assert.deepEqual(unlit.pixels, unlitExaggerated.pixels, "unlit tiles ignore slope scaling");
+    const shaded = await renderTile(map);
+    const exaggerated = await renderTile(map, { shadows: true, exaggeration: 6 });
     assert.deepEqual(
-      sharp.elevations,
+      unlit.elevations,
       exaggerated.elevations,
-      "exaggeration only affects lighting",
+      "shadows and exaggeration preserve the source terrain",
     );
     if (map === "contour") {
-      assert.deepEqual(sharp.pixels, smooth.pixels);
-      assert.deepEqual(sharp.pixels, exaggerated.pixels);
+      assert.deepEqual(unlit.pixels, exaggerated.pixels);
     } else {
-      assert.notDeepEqual(sharp.pixels, smooth.pixels, `${map} uses unblurred hillshade when off`);
-      assert.notDeepEqual(sharp.pixels, exaggerated.pixels, `${map} uses the selected slope scale`);
+      assert.deepEqual(
+        new Uint8ClampedArray(unlit.pixels),
+        api.colorizeRelief(new Float32Array(unlit.elevations), null, map),
+      );
+      assert.notDeepEqual(unlit.pixels, shaded.pixels, `${map} starts with directional shading`);
+      assert.notDeepEqual(
+        shaded.pixels,
+        exaggerated.pixels,
+        `${map} uses the selected slope scale`,
+      );
     }
   }
 

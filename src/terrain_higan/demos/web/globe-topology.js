@@ -4,6 +4,7 @@ globalThis.TerrainHiGAN ||= {};
   const RADIUS = 6371000;
   const BASE_NSIDE = 16;
   const FACE_COUNT = 6;
+  const MIN_GLOBE_LEVEL = 2; // A root tile spans a face at z2.
   const MAX_GLOBE_LEVEL = TerrainHiGAN.MAX_ZOOM;
   const MIN_ALTITUDE = 2;
   const MAX_ALTITUDE = RADIUS * 5;
@@ -173,6 +174,7 @@ globalThis.TerrainHiGAN ||= {};
       RADIUS,
       BASE_NSIDE,
       FACE_COUNT,
+      MIN_GLOBE_LEVEL,
       MAX_GLOBE_LEVEL,
       MIN_ALTITUDE,
       MAX_ALTITUDE,

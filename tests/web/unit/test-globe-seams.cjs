@@ -375,13 +375,10 @@ const vm = require("node:vm");
   );
   renderer.map = "elevation";
   renderer.exaggeration = 1;
-  const reliefNormal = radial
-    .clone()
-    .addScaledVector(slope, -api.RELIEF_VERTICAL_EXAGGERATION)
-    .normalize();
   assert(
-    renderer.surfaceNormal(...normalSamples).distanceTo(reliefNormal) < 1e-7,
-    "Elevation strengthens slope lighting on true-scale geometry",
+    renderer.surfaceNormal(...normalSamples).distanceTo(radial.clone().sub(slope).normalize()) <
+      1e-7,
+    "Elevation uses the true terrain slope at 1×",
   );
   console.log(
     "Shared vertices across all S2 edges, reversed charts, mixed mesh/model LOD and T-junctions passed",

@@ -85,33 +85,57 @@ Dataset maintenance scripts accept `--base-dir` and share the same dataset root.
 
 ### FABDEM patches
 
-Generate measured terrain patches for one zoom from z11 through z14 at a time:
+Generate measured patches for z11 through z14 together:
 
 ```sh
-python -m terrain_higan.fabdem.process_fabdem --z-level 11 --target-patches 10000 --seed 42
+python -m terrain_higan.fabdem.process_fabdem --replace
 ```
 
 `--source-dir` accepts a FABDEM v1.2 directory containing
 `FABDEM_v1-2_tiles.geojson` and `tiles/`. It defaults to `<data>/fabdem_v12`
 and can also be set with `FABDEM_SOURCE_DIR` in `src/overrides.py`.
 
-The defaults are 30 million 10×10 patches, 2,048×2,048 source maps, and a
-262,144-patch shuffle buffer. Adjust them with `--target-patches`, `--patch-size`,
-`--map-size`, and `--shuffle-buffer-size`. CPU workers default to the available
-physical core count, with `--prefetch-factor 2`. Reduce `--workers` or prefetch
-on memory-constrained machines, or use `--workers 0` for inline processing.
+The defaults are 250,000 shared window draws, a target of 30 million 10×10
+patches per zoom, and 2,048×2,048 source maps. Adjust them with `--windows`,
+`--target-patches`, `--patch-size`, and `--map-size`. The command uses a
+`--memory-gb 24` working budget to estimate room for workers and prefetched
+windows, then uses the fewest equal-sized chunks whose reservoirs fit. CPU
+workers default to the physical core count with `--prefetch-factor 2`.
+Use `--workers 0` for inline processing.
 
 The extractor randomly rotates local equal-area maps at about 32.5 m per source
-pixel, removes all-NoData outer rows and columns, and selects non-overlapping
-patches per map. The shuffle buffer mixes patches across maps before writing.
-Outputs are raw `float32` meters in `zN/PxP/shard-*` under
-`<data>/datasets/fabdem/v1.2` by default. Set `--base-dir` for a separate run.
-Each finished dataset includes `sampling.json` and requires a fresh output
-directory. The default output size is 12 GB per zoom level.
+pixel, removes all-NoData outer rows and columns, and pools each window for
+all four zooms. At z11–z13, a patch with partially observed cells is eligible
+for the existing NoData repair only if at least one cell's observed mean
+elevation is below 50 m. Each chunk balances its full sample across the
+observed 100 m patch-mean elevation bands. A band with too few candidates contributes all it
+has. The other bands split the remaining slots evenly, with uniform sampling
+within each band. The trainer's input shards
+contain raw `float32` meters in `zN/PxP/shard-*`. Patches are shuffled in
+memory and written once, and the shard names interleave chunks in read order.
+A full dataset is 12 GB per zoom. If a chunk yields too few candidates, the
+command reports the shortfall and stores the available patches.
 
-TensorBoard records patch counts and terrain previews under
-`<runs>/fabdem_patches/zN/<run-id>` by default. Use `--runs-dir` to change the
-log root. The command prints the run directory and saves it in `sampling.json`.
+The default output is `<data>/datasets/fabdem/v1.2`. With `--replace`,
+the processor builds all four levels in a sibling directory, then publishes
+them at the original path and saves the previous dataset as a
+`v1.2.previous-*` sibling. It preserves other patch sizes at the original path.
+Allow 48 GB of free space for the new shards during the build, and finish any
+training using this dataset before the final switch.
+
+Rerun with the same sampling settings, destination, and `--replace` flag to
+resume from the last committed chunk. The command reports an already completed
+run for the same settings. Use a different seed for a new sample, or set
+`--base-dir` to build a separate dataset.
+Each zoom's `sampling.json` records totals, retained counts by band, and the
+pre-sampling pixel extrema for each patch-mean band. Training uses these
+extrema for FABDEM calibration and scans the eligible ETOPO shards as before. If the configured
+FABDEM minimum mean falls inside a band, calibration uses retained patches
+for that partial band. `sampling-progress.json` checkpoints counts and
+extrema after each chunk.
+
+TensorBoard records counts and terrain previews under
+`<runs>/fabdem_patches/z11-z14_<run-id>`. Use `--runs-dir` to change the log root.
 
 ### Training
 
@@ -128,18 +152,20 @@ Upscaler training exposes `--input-maps-per-batch`, `--patches-per-batch`,
 `--input-map-loading-workers`, `--input-map-generation-batch-size`, `--num-steps`,
 and profiling options. Map batch counts must satisfy config
 divisibility constraints. `--input-maps-per-batch` controls predecessor-map candidate counts (default 16,384). `--patches-per-batch` selects
-512 input maps by default and produces one generated patch per map; it must
-not exceed the candidate count. Defaults are two loading workers and separate
+up to 512 input maps for training by default and produces one generated patch per map.
+It must fit within the candidate count. Defaults are two loading workers and separate
 post-training map-generation batches of 512; smaller GPUs may require smaller values.
 At z1–z10, training selects references from ETOPO shards using the matching
-zN patch-mean PDF. Critic interpolation is off by default at all map upscaler
-zooms. If enabled at z1–z10, it uses the matching stochastic refiner checkpoint
+zN patch-mean PDF. Critic interpolation is off by default at z1–z10. If enabled
+there, it uses the matching stochastic refiner checkpoint
 by default. Real rotations and
 reflections default to off in all model groups; use `--augment-real-patches`
 to enable them.
-At z11–z14, training and calibration match measured FABDEM patches to generated
-parent crops by mean elevation. The frozen z10 refiner supplies references for
-unmatched crops. At z15–z20, training and calibration use the main z14 refiner.
+At z11–z20, training and calibration draw up to twice the target batch size in
+parent crops, match measured FABDEM first and z10 ETOPO second, then retain
+equal counts from each source. FABDEM comes from the target zoom through z14,
+then uses z14 shards with the same mean and range adjustment as ETOPO. Critic
+interpolation defaults to weight 1.0 with measured references.
 See the [upscaler README](../src/terrain_higan/projects/zn_map_upscaler/README.md)
 for artifact overrides and objectives. Analysis and map generation also expose
 batch-size and device options.

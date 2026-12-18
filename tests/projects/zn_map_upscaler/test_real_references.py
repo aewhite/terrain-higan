@@ -338,12 +338,17 @@ def test_elevation_histograms_use_identical_population_counts():
 def test_artifact_dataset_and_critic_selection_follow_target_level(tmp_path, z_level):
     config = ZnUpscalerConfig(z_level=z_level, model_dir=tmp_path / "models/zn_map_upscaler", analysis_dir=tmp_path)
     assert config.patch_mean_pdf_path == tmp_path / f"z{z_level}" / "patch_mean_pdf.pt"
-    refiner_zoom = 10 if 11 <= z_level <= 14 else min(z_level, 14)
-    assert config.refiner_z_level == refiner_zoom
-    assert config.refiner_path == tmp_path / f"models/stochastic_patch_refiner/z{refiner_zoom}/latest/generator.pt"
-    assert config.uses_main_refiner == (z_level >= 15)
-    assert config.use_fabdem_references == (11 <= z_level <= 14)
-    assert config.critic_interpolation_loss_weight == 0
+    if z_level >= 11:
+        assert config.refiner_path is None
+        assert config.fabdem_reference_z_level == min(z_level, 14)
+        assert config.uses_coarser_fabdem_references == (z_level > 14)
+    else:
+        refiner_zoom = min(z_level, 14)
+        assert config.refiner_z_level == refiner_zoom
+        assert config.refiner_path == tmp_path / f"models/stochastic_patch_refiner/z{refiner_zoom}/latest/generator.pt"
+    assert not config.uses_main_refiner
+    assert config.use_fabdem_references == (z_level >= 11)
+    assert (config.critic_interpolation_loss_weight > 0) == config.use_fabdem_references
     assert config.critic_layer_specs == CRITIC_LAYER_SPECS_BY_PATCH_SIZE[config.patch_size]
 
 
@@ -565,16 +570,16 @@ def test_refiner_interpolation_preserves_block_means_and_trains_only_neighbor_sc
     refine_frozen.assert_called_once()
     if score_case == "no_eligible":
         score_patch.assert_called_once()
-        torch.testing.assert_close(changes.refiner, fake.new_tensor([0., -1., 0.]))
+        torch.testing.assert_close(changes.target, fake.new_tensor([0., -1., 0.]))
         assert changes.toward.numel() == changes.away.numel() == 0
         assert loss.item() == 0 and not loss.requires_grad
         return
     assert score_patch.call_count == 2
-    torch.testing.assert_close(changes.refiner, fake.new_tensor([1., -1., 0.]))
+    torch.testing.assert_close(changes.target, fake.new_tensor([1., -1., 0.]))
     toward, away = (2., -1.) if score_case == "satisfied" else (-1., 2.)
     torch.testing.assert_close(changes.toward, fake.new_tensor([toward]))
     torch.testing.assert_close(changes.away, fake.new_tensor([away]))
-    assert all(not delta.requires_grad for delta in (changes.refiner, changes.toward, changes.away))
+    assert all(not delta.requires_grad for delta in (changes.target, changes.toward, changes.away))
     violated = score_case == "violation"
     torch.testing.assert_close(loss, fake.new_tensor(1.5 if violated else 0.))
     loss.backward()
@@ -631,7 +636,7 @@ def test_cli_rejects_a_high_zoom_refiner_override(capsys):
     from terrain_higan.projects.zn_map_upscaler import train
 
     with patch.object(train, "train_zn_map_upscaler") as launch, pytest.raises(SystemExit) as error:
-        train.main(["--z-level", "15", "--refiner-path", "models/alternate.pt"])
+        train.main(["--z-level", "15", "--no-fabdem-references", "--refiner-path", "models/alternate.pt"])
     assert error.value.code == 2
     assert "z15 requires the z14 main refiner" in capsys.readouterr().err
     launch.assert_not_called()
@@ -755,7 +760,7 @@ def test_high_zoom_uses_unblurred_refiner_references_and_logs_both_spectra(
     assert "loss/critic_interpolation" in scalars
     changes = batches[0].interpolation_score_changes
     assert scalars["critic_interpolation/eligible_fraction"] == changes.toward.numel() / config.patches_per_batch
-    for name, values in (("refiner", changes.refiner), ("toward", changes.toward), ("away", changes.away)):
+    for name, values in (("refiner", changes.target), ("toward", changes.toward), ("away", changes.away)):
         tag = f"critic_interpolation/{name}_delta"
         if values.numel():
             histogram = events.Histograms(tag)[0].histogram_value
@@ -793,5 +798,5 @@ def test_high_zoom_cli_launches_training(z_level, num_steps):
         z_level=z_level, num_steps=num_steps, minimum_steps=0,
     )
     assert config.z_level == z_level
-    assert config.use_fabdem_references == (z_level == 11)
+    assert config.use_fabdem_references
     assert (config.num_steps, config.minimum_steps) == (expected.num_steps, expected.minimum_steps)

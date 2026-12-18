@@ -66,6 +66,23 @@ const vm = require("node:vm");
   assert.equal(previewStates.at(-1).ready, false, "preview completion does not imply full detail");
   assert(previewController.active.depth > 0, "refinement starts automatically");
   assert(previewController.patches.every((patch) => patch.source.depth === 0));
+  const uncappedRequest = previewController.active;
+  previewController.setMaxModel(2);
+  previewController.receive({
+    ...uncappedRequest,
+    type: "tile",
+    level: uncappedRequest.depth + 2,
+  });
+  assert(
+    !previewController.tiles.has(uncappedRequest.key),
+    "a late reply cannot restore finer terrain",
+  );
+  previewController.update();
+  assert.equal(previewStates.at(-1).targetLevel, 2);
+  assert.equal(previewStates.at(-1).loaded, previewStates.at(-1).total);
+  previewController.setMaxModel(api.MAX_ZOOM);
+  previewController.update();
+  assert(previewController.active.depth > 0, "raising the cap resumes refinement");
   const rootRequests = previewRequests.filter((request) => request.depth === 0).length;
   while (previewController.active) {
     reply();
@@ -75,7 +92,8 @@ const vm = require("node:vm");
   previewRenderer.meshPending = true;
   previewController.update();
   assert.equal(previewStates.at(-1).ready, false, "inference completion still waits for meshes");
-  assert.equal(previewStates.at(-1).pending, 1);
+  assert.equal(previewStates.at(-1).preparing, true);
+  assert.equal(previewStates.at(-1).loaded, previewStates.at(-1).total);
   previewRenderer.patchTiles = new Map();
   previewController.update();
   assert.equal(
@@ -114,38 +132,43 @@ const vm = require("node:vm");
   assert(previewController.patches.every((patch) => previewController.tiles.has(patch.source.key)));
   previewController.reset("2");
   assert.equal(previewStates.at(-1).previewReady, false, "a new seed resets preview coverage");
-  for (const [samplePixels, expectedDepth] of [
-    [1.01, 0],
-    [1.4, 0],
-    [1.5, 0],
-    [1.5001, 1],
-    [2.5, 1],
-    [3.01, 2],
-  ]) {
-    const selectionRenderer = {
-      camera: { position: {} },
-      bounds: (tile) => ({ ...tile, center: { distanceTo: () => 0 } }),
-      visible: (bounds) => bounds.face === 0,
-      span: (bounds) => (64 * samplePixels) / 2 ** bounds.depth,
-      prepareView() {},
-      show() {},
-    };
-    const selectionController = new globe.GlobeTileController(
-      selectionRenderer,
-      () => {},
-      () => {},
-    );
-    selectionController.reset("1");
-    const leaves = selectionController.selection.leaves.filter((node) =>
-      selectionRenderer.visible(node.bounds),
-    );
-    assert.equal(leaves.length, 4 ** expectedDepth);
-    assert(
-      leaves.every((node) => node.depth === expectedDepth),
-      "only refine model samples exceeding 1.5 physical pixels",
-    );
-    assert(leaves.every((node) => selectionRenderer.span(node.bounds) / 64 <= 1.5));
+  const previousMobile = api.mobileView;
+  for (const mobile of [false, true]) {
+    api.mobileView = mobile;
+    for (const [samplePixels, expectedDepth] of [
+      [0.75, 0],
+      [1, 0],
+      [1.01, 1],
+      [1.5, 1],
+      [2, 1],
+      [2.01, 2],
+    ]) {
+      const selectionRenderer = {
+        camera: { position: {} },
+        bounds: (tile) => ({ ...tile, center: { distanceTo: () => 0 } }),
+        visible: (bounds) => bounds.face === 0,
+        span: (bounds) => (64 * samplePixels) / 2 ** bounds.depth,
+        prepareView() {},
+        show() {},
+      };
+      const selectionController = new globe.GlobeTileController(
+        selectionRenderer,
+        () => {},
+        () => {},
+      );
+      selectionController.reset("1");
+      const leaves = selectionController.selection.leaves.filter((node) =>
+        selectionRenderer.visible(node.bounds),
+      );
+      assert.equal(leaves.length, 4 ** expectedDepth);
+      assert(
+        leaves.every((node) => node.depth === expectedDepth),
+        "refine terrain when a model sample spans more than one physical pixel",
+      );
+      assert(leaves.every((node) => selectionRenderer.span(node.bounds) / 64 <= 1));
+    }
   }
+  api.mobileView = previousMobile;
   const renderer = Object.create(globe.GlobeRenderer.prototype);
   // These geometry assertions inspect completed scenes; the budgeted path is
   // exercised separately below with a deterministic clock.
@@ -166,6 +189,7 @@ const vm = require("node:vm");
     tiles: new Set(),
     terrainTiles: [],
     map: "realistic",
+    shadows: true,
     exaggeration: 1,
     onChange() {},
     updateStars() {},
@@ -279,6 +303,13 @@ const vm = require("node:vm");
       250,
     "fine geometry remains camera-local while coarse geometry closes the sphere",
   );
+  for (const patch of renderer.patchTiles.values()) {
+    assert.equal(
+      patch.mesh.material.map.magFilter,
+      THREE.NearestFilter,
+      "magnified globe tiles preserve individual texture samples",
+    );
+  }
   for (let row = 0; row < 7; row++)
     for (let column = 0; column < 9; column++) {
       const horizontal = ((column + 0.5) * 320) / 9,
@@ -432,6 +463,7 @@ const vm = require("node:vm");
   const basePatches = [{ ...source, source }];
   renderer.show([source], basePatches, Infinity);
   const original = renderer.patchTiles.get(source.key);
+  assert(original.mesh.material.isMeshLambertMaterial, "enabled shadows use lit terrain");
   let originalDisposed = 0;
   original.mesh.geometry.addEventListener("dispose", () => originalDisposed++);
   const refined = [];
@@ -510,6 +542,20 @@ const vm = require("node:vm");
   assert(!renderer.usesTile(replacement));
   renderer.dispose(source);
   renderer.dispose(replacement);
+  renderer.restyle([source], "realistic", 1, false);
+  renderer.show([source], basePatches, Infinity);
+  assert(renderer.patchTiles.get(source.key).mesh.material.isMeshBasicMaterial);
+  renderer.restyle([source], "realistic", 1, true);
+  renderer.show([source], basePatches, Infinity);
+  assert(renderer.patchTiles.get(source.key).mesh.material.isMeshLambertMaterial);
+  renderer.draw();
+  const terrainSun = renderer.sun.position.clone();
+  renderer.restyle([source], "elevation", 1);
+  renderer.show([source], basePatches, Infinity);
+  renderer.draw();
+  assert(renderer.sun.position.equals(terrainSun), "palette changes keep the same sun direction");
+  renderer.clearPatches();
+  renderer.dispose(source);
   console.log(
     "Camera-local refinement, budgeted stitching/meshes, atomic swaps, cancellation/cleanup, mesh reuse, idle rendering and texture lifetime passed",
   );

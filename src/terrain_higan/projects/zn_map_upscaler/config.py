@@ -20,7 +20,8 @@ Z0_MINIMUM_NOISE_SIZE = 48
 MODEL_FILENAME = "upscaler.safetensors"
 PT2_FILENAME = "upscaler.pt2"
 ONNX_FILENAME = "upscaler.onnx"
-FABDEM_UPSCALER_LEVELS = range(MAX_ETOPO_PATCH_Z_LEVEL + 1, MAX_MAIN_REFINER_Z_LEVEL + 1)
+MAX_FABDEM_PATCH_Z_LEVEL = 14
+DEFAULT_MEASURED_INTERPOLATION_LOSS_WEIGHT = 1.0
 
 
 def default_run_dir(level_name: str) -> Path:
@@ -71,12 +72,15 @@ class ZnUpscalerConfig:
     generator_parent_mean_loss_weight: float = 0.10
     critic_center_loss_weight: float = 1.0
     critic_l1_loss_weight: float = 0.01
-    critic_interpolation_loss_weight: float = 0.0
+    critic_interpolation_loss_weight: float | None = None
     augment_real_patches: bool = False
     base_dir: Path = DEFAULT_ETOPO_BASE_DIR
     fabdem_base_dir: Path = DEFAULT_FABDEM_BASE_DIR
     use_fabdem_references: bool | None = None
-    fabdem_elevation_band_m: float = 50.0
+    reference_mean_tolerance_m: float = 50.0
+    reference_match_temperature_m: float = 5.0
+    fabdem_min_mean_m: float = -500.0
+    etopo_max_mean_m: float = 100.0
     refiner_path: Path | None = None
     patch_mean_pdf_path: Path | None = None
     inverse_pdf_weight_central_fraction: float = 0.95
@@ -104,23 +108,28 @@ class ZnUpscalerConfig:
         if not 1 <= self.z_level <= len(Z_LEVEL_CONFIGS):
             raise ValueError(f"z_level must be in 1..{len(Z_LEVEL_CONFIGS)}, got {self.z_level}")
         if self.use_fabdem_references is None:
-            object.__setattr__(self, "use_fabdem_references", self.z_level in FABDEM_UPSCALER_LEVELS)
-        if self.use_fabdem_references and self.z_level not in FABDEM_UPSCALER_LEVELS:
-            raise ValueError("FABDEM references are available for z11–z14 map upscalers")
+            object.__setattr__(self, "use_fabdem_references", self.z_level > MAX_ETOPO_PATCH_Z_LEVEL)
+        if self.use_fabdem_references and self.z_level <= MAX_ETOPO_PATCH_Z_LEVEL:
+            raise ValueError("FABDEM references are available for z11–z20 map upscalers")
+        if self.critic_interpolation_loss_weight is None:
+            weight = DEFAULT_MEASURED_INTERPOLATION_LOSS_WEIGHT if self.use_fabdem_references else 0.0
+            object.__setattr__(self, "critic_interpolation_loss_weight", weight)
         if self.use_fabdem_references:
-            if self.critic_interpolation_loss_weight:
-                raise ValueError("FABDEM reference training requires critic interpolation weight zero")
-            if not math.isfinite(self.fabdem_elevation_band_m) or self.fabdem_elevation_band_m <= 0:
-                raise ValueError("FABDEM elevation band width must be positive and finite")
+            if not math.isfinite(self.reference_mean_tolerance_m) or self.reference_mean_tolerance_m <= 0:
+                raise ValueError("Reference mean tolerance must be positive and finite")
+            if not math.isfinite(self.reference_match_temperature_m) or self.reference_match_temperature_m < 0:
+                raise ValueError("Reference match temperature must be nonnegative and finite")
+            if not all(map(math.isfinite, (self.fabdem_min_mean_m, self.etopo_max_mean_m))):
+                raise ValueError("FABDEM and ETOPO elevation limits must be finite")
         default_refiner_path = (
             self.model_dir.parent / "stochastic_patch_refiner" / f"z{self.refiner_z_level}" / "latest/generator.pt"
         )
         if self.uses_main_refiner and self.refiner_path not in (None, default_refiner_path):
             raise ValueError(f"z{self.z_level} requires the z{self.refiner_z_level} main refiner at "
                              f"{default_refiner_path}. Refiner path overrides are available at z1–z10.")
-        if self.use_fabdem_references and self.refiner_path not in (None, default_refiner_path):
-            raise ValueError(f"z{self.z_level} requires the z10 fallback refiner at {default_refiner_path}")
-        if self.refiner_path is None:
+        if self.use_fabdem_references and self.refiner_path is not None:
+            raise ValueError(f"z{self.z_level} FABDEM and ETOPO references do not use a refiner")
+        if self.refiner_path is None and not self.use_fabdem_references:
             object.__setattr__(self, "refiner_path", default_refiner_path)
         if min(self.generator_hyperplane_loss_weight, self.generator_parent_mean_loss_weight,
                self.critic_center_loss_weight, self.critic_l1_loss_weight) < 0:
@@ -165,7 +174,15 @@ class ZnUpscalerConfig:
             )
         if not 0 < self.patches_per_batch <= self.input_maps_per_batch:
             raise ValueError("patches_per_batch must be positive and no greater than input_maps_per_batch")
+        if self.use_fabdem_references and self.patches_per_batch < 2:
+            raise ValueError("Measured reference batches require patches_per_batch >= 2")
         object.__setattr__(self, "run_dir", default_run_dir(self.level_name))
+
+    @property
+    def reference_parent_candidates_per_batch(self) -> int:
+        if self.use_fabdem_references:
+            return min(2 * self.patches_per_batch, self.input_maps_per_batch)
+        return self.patches_per_batch
 
     @property
     def profile_total_steps(self) -> int:
@@ -180,13 +197,19 @@ class ZnUpscalerConfig:
         return PATCH_SIZES[self.z_level]
 
     @property
+    def fabdem_reference_z_level(self) -> int:
+        return min(self.z_level, MAX_FABDEM_PATCH_Z_LEVEL)
+
+    @property
+    def uses_coarser_fabdem_references(self) -> bool:
+        return self.use_fabdem_references and self.fabdem_reference_z_level < self.z_level
+
+    @property
     def uses_main_refiner(self) -> bool:
         return self.z_level > MAX_ETOPO_PATCH_Z_LEVEL and not self.use_fabdem_references
 
     @property
     def refiner_z_level(self) -> int:
-        if self.use_fabdem_references:
-            return MAX_ETOPO_PATCH_Z_LEVEL
         return min(self.z_level, MAX_MAIN_REFINER_Z_LEVEL)
 
     @property

@@ -7,8 +7,8 @@ and shared z0 stats first. The zoom determines the reference source.
 | Target zoom | Reference patches and calibration |
 |---|---|
 | z1–z10 | ETOPO shards at the target zoom. Prepare that zoom's patch-mean PDF. |
-| z11–z14 | Measured FABDEM patches matched by mean elevation, with frozen z10 refiner targets for unmatched parent crops. |
-| z15–z20 | Frozen z14 main refiner, applied to predecessor-map crops. |
+| z11–z14 | Same-zoom FABDEM first, then adjusted z10 ETOPO. |
+| z15–z20 | Adjusted z14 FABDEM first, then adjusted z10 ETOPO. |
 
 Map and model artifacts for z11–z20 use the names `z11s` through `z20s`.
 
@@ -16,21 +16,50 @@ Map and model artifacts for z11–z20 use the names `z11s` through `z20s`.
 python -m terrain_higan.projects.zn_map_upscaler.train --z-level 1 --device cuda:0
 ```
 
-For z11–z14, prepare the FABDEM shards at the target zoom and export the z10
-ETOPO patch refiner to its canonical checkpoint path. Use `--fabdem-base-dir`
-to override the shard root. At each step, CUDA matches the selected 5×5 parent
-crops to distinct 10×10 FABDEM candidates within elevation bands. The bands
-are centered on multiples of `--fabdem-elevation-band-m` (50 m by default).
-The z10 refiner fills each remaining slot using its actual parent crop.
-Use `--no-fabdem-references` at z11–z14 to train against the main refiner for
-comparison. The mixed reference path uses critic interpolation weight zero.
+For z11–z20, prepare 10×10 FABDEM shards at the target zoom through z14 and
+reuse z14 shards for higher zooms. Use 10×10 ETOPO shards at z10 throughout.
+Use `--fabdem-base-dir` and `--base-dir` to override the shard
+roots. The trainer keeps the inverse-PDF selection of 6×6 input crops and
+draws an aligned 5×5 parent crop from each selected input. It draws up to twice
+`--patches-per-batch` from the predecessor-map candidate pool, giving 1,024
+parents to match at the default batch size.
+
+CUDA matches the 5×5 parents against 2×2-average-pooled reference candidates.
+It matches FABDEM first and then uses z10 ETOPO for the remaining parents.
+Each candidate can be selected once per step. A pair's mean elevations must
+be within `--reference-mean-tolerance-m` (50 m by default). Both means must
+be at or above `--fabdem-min-mean-m` (−500 m) for FABDEM, or at or below
+`--etopo-max-mean-m` (+100 m) for ETOPO.
+
+Within those limits, each pass subtracts the 5×5 mean from each patch and
+ranks candidates by distance across all 25 aligned cells. Initial references
+are sampled from the eight closest candidates, with weights that decay
+exponentially with 5×5 RMSE. The `--reference-match-temperature-m` option
+controls that decay and defaults to 5 m. A value of zero restores best-match
+selection. The assignment keeps wider fallback lists and can reassign a
+candidate to retain maximum coverage. The critic interpolation lookup ranks
+by distance directly. Optional rotations and reflections are applied before
+ranking so the matched orientation is used in training.
+
+The trainer adjusts each selected 10×10 ETOPO patch, and each selected FABDEM
+patch at z15–z20, using the paired 5×5 statistics. It shifts the patch to the
+parent's mean and shrinks its contrast around that mean when the pooled range
+exceeds the parent's range. The matcher applies the same range cap when scoring
+centered candidates.
+The trainer randomly retains up to half of `--patches-per-batch` from each
+source along with the corresponding generator crops. When a source has fewer
+matches, the other source is trimmed to the same count. A batch with zero
+matches from either source skips the optimizer update. Use `--no-fabdem-references`
+at z11–z20 to train against the main refiner for comparison.
 
 `<analysis-dir>/zN/fabdem_coverage/<run>/` contains common-grid patch-mean PDFs,
-counts of FABDEM matches and refiner fallbacks, and a coverage plot. The plot
+counts of matched and retained pairs by source, counts of unmatched parents, and a coverage plot. The plot
 compares the z10 baseline, the immediate predecessor, the selected parent
-population, and the FABDEM candidates. It also shows matched parent standard
-deviation by elevation band. TensorBoard logs the FABDEM share for each
-logged training batch.
+population, and candidates from both sources. It also shows the standard
+deviations of retained FABDEM pairs by elevation band. TensorBoard logs source
+fractions before trimming and matched and retained counts for each source.
+The `references/` and `critic_interpolation/` range-scale histograms show the
+contrast multipliers by source for retained training pairs and matched endpoints.
 
 Upscaler checkpoints use safetensors with an ordered list of PyTorch layers in
 their JSON metadata. Training previews and standalone inference rebuild the
@@ -69,25 +98,31 @@ cardinal features require newly trained upscaler weights.
 Training loads `<data>/stats/zN/calibration.json`. At z1–z10, a missing file,
 residual geometric mean, or either cardinal difference asinh divisor triggers a fit
 from the level's ETOPO shards.
-At z11–z14 with FABDEM references, training fits calibration with the same
-sampler it uses for training. At z15–z20, training fits calibration from
-unblurred main refiner outputs sampled from the current predecessor maps.
+At z11–z20 with measured references, training fits calibration with the same
+balanced sampler it uses for training. The absolute elevation clip uses pixel
+extrema from eligible FABDEM candidates recorded before reservoir sampling and
+eligible z10 ETOPO shards. The FABDEM source zoom is capped at z14 for both
+matching and calibration. A FABDEM mean limit inside a 100 m band uses retained
+patches for that band. Older FABDEM datasets use a shard scan.
+Residual calibration uses the references produced by the
+training sampler. The measured elevation extrema are saved in
+`patch_calibration.ranges.elevation` in the run's `training_config.json`.
 The upscaler feature transform is `asinh(difference / cardinal_difference_asinh_divisor)`
 in shared z0-normalized elevation units. It preserves the sign and compresses
 large differences logarithmically. Calibration 2×2-average-pools up to 32,768
 unjittered target patches, interpolates 2×, and fits the divisor for unit
 population standard deviation over the valid horizontal and vertical edges,
 including zeros. Each edge contributes two opposite signed differences.
-For mixed FABDEM training, the cardinal fit uses the sampled generated parent
+For mixed FABDEM and ETOPO training, the cardinal fit uses the sampled generated parent
 crops directly. The checkpoint embeds the divisor for inference and exports.
 
 The trainer rebuilds the input-map PDF from the predecessor pool, samples metric
 crops with their convolution context, and performs the existing capped inverse-PDF
-selection. Defaults remain 16,384 candidate maps and 512 selected maps per step.
+selection. Defaults are 16,384 candidate maps and a target of 512 training pairs per step.
 For z1–z10, training independently loads 16,384 ETOPO patch candidates and
 selects 512 using the patch-mean PDF and the same capped inverse-density policy. Both populations
-always have the same count. `--input-maps-per-batch` controls both candidate pools;
-`--patches-per-batch` controls selected patches per population.
+always have the same count. `--input-maps-per-batch` caps each candidate pool.
+`--patches-per-batch` controls the target number of training pairs.
 
 Use `--analysis-dir` to override the stats root. By default, calibration and
 PDFs live under `<data>/stats/zN/`. At z1–z10, use `--base-dir` to override the
@@ -113,17 +148,25 @@ residuals using `sinh(raw / vs) / vh` from the regular residual fit. Its
 objective combines adversarial ELU, sorted hyperplane MSE, and the aligned
 parent-mean loss.
 
-Critic interpolation defaults to a weight of zero at every zoom. Set
-`--critic-interpolation-loss-weight` to a positive value to enable it. At
-z1–z10, interpolation uses the matching stochastic patch refiner by default.
+Critic interpolation defaults to 1.0 with measured references at z11–z20 and
+zero otherwise. Set `--critic-interpolation-loss-weight` to override it.
+Measured interpolation matches each pooled generated patch against the same
+FABDEM and ETOPO candidate pools using the existing elevation filters and
+matching order. Both selected 10×10 endpoints are shifted to the generated
+patch mean. ETOPO keeps its 5×5 range cap at every measured zoom, and FABDEM
+uses it at z15–z20. Candidate assignments are
+unique within each lookup. A generated patch without an endpoint contributes
+only to the regular objective.
+
+When enabled in the other reference modes, interpolation uses the configured stochastic patch refiner.
 The refiner takes the 2×2-pooled generated patch and returns a refinement with the
 same block means. Its nine noise channels reuse the upscaler's noise from the
 same forward pass. The four patch-aligned values occupy the corners of each
 3×3 noise group, and distinct values from the surrounding noise fill the other
-five positions. For each refinement that scores above its generated patch,
+five positions. For each endpoint that scores above its generated patch,
 the critic scores two points in linear elevation space, mirrored around the
-generated patch on the line toward the refinement. The loss raises scores
-below the generated score toward the refinement and lowers scores above it
+generated patch on the line toward the endpoint. The loss raises scores
+below the generated score toward the endpoint and lowers scores above it
 in the opposite direction. The endpoint scores select eligible pairs, and
 the detached generated score sets the threshold. Only the mirrored samples
 supply gradients for this term.
@@ -131,21 +174,22 @@ Scores are averaged across each patch's critic outputs. TensorBoard logs the
 unweighted loss under `loss/critic_interpolation`.
 
 At each scalar logging step, TensorBoard records signed score changes relative
-to the generated patch under `critic_interpolation/`. The `refiner_delta`
-histogram includes every generated patch. The `toward_delta` and `away_delta`
-histograms include the mirrored points for patches with a higher-scoring
-refiner endpoint. The `eligible_fraction` scalar tracks how often that
-happens. Negative toward changes and positive away changes contribute to the
+to the generated patch under `critic_interpolation/`. The `target_delta`
+histogram covers matched measured endpoints, and `refiner_delta` covers
+refiner endpoints. The `toward_delta` and `away_delta` histograms include
+mirrored points for higher-scoring endpoints. The `matched_fraction` reports
+measured matches, and `eligible_fraction` reports how many generated patches
+have a higher-scoring endpoint. Negative toward changes and positive away changes contribute to the
 loss. A large change in the expected direction appears in the histogram even
 when it contributes zero to the loss.
 
-The refiner checkpoint defaults to
+With `--no-fabdem-references`, the main refiner checkpoint defaults to
 `<models>/stochastic_patch_refiner/zN/latest/generator.pt` through z14 and
 to `z14/latest/generator.pt` under the same root at z15–z20. Train and export
 each required main refiner with `stochastic_patch_refiner.train --source main`
-before starting the corresponding upscaler. Training at z11–z20 requires that
-main refiner even when interpolation is disabled, and fails before calibration
-if the checkpoint is missing. The `--refiner-path` option applies to the
+before starting the corresponding upscaler. This mode uses unblurred refiner
+outputs for calibration and requires the checkpoint whenever it supplies
+training references. The `--refiner-path` option applies to the
 interpolation refiner at z1–z10.
 
 Early stopping compares each completed loss window with the best
@@ -167,11 +211,10 @@ records the export step and the selected batch's parent-mean MSE when available.
 
 ## References and diagnostics at z11–z20
 
-The frozen main refiner turns one 5×5 crop from each selected predecessor map
-into a 10×10 real reference. The generator's patch comes from the same parent
-location. Real rotations and reflections follow `--augment-real-patches`,
-which defaults to off. Training and calibration both use unblurred refiner outputs.
-These levels use the shared critic, hyperplane, and parent-mean losses.
+The generator's 10×10 patch comes from the same parent location used to choose
+a measured reference or to generate a reference with the frozen main refiner.
+Real rotations and reflections follow `--augment-real-patches`, which defaults
+to off. These levels use the shared critic, hyperplane, and parent-mean losses.
 
 At each scalar logging step, TensorBoard reports all 99 non-DC DCT coefficients
 for each population under `dct/real/r#_c#` and `dct/generated/r#_c#`. Each scalar
@@ -205,6 +248,10 @@ histograms under `probes/<index>/real` and `probes/<index>/generated`.
 The real and generated cardinal patch previews show elevation in red and pair
 the north/south or east/west critic inputs in green and blue. All cardinal
 previews map calibrated differences from −1 to +1 onto the same color range.
+Mixed measured-reference runs also log `images/real_patches_fabdem` and
+`images/real_patches_etopo` with their own `_cardinal_north_south` and
+`_cardinal_east_west` grids. The ETOPO previews show the range-adjusted patches
+seen by the critic.
 The `normalization/real_mean` and `normalization/real_std` scalars summarize
 the four calibrated difference channels. Critic-extreme
 previews and output-parent drift diagnostics remain available. The former

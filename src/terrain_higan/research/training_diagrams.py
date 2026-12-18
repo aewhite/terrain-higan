@@ -34,7 +34,7 @@ GROUP_LABELS = {
     "generator_z0": "z0 generator",
     "upscalers": "Map upscalers",
     "upscalers_interpolation": "Map upscalers",
-    "fabdem_upscalers": "Map upscalers with mixed FABDEM references",
+    "fabdem_upscalers": "Map upscalers with FABDEM and ETOPO references",
     "main_refiner_upscalers": "Map upscalers with main refiner references",
     "etopo_refiners": "ETOPO patch refiners",
     "fabdem_refiners": "FABDEM patch refiners",
@@ -171,7 +171,6 @@ def _critic_label(cfg):
 
 def _upscaler_flow(diagram, cfg):
     source_maps = _input_with_prefix(diagram, "maps_")
-    refiner = _input_with_prefix(diagram, "main_refiner_" if cfg.uses_main_refiner else "etopo_refiner_")
     diagram.box("parents", "Crop predecessor maps in z0 units\nSelect by fitted parent-mean PDF")
     diagram.box("generator", "2× bilinear baseline, calibrated cardinal differences and noise\n"
                              "Convolutions predict a calibrated sinh residual", "model")
@@ -182,24 +181,36 @@ def _upscaler_flow(diagram, cfg):
     diagram.box("critic_loss", _critic_label(cfg), "loss")
     diagram.box("output", f"Export upscaler weights and graphs\nMaterialize maps/{cfg.level_name}", "artifact")
     diagram.connect(source_maps, "parents")
-    diagram.connect("parents", "generator")
     diagram.connect("generator", "comparison", "Generated")
     if cfg.use_fabdem_references:
+        fabdem = _input_with_prefix(diagram, "fabdem_data_")
+        etopo = _input_with_prefix(diagram, "etopo_data_")
         diagram.connect("parents", "reference", "Parent crop means")
-        diagram.connect(_input_with_prefix(diagram, "fabdem_data_"), "reference", "Match elevation bands")
-        diagram.connect(refiner, "reference", "Refine unmatched parents")
-    elif cfg.uses_main_refiner:
-        diagram.connect("parents", "reference", "Parent crops")
-        diagram.connect(refiner, "reference", "Frozen refinement")
+        fabdem_match = ("Cap range and match first" if cfg.uses_coarser_fabdem_references
+                        else "Match first by pooled elevation distance")
+        diagram.connect(fabdem, "reference", fabdem_match)
+        diagram.connect(etopo, "reference", "Cap range and match remaining parents")
+        diagram.connect("reference", "generator", "Retain matched parent crops")
+        capped_sources = "both source ranges" if cfg.uses_coarser_fabdem_references else "ETOPO range"
+        diagram.box("interpolation", f"Match pooled generated patches\nAlign means and cap {capped_sources}")
+        diagram.connect("generator", "interpolation", "Generated patches")
+        diagram.connect(fabdem, "interpolation")
+        diagram.connect(etopo, "interpolation")
+        diagram.connect("interpolation", "critic_loss", "Mirrored interpolation samples")
     else:
-        diagram.connect(_input_with_prefix(diagram, "etopo_data_"), "reference")
-        diagram.connect(_input_with_prefix(diagram, "etopo_pdf_"), "reference", "Mean-PDF selection")
-        diagram.connect("normalization", "reference", "Normalize meters")
+        refiner = _input_with_prefix(diagram, "main_refiner_" if cfg.uses_main_refiner else "etopo_refiner_")
+        diagram.connect("parents", "generator")
+        diagram.connect(refiner, "critic_loss", "Interpolation targets", conditional=True)
+        if cfg.uses_main_refiner:
+            diagram.connect("parents", "reference", "Parent crops")
+            diagram.connect(refiner, "reference", "Frozen refinement")
+        else:
+            diagram.connect(_input_with_prefix(diagram, "etopo_data_"), "reference")
+            diagram.connect(_input_with_prefix(diagram, "etopo_pdf_"), "reference", "Mean-PDF selection")
+            diagram.connect("normalization", "reference", "Normalize meters")
     diagram.connect("reference", "comparison", "Reference and calibration")
     diagram.connect("comparison", "generator_loss")
     diagram.connect("comparison", "critic_loss")
-    if not cfg.use_fabdem_references:
-        diagram.connect(refiner, "critic_loss", "Interpolation targets", conditional=True)
     diagram.connect("generator_loss", "output")
 
 

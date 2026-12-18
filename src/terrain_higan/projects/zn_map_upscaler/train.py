@@ -1,6 +1,7 @@
 import argparse
 import gc
 import json
+import math
 from dataclasses import asdict
 from functools import partial
 from pathlib import Path
@@ -10,11 +11,16 @@ import torch
 from safetensors.torch import load_file
 from torch.utils.tensorboard import SummaryWriter
 
+from terrain_higan.constants import MAX_ETOPO_PATCH_Z_LEVEL
 from terrain_higan.etopo.patch_mean_pdf import load_patch_mean_pdf
 from terrain_higan.etopo.dataloader import _discover_shards
 from terrain_higan.projects.zn_map_upscaler.analyze_input_maps import analyze_input_maps
-from terrain_higan.projects.zn_map_upscaler.config import Z_LEVEL_CONFIGS, ZnUpscalerConfig
-from terrain_higan.projects.zn_map_upscaler.fabdem_references import FabdemCoverage, FabdemReferencePatchesStage
+from terrain_higan.projects.zn_map_upscaler.config import (
+    DEFAULT_MEASURED_INTERPOLATION_LOSS_WEIGHT, Z_LEVEL_CONFIGS, ZnUpscalerConfig,
+)
+from terrain_higan.projects.zn_map_upscaler.fabdem_references import (
+    FabdemCoverage, FabdemReferencePatchesStage, measured_elevation_bounds,
+)
 from terrain_higan.projects.zn_map_upscaler.generate_input_maps import generate_maps
 from terrain_higan.models.patch_critic import CRITIC_PATCH_CHANNELS, CriticPatchFeatures, PatchCritic
 from terrain_higan.projects.zn_map_upscaler.models import UpscalerCalibration, ZnUpscalerModel
@@ -65,7 +71,7 @@ def _train_and_save(config: ZnUpscalerConfig) -> None:
     device = torch.device(config.device)
     reference_config = {}
     refiner = None
-    if config.use_fabdem_references or config.uses_main_refiner or config.critic_interpolation_loss_weight:
+    if config.uses_main_refiner or (config.critic_interpolation_loss_weight and not config.use_fabdem_references):
         refiner, refiner_path = load_configured_refiner(config, device=device)
         reference_config.update(refiner_path=refiner_path, refiner_z_level=config.refiner_z_level)
     probes = RandomHyperplanes(patch_size=config.patch_size, channels=CRITIC_PATCH_CHANNELS).to(device)
@@ -74,13 +80,19 @@ def _train_and_save(config: ZnUpscalerConfig) -> None:
     input_map_patch_mean_pdf = None
     if config.use_fabdem_references:
         fabdem_base_dir = config.fabdem_base_dir.resolve(strict=True)
-        _discover_shards(fabdem_base_dir, config.z_level, config.patch_size)
+        base_dir = config.base_dir.resolve(strict=True)
         analyze_training_input_maps(config, device)
         input_map_patch_mean_pdf = load_patch_mean_pdf(config.input_map_patch_mean_pdf_path, device=device)
         coverage_dir = config.analysis_dir / f"z{config.z_level}" / "fabdem_coverage" / config.run_dir.name
-        reference_config.update(reference_source="fabdem_mixed", base_dir=fabdem_base_dir,
+        reference_config.update(reference_source="fabdem_etopo", base_dir=base_dir, fabdem_base_dir=fabdem_base_dir,
+                                reference_matching="mean_centered_pooled_patch_distance",
+                                fabdem_reference_z_level=config.fabdem_reference_z_level,
+                                etopo_reference_z_level=MAX_ETOPO_PATCH_Z_LEVEL,
+                                fabdem_range_cap=config.uses_coarser_fabdem_references,
+                                reference_parent_candidates_per_batch=config.reference_parent_candidates_per_batch,
+                                elevation_bounds_source="measured_references",
                                 fabdem_coverage_path=coverage_dir / "coverage.json")
-        _calibrate_fabdem(config, refiner, input_map_patch_mean_pdf, device, coverage_dir)
+        _calibrate_fabdem(config, input_map_patch_mean_pdf, device, coverage_dir)
         calibration = load_patch_calibration(config.z_level, stats_dir=config.analysis_dir)
     elif config.uses_main_refiner:
         reference_config["reference_source"] = "refiner"
@@ -150,8 +162,11 @@ def _train_and_save(config: ZnUpscalerConfig) -> None:
         )
         input_map_stage = _make_input_map_stage(config, input_map_patch_mean_pdf, device)
         stages = [input_map_stage]
+        interpolation_targets = None
         if config.use_fabdem_references:
-            stages.extend(_make_fabdem_stages(config, refiner, device))
+            *loaders, references = _make_fabdem_stages(config, device)
+            stages.extend((*loaders, references))
+            interpolation_targets = references.interpolation_targets
         elif config.uses_main_refiner:
             stages.append(RefineReferencePatchesStage(refiner, augment_real_patches=config.augment_real_patches))
         else:
@@ -182,6 +197,7 @@ def _train_and_save(config: ZnUpscalerConfig) -> None:
                 critic_l1_loss_weight=config.critic_l1_loss_weight,
                 critic_interpolation_loss_weight=config.critic_interpolation_loss_weight,
                 refiner=refiner,
+                interpolation_targets=interpolation_targets,
                 parent_mean_loss_weight=config.generator_parent_mean_loss_weight,
                 patch_features=patch_features,
                 residual_geometric_mean=residual_geometric_mean,
@@ -246,53 +262,71 @@ def _make_input_map_stage(config, pdf, device):
         maps_dir=config.maps_dir, z_level=config.z_level,
         source_level_name=config.predecessor_level_name, maps_per_batch=config.input_maps_per_batch,
         loading_workers=config.input_map_loading_workers, metric_patch_size=config.input_metric_patch_size,
-        input_map_patch_mean_pdf=pdf, selected_patch_count=config.patches_per_batch,
+        input_map_patch_mean_pdf=pdf, selected_patch_count=config.reference_parent_candidates_per_batch,
         inverse_pdf_weight_central_fraction=config.inverse_pdf_weight_central_fraction,
         inverse_pdf_weight_cap_stddevs=config.inverse_pdf_weight_cap_stddevs, device=device,
     )
 
 
-def _make_fabdem_stages(config, refiner, device):
-    loader = PatchLoaderStage(
-        z_level=config.z_level, patch_size=config.patch_size, patches_per_batch=config.input_maps_per_batch,
-        target_attr="candidate_patches", base_dir=config.fabdem_base_dir, device=device,
-    )
+def _make_fabdem_stages(config, device):
+    loaders = []
+    for z_level, base_dir, target_attr in (
+        (config.fabdem_reference_z_level, config.fabdem_base_dir, "candidate_patches"),
+        (MAX_ETOPO_PATCH_Z_LEVEL, config.base_dir, "etopo_candidate_patches"),
+    ):
+        paths = _discover_shards(base_dir, z_level, config.patch_size)
+        available = sum(path.stat().st_size for path in paths) // (4 * config.patch_size ** 2)
+        # A looping loader can cross the end of the shard set. Limit its batch
+        # size so no source record can occur twice in the same candidate pool.
+        if not available:
+            raise ValueError(f"No z{z_level} reference patches in {base_dir}")
+        loaders.append(PatchLoaderStage(
+            z_level=z_level, patch_size=config.patch_size, patches_per_batch=min(config.input_maps_per_batch, available),
+            target_attr=target_attr, base_dir=base_dir, device=device,
+        ))
     references = FabdemReferencePatchesStage(
-        refiner, band_width_m=config.fabdem_elevation_band_m, augment_real_patches=config.augment_real_patches,
+        parent_size=config.patch_size // 2, patches_per_batch=config.patches_per_batch,
+        tolerance_m=config.reference_mean_tolerance_m,
+        fabdem_min_mean_m=config.fabdem_min_mean_m, etopo_max_mean_m=config.etopo_max_mean_m,
+        augment_real_patches=config.augment_real_patches,
+        match_temperature_m=config.reference_match_temperature_m,
+        scale_fabdem_ranges=config.uses_coarser_fabdem_references,
     )
-    return loader, references
+    return *loaders, references
 
 
-def _calibrate_fabdem(config, refiner, pdf, device, coverage_dir):
+def _calibrate_fabdem(config, pdf, device, coverage_dir):
+    print(f"Loading measured elevation bounds for z{config.z_level}", flush=True)
+    elevation_bounds = measured_elevation_bounds(config)
     inputs = _make_input_map_stage(config, pdf, device)
     seed = NOISE_SEED + config.z_level + 100
     try:
-        loader, references = _make_fabdem_stages(config, refiner, device)
+        *loaders, references = _make_fabdem_stages(config, device)
         coverage = FabdemCoverage(references, device)
 
         def mixed_batches():
-            remaining = DEFAULT_SAMPLE_SIZE
-            step = 0
-            while remaining:
-                step += 1
+            # Budget batches at the target retained size so sparse coverage cannot extend calibration indefinitely.
+            batch_count = math.ceil(DEFAULT_SAMPLE_SIZE / config.patches_per_batch)
+            for step in range(1, batch_count + 1):
                 context = TrainingContext(step, ZnUpscalerStepData())
-                for stage in (inputs, loader, references):
+                for stage in (inputs, *loaders, references):
                     stage.run(context)
                 data = context.step_data
-                count = min(remaining, len(data.real_patches))
-                coverage.update(data, count)
-                yield data.real_patches[:count], data.reference_input_patches[:count]
-                remaining -= count
+                coverage.update(data)
+                if not data.skip_training:
+                    yield data.real_patches, data.reference_input_patches
 
-        print(f"Calibrating z{config.z_level} from FABDEM and z10 refiner references", flush=True)
+        print(f"Calibrating z{config.z_level} from z{config.fabdem_reference_z_level} FABDEM "
+              f"and z{MAX_ETOPO_PATCH_Z_LEVEL} ETOPO references", flush=True)
         with torch.random.fork_rng(devices=[device] if device.type == "cuda" else []):
             torch.random.default_generator.manual_seed(seed)
             if device.type == "cuda":
                 with torch.cuda.device(device):
                     torch.cuda.manual_seed(seed)
             generate_patch_calibration(
-                config.z_level, stats_dir=config.analysis_dir, device=device, batch_size=config.patches_per_batch,
-                normalized_batches=mixed_batches(),
+                config.z_level, stats_dir=config.analysis_dir, device=device, sample_size=DEFAULT_SAMPLE_SIZE,
+                batch_size=config.patches_per_batch,
+                normalized_batches=mixed_batches(), elevation_bounds=elevation_bounds,
             )
         coverage.save(coverage_dir, config.maps_dir, config.predecessor_level_name, seed=NOISE_SEED)
     finally:
@@ -357,7 +391,7 @@ def main(argv: list[str] | None = None) -> None:
     )
     parser.add_argument(
         "--input-maps-per-batch", type=int, default=defaults.input_maps_per_batch,
-        help="Candidate count for predecessor maps and real ETOPO patches",
+        help="Candidate count for predecessor maps and cap for each measured patch pool",
     )
     parser.add_argument(
         "--patches-per-batch", type=int, default=defaults.patches_per_batch,
@@ -392,17 +426,25 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--base-dir", type=Path, default=defaults.base_dir)
     parser.add_argument("--fabdem-base-dir", type=Path, default=defaults.fabdem_base_dir)
     parser.add_argument("--fabdem-references", action=argparse.BooleanOptionalAction,
-                        help="Match FABDEM references at z11–z14. Use --no-fabdem-references for main-refiner targets.")
-    parser.add_argument("--fabdem-elevation-band-m", type=float, default=defaults.fabdem_elevation_band_m)
+                        help="Match FABDEM and z10 ETOPO references at z11–z20. Use --no-fabdem-references for main-refiner targets.")
+    parser.add_argument("--reference-mean-tolerance-m", type=float, default=defaults.reference_mean_tolerance_m,
+                        help="Maximum absolute parent-to-reference mean elevation difference in meters")
+    parser.add_argument("--reference-match-temperature-m", type=float, default=defaults.reference_match_temperature_m,
+                        help="RMSE temperature in meters for sampling initial real references (0 selects the best)")
+    parser.add_argument("--fabdem-min-mean-m", type=float, default=defaults.fabdem_min_mean_m,
+                        help="Minimum mean elevation in meters for both FABDEM and its matched parent")
+    parser.add_argument("--etopo-max-mean-m", type=float, default=defaults.etopo_max_mean_m,
+                        help="Maximum mean elevation in meters for both ETOPO and its matched parent")
     parser.add_argument("--refiner-path", type=Path, help="Override the critic interpolation refiner at z1–z10")
     parser.add_argument("--patch-mean-pdf-path", type=Path)
     parser.add_argument("--analysis-dir", type=Path, default=defaults.analysis_dir,
                         help="Stats root containing zN/calibration.json")
     parser.add_argument("--model-layer-specs", default=defaults.model_layer_specs)
-    for name in ("generator_hyperplane_loss_weight",
-                 "critic_center_loss_weight", "critic_l1_loss_weight",
-                 "critic_interpolation_loss_weight"):
+    for name in ("generator_hyperplane_loss_weight", "critic_center_loss_weight", "critic_l1_loss_weight"):
         parser.add_argument("--" + name.replace("_", "-"), type=float, default=getattr(defaults, name))
+    parser.add_argument("--critic-interpolation-loss-weight", type=float,
+                        help=f"Defaults to {DEFAULT_MEASURED_INTERPOLATION_LOSS_WEIGHT} for measured references "
+                             "at z11–z20 and zero otherwise")
     parser.add_argument("--augment-real-patches", action=argparse.BooleanOptionalAction, default=defaults.augment_real_patches)
     args = parser.parse_args(argv)
 
@@ -419,7 +461,10 @@ def main(argv: list[str] | None = None) -> None:
             base_dir=args.base_dir,
             fabdem_base_dir=args.fabdem_base_dir,
             use_fabdem_references=args.fabdem_references,
-            fabdem_elevation_band_m=args.fabdem_elevation_band_m,
+            reference_mean_tolerance_m=args.reference_mean_tolerance_m,
+            reference_match_temperature_m=args.reference_match_temperature_m,
+            fabdem_min_mean_m=args.fabdem_min_mean_m,
+            etopo_max_mean_m=args.etopo_max_mean_m,
             refiner_path=args.refiner_path,
             patch_mean_pdf_path=args.patch_mean_pdf_path,
             analysis_dir=args.analysis_dir,

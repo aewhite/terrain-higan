@@ -175,6 +175,15 @@ async function checkBundleAndProviderRouting() {
     }
   }
   console.log("z1–z20 canonical worker blocks match direct ONNX inference");
+
+  // Compare four blocks with one inference over the same area. Checking a
+  // canonical block against its own model input cannot detect padding seams.
+  const seamRequest = { ...request, seed: 8489813483597520218n };
+  const seamRegion = { zoom: 20, x: -8620672, y: 1242368, width: 128, height: 128 };
+  const tiled = await generator.generate(seamRegion, seamRequest);
+  const continuous = await generator.generateUncached(seamRegion, seamRequest);
+  near(tiled.values, continuous.values, 0.001);
+  console.log("z20 tiled and continuous inference agree across both block boundaries");
 })().catch((error) => {
   console.error(error);
   process.exitCode = 1;

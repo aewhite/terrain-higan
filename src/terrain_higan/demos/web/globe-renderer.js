@@ -1,17 +1,13 @@
 import * as THREE from "three";
 
-const {
-  RELIEF_VERTICAL_EXAGGERATION,
-  elevationMeters,
-  writeRealisticColor,
-  colorizeRelief,
-  contourBaseColor,
-  contourInterval,
-} = TerrainHiGAN;
+const { elevationMeters, writeRealisticColor, colorizeRelief, contourBaseColor, contourInterval } =
+  TerrainHiGAN;
 const {
   RADIUS,
   MIN_ALTITUDE,
   MAX_ALTITUDE,
+  MAX_GLOBE_LEVEL,
+  sideAt,
   faceVector,
   vectorFace,
   canonicalPixel,
@@ -88,7 +84,7 @@ class GlobeRenderer {
     this.scene.add(this.sun);
     this.loadingPlanet = new THREE.Mesh(
       new THREE.SphereGeometry(0.9999, 64, 32),
-      this.depthMaterial(new THREE.MeshLambertMaterial({ color: 0x345467 })),
+      this.depthMaterial(new THREE.MeshBasicMaterial({ color: 0x345467 })),
     );
     this.scene.add(this.loadingPlanet);
     this.canvas.dataset.loadingPlanet = "true";
@@ -99,6 +95,7 @@ class GlobeRenderer {
     this.measurement = new THREE.Group();
     this.scene.add(this.measurement);
     this.map = "realistic";
+    this.shadows = true;
     this.exaggeration = 1;
     if (initialize) {
       this.setView(20, -25, RADIUS * 2);
@@ -188,7 +185,7 @@ class GlobeRenderer {
   minimumClearance() {
     const coordinate = vectorFace(this.camera.position.toArray());
     // Keep camera clearance independent of the temporarily limited model resolution.
-    const step = 1 / (16 * 2 ** 20);
+    const step = 1 / sideAt(MAX_GLOBE_LEVEL);
     const center = new THREE.Vector3(
       ...faceVector(coordinate.face, coordinate.east, coordinate.north),
     );
@@ -208,13 +205,11 @@ class GlobeRenderer {
         center.distanceTo(new THREE.Vector3(...east)),
         center.distanceTo(new THREE.Vector3(...north)),
       );
-    // Mobile LOD accepts two physical pixels per model sample. Let the camera
-    // reach that spacing at z20 instead of stopping at z19's one-pixel spacing.
-    const samplePixels = TerrainHiGAN.mobileView ? 2 : 1;
+    // Stop where the finest native sample near the camera is about one pixel wide.
     return Math.max(
       MIN_ALTITUDE,
       (spacing * this.sphere.radius * this.canvas.height * 1.01) /
-        (2 * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2)) * samplePixels),
+        (2 * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2))),
     );
   }
 
@@ -340,12 +335,27 @@ class GlobeRenderer {
   }
 
   surfacePick(clientX, clientY) {
-    this.raycaster.setFromCamera(
-      new THREE.Vector2((2 * clientX) / innerWidth - 1, 1 - (2 * clientY) / innerHeight),
-      this.camera,
+    const screen = new THREE.Vector2(
+      (2 * clientX) / innerWidth - 1,
+      1 - (2 * clientY) / innerHeight,
     );
+    this.raycaster.setFromCamera(screen, this.camera);
     const surfaces = [...this.tiles].filter((mesh) => mesh.visible);
-    const hit = this.raycaster.intersectObjects(surfaces, false)[0];
+    let hit = this.raycaster.intersectObjects(surfaces, false)[0];
+    if (
+      !hit &&
+      surfaces.length &&
+      !this.walk?.active &&
+      this.raycaster.ray.intersectsSphere(this.sphere)
+    ) {
+      // Adjacent meshes round shared vertices in separate local frames. Retry
+      // just off the edge when an exact ray falls in the rounding gap.
+      const offset = 1 / 1024;
+      screen.x += (2 * offset) / innerWidth;
+      screen.y -= (4 * offset) / innerHeight;
+      this.raycaster.setFromCamera(screen, this.camera);
+      hit = this.raycaster.intersectObjects(surfaces, false)[0];
+    }
     return hit ? hit.point.normalize().toArray() : null;
   }
 
@@ -757,12 +767,8 @@ class GlobeRenderer {
       northLength = north.lengthSq(),
       cross = east.dot(north);
     const determinant = eastLength * northLength - cross * cross;
-    const slopeScale =
-      this.map === "elevation" && !this.walk?.active
-        ? RELIEF_VERTICAL_EXAGGERATION / this.exaggeration
-        : 1;
-    const deltaEast = (eastHigh - eastLow) * slopeScale,
-      deltaNorth = (northHigh - northLow) * slopeScale;
+    const deltaEast = eastHigh - eastLow,
+      deltaNorth = northHigh - northLow;
     return target
       .copy(radial)
       .addScaledVector(
@@ -915,11 +921,13 @@ class GlobeRenderer {
     if (!source.texture) {
       source.texture = new THREE.DataTexture(this.colors(source), 68, 68);
       source.texture.colorSpace = THREE.SRGBColorSpace;
-      source.texture.magFilter = source.texture.minFilter = THREE.LinearFilter;
+      source.texture.magFilter = THREE.NearestFilter;
+      source.texture.minFilter = THREE.LinearFilter;
       source.texture.needsUpdate = true;
     }
     const texture = source.texture;
-    const material = this.depthMaterial(new THREE.MeshLambertMaterial({ map: texture }));
+    const Material = this.shadows ? THREE.MeshLambertMaterial : THREE.MeshBasicMaterial;
+    const material = this.depthMaterial(new Material({ map: texture }));
     const mesh = new THREE.Mesh(geometry, material);
     mesh.userData.segments = segments;
     geometry.computeBoundingBox();
@@ -979,7 +987,7 @@ class GlobeRenderer {
     }
   }
 
-  restyle(tiles, map, exaggeration) {
+  restyle(tiles, map, exaggeration, shadows = this.shadows) {
     this.cancelMeshUpdate();
     this.renderDirty = true;
     this.displayPatches = null;
@@ -992,6 +1000,7 @@ class GlobeRenderer {
     this.retiredTextures ||= new Set();
     this.map = map;
     this.exaggeration = exaggeration;
+    this.shadows = shadows;
     for (const tile of tiles) {
       if (tile.texture) {
         if (displayedTextures.has(tile.texture)) this.retiredTextures.add(tile.texture);
@@ -1252,7 +1261,7 @@ class GlobeRenderer {
       .copy(radial)
       .multiplyScalar(Math.SQRT1_2)
       .addScaledVector(tangentUp, 0.5)
-      .addScaledVector(right, this.map === "elevation" ? 0.5 : -0.5);
+      .addScaledVector(right, -0.5);
     this.updateStars();
     this.renderer.render(this.scene, this.camera);
   }

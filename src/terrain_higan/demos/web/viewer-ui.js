@@ -8,6 +8,7 @@
   const updateButton = document.getElementById("reload-viewer");
   let loadedTiles = 0,
     totalTiles = 0,
+    preparing = false,
     renderFailed = false,
     renderError = "",
     phase = "Starting",
@@ -15,7 +16,7 @@
   TerrainHiGAN.scalePixels = document.querySelector(".scale i").getBoundingClientRect().width;
   const drawProgress = () => {
     const ratio = totalTiles > 0 ? Math.min(1, loadedTiles / totalTiles) : 0;
-    const ready = totalTiles > 0 && ratio === 1 && !renderFailed;
+    const ready = totalTiles > 0 && ratio === 1 && !preparing && !renderFailed;
     refinement.setBusy(!ready && !renderFailed);
     progressPanel.hidden = ready && !updateAvailable;
     progressPanel.title = renderError;
@@ -31,7 +32,10 @@
           : "Render failed"
         : ready
           ? "Ready"
-          : (phase || "Generating") + (loadedTiles > 0 ? ` · ${Math.round(ratio * 100)}%` : "");
+          : (phase || "Generating") +
+            (totalTiles > 0
+              ? ` · ${Math.round(ratio * 100)}% · ${loadedTiles}/${totalTiles} tiles`
+              : "");
     progressPanel.dataset.state = updateAvailable
       ? "update"
       : renderFailed
@@ -41,11 +45,12 @@
           : "rendering";
     if (ready) phase = "";
   };
-  TerrainHiGAN.setRenderProgress = (loaded, total, failed = false) => {
+  TerrainHiGAN.setRenderProgress = (loaded, total, options = {}) => {
     loadedTiles = loaded;
     totalTiles = total;
-    renderFailed = failed;
-    if (!failed) renderError = "";
+    preparing = options.preparing ?? false;
+    renderFailed = options.failed ?? false;
+    if (!renderFailed) renderError = "";
     drawProgress();
   };
   TerrainHiGAN.setRenderError = (message) => {
@@ -62,17 +67,53 @@
     updateButton.hidden = false;
     drawProgress();
   };
+  TerrainHiGAN.readViewOption = (value, min, max, fallback) => {
+    const number = Number(value);
+    return value && Number.isInteger(number) && number >= min && number <= max ? number : fallback;
+  };
+  TerrainHiGAN.fillViewOptions = (select, min, max, selected, label) => {
+    for (let value = min; value <= max; value++) {
+      select.add(new Option(label(value), value, false, value === selected));
+    }
+  };
+  TerrainHiGAN.bindShare = (viewParams) => {
+    const button = document.getElementById("share");
+    const status = document.getElementById("share-status");
+    let resetFeedback;
+    button.addEventListener("click", async () => {
+      const url = new URL(location.href);
+      url.hash = viewParams();
+      try {
+        await navigator.clipboard.writeText(url.href);
+        button.dataset.copied = "";
+        button.title = status.textContent = "Link copied";
+        clearTimeout(resetFeedback);
+        resetFeedback = setTimeout(() => {
+          delete button.dataset.copied;
+          button.title = "Share";
+          status.textContent = "";
+        }, 2000);
+      } catch {
+        window.prompt("Copy this link", url.href);
+      }
+    });
+  };
   updateButton.addEventListener("click", () => location.reload());
   const mobile = TerrainHiGAN.isMobileDevice() || matchMedia("(pointer: coarse)").matches;
   document.body.classList.toggle("mobile-ui", mobile);
   TerrainHiGAN.mobileView = mobile;
   const toggle = document.getElementById("toggle-controls");
-  toggle.addEventListener("click", () => {
-    const expanded = document.body.classList.toggle("controls-expanded");
+  const setExpanded = (expanded) => {
+    document.body.classList.toggle("controls-expanded", expanded);
     toggle.setAttribute("aria-expanded", String(expanded));
     toggle.setAttribute("aria-label", expanded ? "Hide controls" : "Show controls");
+    toggle.title = expanded ? "Hide controls" : "Show controls";
     toggle.textContent = expanded ? "×" : "☰";
-  });
+  };
+  setExpanded(!mobile);
+  toggle.addEventListener("click", () =>
+    setExpanded(!document.body.classList.contains("controls-expanded")),
+  );
   const fullscreen = document.getElementById("toggle-fullscreen");
   const element = document.documentElement;
   const activeFullscreen = () => document.fullscreenElement || document.webkitFullscreenElement;

@@ -1,5 +1,6 @@
 from terrain_higan.dataset_stats import load_elevation_normalization
 import math
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from dataclasses import dataclass, field
@@ -46,7 +47,7 @@ from terrain_higan.visualization.terrain import DEFAULT_MAX_ELEV_M, DEFAULT_MIN_
 class CriticInterpolationScoreChanges:
     """Signed changes from the generated patch's mean critic score."""
 
-    refiner: torch.Tensor
+    target: torch.Tensor
     toward: torch.Tensor
     away: torch.Tensor
 
@@ -58,6 +59,9 @@ class ZnUpscalerStepData:
     """
 
     candidate_patches: torch.Tensor = field(init=False)
+    etopo_candidate_patches: torch.Tensor = field(init=False)
+    pooled_fabdem_patches: torch.Tensor = field(init=False)
+    pooled_etopo_patches: torch.Tensor = field(init=False)
     real_patches: torch.Tensor = field(init=False)
     input_map: torch.Tensor = field(init=False)
     denormalized_residuals: torch.Tensor = field(init=False)
@@ -89,9 +93,15 @@ class ZnUpscalerStepData:
     output_metric_columns: torch.Tensor = field(init=False)
     output_patch_offsets: tuple[torch.Tensor, torch.Tensor] | None = None
     interpolation_score_changes: CriticInterpolationScoreChanges | None = None
+    interpolation_reference_range_scales: tuple[torch.Tensor, torch.Tensor] | None = None
     fabdem_matched: torch.Tensor | None = None
-    reference_parent_bands: torch.Tensor = field(init=False)
-    fabdem_candidate_bands: torch.Tensor = field(init=False)
+    etopo_matched: torch.Tensor | None = None
+    reference_retained_slots: torch.Tensor = field(init=False)
+    reference_range_scales: torch.Tensor = field(init=False)
+    reference_parent_means_m: torch.Tensor = field(init=False)
+    fabdem_candidate_means_m: torch.Tensor = field(init=False)
+    etopo_candidate_means_m: torch.Tensor = field(init=False)
+    skip_training: bool = False
 
 
 class MaterializedInputMapStage:
@@ -456,6 +466,10 @@ class ZnUpscalerLossTrendStage(LossTrendStage):
         )
         self._best_means: tuple[float, ...] | None = None
 
+    def run(self, context: TrainingContext[ZnUpscalerStepData]) -> None:
+        if not context.step_data.skip_training:
+            super().run(context)
+
     def _comparison_window(self, means: tuple[float, ...]) -> tuple[float, ...] | None:
         best = self._best_means
         self._best_means = means if best is None else tuple(map(min, best, means))
@@ -497,6 +511,7 @@ class ZnUpscalerTrainStage:
         parent_mean_loss_weight: float,
         critic_interpolation_loss_weight: float = 0.0,
         refiner: PatchRefiner | None = None,
+        interpolation_targets: Callable[[ZnUpscalerStepData, torch.Tensor], tuple[torch.Tensor, torch.Tensor]] | None = None,
         residual_geometric_mean: float = 1.0,
         checkpoint: BestWeightsCheckpoint | None = None,
     ) -> None:
@@ -512,38 +527,49 @@ class ZnUpscalerTrainStage:
         self._residual_scale_squared = residual_geometric_mean ** 2
         self._checkpoint = checkpoint
         self._critic_center_loss_weight, self._critic_l1_loss_weight = critic_center_loss_weight, critic_l1_loss_weight
-        if critic_interpolation_loss_weight and refiner is None:
-            raise ValueError("Critic interpolation requires a frozen patch refiner")
+        if critic_interpolation_loss_weight and refiner is None and interpolation_targets is None:
+            raise ValueError("Critic interpolation requires a frozen patch refiner or measured targets")
         self._critic_interpolation_loss_weight = critic_interpolation_loss_weight
         self._refiner = refiner
+        self._interpolation_targets = interpolation_targets
 
     def _refiner_interpolation_loss(
         self, generated_patches: torch.Tensor, fake_scores: torch.Tensor,
         refiner_noise: torch.Tensor,
     ) -> tuple[torch.Tensor, CriticInterpolationScoreChanges]:
         with torch.no_grad():
-            fake = generated_patches.detach()
-            refined = frozen_refinement(self._refiner, F.avg_pool2d(fake, 2), noise=refiner_noise)
-            refined_scores = self._critic(self._patch_features(refined)).mean(dim=1)
+            pooled = F.avg_pool2d(generated_patches.detach(), 2)
+            refined = frozen_refinement(self._refiner, pooled, noise=refiner_noise)
+        return self._critic_interpolation_loss(generated_patches, fake_scores, refined)
+
+    def _critic_interpolation_loss(
+        self, generated_patches: torch.Tensor, fake_scores: torch.Tensor, targets: torch.Tensor,
+    ) -> tuple[torch.Tensor, CriticInterpolationScoreChanges]:
+        if targets.shape[0] == 0:
+            empty = fake_scores.new_empty(0)
+            return fake_scores.new_zeros(()), CriticInterpolationScoreChanges(empty, empty, empty)
+        with torch.no_grad():
+            target_scores = self._critic(self._patch_features(targets)).mean(dim=1)
             baseline = fake_scores.mean(dim=1)
-            refiner_change = refined_scores - baseline
-            indices = (baseline < refined_scores).nonzero(as_tuple=True)[0]
+            target_change = target_scores - baseline
+            indices = (baseline < target_scores).nonzero(as_tuple=True)[0]
             baseline = baseline[indices]
             if indices.numel() == 0:
-                return fake_scores.new_zeros(()), CriticInterpolationScoreChanges(refiner_change, baseline, baseline)
+                return fake_scores.new_zeros(()), CriticInterpolationScoreChanges(target_change, baseline, baseline)
             fraction = torch.rand_like(baseline)[:, None, None, None]
-            fake = fake[indices]
-            # The refiner shares the fake patch's 2x2 block means.
-            offset = fraction * (refined[indices] - fake)
+            fake = generated_patches[indices]
+            offset = fraction * (targets[indices] - fake)
             neighbors = torch.cat((fake + offset, fake - offset))
             features = self._patch_features(neighbors)
         toward, away = self._critic(features).mean(dim=1).chunk(2)
         toward_change, away_change = toward - baseline, away - baseline
         loss = 0.5 * (F.relu(-toward_change) + F.relu(away_change)).mean()
-        return loss, CriticInterpolationScoreChanges(refiner_change, toward_change.detach(), away_change.detach())
+        return loss, CriticInterpolationScoreChanges(target_change, toward_change.detach(), away_change.detach())
 
     def run(self, context: TrainingContext[ZnUpscalerStepData]) -> None:
         data = context.step_data
+        if data.skip_training:
+            return
         input_map = data.input_map
         real_patches = data.real_patches.detach()
         with profile_range("train/noise"):
@@ -574,7 +600,7 @@ class ZnUpscalerTrainStage:
                     patch_rows, patch_columns, self._patch_size,
                 )
             residual_patches, generated_patches = output_patches[:, :2].split(1, dim=1)
-            if generated_patches.shape[0] != self._patches_per_batch:
+            if data.fabdem_matched is None and generated_patches.shape[0] != self._patches_per_batch:
                 raise ValueError("Selected input count must match patches_per_batch")
         if real_patches.shape != generated_patches.shape:
             raise ValueError("Real and generated patch shapes/counts must match")
@@ -604,12 +630,19 @@ class ZnUpscalerTrainStage:
         interpolation = critic_loss.new_zeros(())
         if self._critic_interpolation_loss_weight:
             with profile_range("train/critic_interpolation"):
-                noise_rows = patch_rows + (2 * noise.shape[-2] - output_maps.shape[-2]) // 2
-                noise_columns = patch_columns + (2 * noise.shape[-1] - output_maps.shape[-1]) // 2
-                refiner_noise = _extract_refiner_noise(noise, noise_rows, noise_columns, self._patch_size)
-                interpolation, data.interpolation_score_changes = self._refiner_interpolation_loss(
-                    generated_patches, fake_scores, refiner_noise,
-                )
+                if self._interpolation_targets is not None:
+                    with torch.no_grad():
+                        slots, targets = self._interpolation_targets(data, generated_patches.detach())
+                    interpolation, data.interpolation_score_changes = self._critic_interpolation_loss(
+                        generated_patches[slots], fake_scores[slots], targets,
+                    )
+                else:
+                    noise_rows = patch_rows + (2 * noise.shape[-2] - output_maps.shape[-2]) // 2
+                    noise_columns = patch_columns + (2 * noise.shape[-1] - output_maps.shape[-1]) // 2
+                    refiner_noise = _extract_refiner_noise(noise, noise_rows, noise_columns, self._patch_size)
+                    interpolation, data.interpolation_score_changes = self._refiner_interpolation_loss(
+                        generated_patches, fake_scores, refiner_noise,
+                    )
                 critic_loss = critic_loss + self._critic_interpolation_loss_weight * interpolation
         with profile_range("train/generator_gradients"):
             model_gradients = torch.autograd.grad(generator_loss, self._model_parameters, retain_graph=True)
@@ -673,6 +706,21 @@ class ZnUpscalerTensorBoardStage:
         self._dct_basis = torch.from_numpy(dct_basis(dct_patch_size)) if dct_patch_size is not None else None
 
     def run(self, context: TrainingContext[ZnUpscalerStepData]) -> None:
+        data = context.step_data
+        if data.fabdem_matched is not None and context.step_number % self._log_every_steps == 0:
+            matched = torch.stack((data.fabdem_matched, data.etopo_matched))
+            counts = torch.cat((matched.sum(dim=1), matched[:, data.reference_retained_slots].sum(dim=1)))
+            fabdem_count, etopo_count, fabdem_retained, etopo_retained = counts.tolist()
+            parent_count = matched.shape[1]
+            for source, count, retained in (("fabdem", fabdem_count, fabdem_retained),
+                                            ("etopo", etopo_count, etopo_retained)):
+                self._writer.add_scalar(f"references/{source}_fraction", count / parent_count, context.step_number)
+                self._writer.add_scalar(f"references/{source}_matched_count", count, context.step_number)
+                self._writer.add_scalar(f"references/{source}_retained_count", retained, context.step_number)
+            unmatched_fraction = (parent_count - fabdem_count - etopo_count) / parent_count
+            self._writer.add_scalar("references/unmatched_fraction", unmatched_fraction, context.step_number)
+        if data.skip_training:
+            return
         if context.step_number % self._log_every_steps == 0:
             with profile_range("logging/scalars"):
                 self._log_scalars(context.step_data, context.step_number)
@@ -704,11 +752,14 @@ class ZnUpscalerTensorBoardStage:
             self._writer.add_scalar(tag, loss.item(), step_number)
 
         if (changes := step_data.interpolation_score_changes) is not None:
+            generated_count = len(step_data.generated_patches)
             self._writer.add_scalar(
-                "critic_interpolation/eligible_fraction", changes.toward.numel() / changes.refiner.numel(), step_number,
+                "critic_interpolation/eligible_fraction", changes.toward.numel() / generated_count, step_number,
             )
-        if step_data.fabdem_matched is not None:
-            self._writer.add_scalar("references/fabdem_fraction", step_data.fabdem_matched.float().mean().item(), step_number)
+            if step_data.fabdem_matched is not None:
+                self._writer.add_scalar(
+                    "critic_interpolation/matched_fraction", changes.target.numel() / generated_count, step_number,
+                )
 
         block_means_meters = F.avg_pool2d(step_data.denormalized_residuals, 2, 2) * load_elevation_normalization().std_m
         parent_height, parent_width = (size // 2 for size in step_data.output_map.shape[-2:])
@@ -758,14 +809,26 @@ class ZnUpscalerTensorBoardStage:
         )
         for tag, values in histograms:
             self._writer.add_histogram(tag, values, step_number)
-        if (matched := step_data.fabdem_matched) is not None:
-            parent_means = step_data.reference_input_patches.mean(dim=(2, 3))
-            for source, mask in (("fabdem", matched), ("refiner", ~matched)):
+        if step_data.fabdem_matched is not None:
+            fabdem, etopo = step_data.fabdem_matched, step_data.etopo_matched
+            parent_means = step_data.reference_parent_means_m
+            for source, mask in (("fabdem", fabdem), ("etopo", etopo), ("unmatched", ~(fabdem | etopo))):
                 means = parent_means[mask]
                 if means.numel():
-                    self._writer.add_histogram(f"references/{source}_parent_means", means, step_number)
+                    self._writer.add_histogram(f"references/{source}_parent_means_m", means, step_number)
+            retained = step_data.reference_retained_slots
+            for source, mask in (("fabdem", fabdem), ("etopo", etopo)):
+                scales = step_data.reference_range_scales[mask[retained]]
+                if scales.numel():
+                    self._writer.add_histogram(f"references/{source}_range_scale", scales, step_number)
+        if (scales_by_source := step_data.interpolation_reference_range_scales) is not None:
+            for source, scales in zip(("fabdem", "etopo"), scales_by_source):
+                if scales.numel():
+                    self._writer.add_histogram(f"critic_interpolation/{source}_range_scale", scales, step_number)
         if (changes := step_data.interpolation_score_changes) is not None:
-            self._writer.add_histogram("critic_interpolation/refiner_delta", changes.refiner, step_number)
+            if changes.target.numel():
+                source = "refiner" if step_data.fabdem_matched is None else "target"
+                self._writer.add_histogram(f"critic_interpolation/{source}_delta", changes.target, step_number)
             if changes.toward.numel():
                 self._writer.add_histogram("critic_interpolation/toward_delta", changes.toward, step_number)
                 self._writer.add_histogram("critic_interpolation/away_delta", changes.away, step_number)
@@ -799,17 +862,31 @@ class ZnUpscalerTensorBoardStage:
                 name, center, differences, step_number, max_images=16, upscale_factor=2,
             )
 
-        self._writer.add_image(
-            "images/real_patches",
-            make_logging_image_grid(step_data.real_patches, max_images=64, upscale_factor=24).cpu(),
-            step_number,
-        )
-        for name, features in (("real_patches", step_data.real_critic_features),
-                               ("generated_patches", step_data.generated_critic_features)):
+        real_patches = step_data.real_patches
+        real_features = step_data.real_critic_features
+        previews = [("real_patches", real_patches, real_features)]
+        if step_data.fabdem_matched is not None:
+            fabdem, etopo = step_data.fabdem_matched, step_data.etopo_matched
+            retained = step_data.reference_retained_slots
+            for source, mask in (("fabdem", fabdem[retained]), ("etopo", etopo[retained])):
+                patches = real_patches[mask]
+                if len(patches):
+                    previews.append((f"real_patches_{source}", patches, real_features[mask]))
+        for name, patches, features in previews:
+            self._writer.add_image(
+                f"images/{name}",
+                make_logging_image_grid(patches, max_images=64, upscale_factor=24).cpu(),
+                step_number,
+            )
             self._log_cardinal_images(
                 name, features[:, :1], features[:, 1:], step_number,
                 max_images=64, upscale_factor=24,
             )
+        generated = step_data.generated_critic_features
+        self._log_cardinal_images(
+            "generated_patches", generated[:, :1], generated[:, 1:], step_number,
+            max_images=64, upscale_factor=24,
+        )
 
     def _log_cardinal_images(
         self, name: str, elevation: torch.Tensor, differences: torch.Tensor, step_number: int,

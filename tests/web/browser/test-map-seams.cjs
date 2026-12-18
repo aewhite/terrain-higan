@@ -15,13 +15,14 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
       page.on("pageerror", (e) => errors.push(e.message));
       await page.addInitScript(() => {
         // Continuous, non-flat colors expose any gaps or blending at tile boundaries.
-        globalThis.terrainPixels = (x, y, width, height, blur, exaggeration) => {
+        globalThis.terrainPixels = (x, y, width, height, exaggeration, shadows) => {
           const pixels = new Uint8ClampedArray(width * height * 4);
           for (let row = 0; row < height; row++)
             for (let col = 0; col < width; col++) {
               const i = (row * width + col) * 4;
-              pixels[i] = (blur ? 120 : 160) + 80 * Math.sin((x + col) / 13);
-              pixels[i + 1] = 130 + 7 * exaggeration + 70 * Math.cos((y + row) / 17);
+              pixels[i] = 160 + 80 * Math.sin((x + col) / 13);
+              pixels[i + 1] =
+                130 + (shadows ? 7 * exaggeration : 0) + 70 * Math.cos((y + row) / 17);
               pixels[i + 2] = 100 + 60 * Math.sin((x + col + y + row) / 23);
               pixels[i + 3] = 255;
             }
@@ -30,7 +31,6 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
         globalThis.Worker = class {
           postMessage(r) {
             if (r.type !== "generate" || globalThis.holdTiles) return;
-            globalThis.lastTileBlur = r.blur;
             globalThis.lastTileExaggeration = r.exaggeration;
             const values = Float32Array.from(
               { length: r.width * r.height },
@@ -42,7 +42,7 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
                   data: {
                     ...r,
                     type: "tile",
-                    pixels: terrainPixels(r.x, r.y, r.width, r.height, r.blur, r.exaggeration)
+                    pixels: terrainPixels(r.x, r.y, r.width, r.height, r.exaggeration, r.shadows)
                       .buffer,
                     elevations: values.buffer,
                     model: "z" + r.zoom,
@@ -56,35 +56,35 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
           }
         };
       });
-      const blurControl = page.getByRole("checkbox", { name: "Blur" });
-      const exaggerationControl = page.getByRole("combobox", { name: "Vertical exaggeration" });
-      for (const [zoom, blur, exaggeration, action] of [
-        [1, false, 1, "navigate"],
-        [1.25, true, 1, "navigate"],
-        [1.75, true, 1, "navigate"],
-        [7.37, true, 1, "navigate"],
-        [7.37, false, 1, "blur"],
-        [7.37, false, 6, "exaggeration"],
+      const exaggerationControl = page.locator("#exaggeration");
+      const shadowControl = page.locator("#shadows");
+      for (const [zoom, exaggeration, shadows, navigate] of [
+        [1, 1, true, true],
+        [1.25, 1, true, true],
+        [1.75, 1, true, true],
+        [7.37, 1, true, true],
+        [7.37, 6, true, false],
+        [7.37, 6, false, false],
+        [7.37, 6, true, false],
       ]) {
-        if (action === "navigate")
+        if (navigate)
           await page.goto(
-            baseUrl +
-              "?seam=" +
-              zoom +
-              "#seed=1&z=" +
-              zoom +
-              "&x=-12345&y=23456&map=elevation" +
-              (blur ? "&blur=1" : ""),
+            baseUrl + `?seam=${zoom}#seed=1&z=${zoom}&x=-12345&y=23456&map=elevation`,
           );
-        else if (action === "blur") await blurControl.uncheck();
-        else await exaggerationControl.selectOption(String(exaggeration));
-        await page.waitForFunction(() => document.querySelector("#status").textContent === "Ready");
+        else {
+          if ((await page.locator(".advanced").getAttribute("open")) === null)
+            await page.locator(".advanced summary").click();
+          await exaggerationControl.selectOption(String(exaggeration));
+          await shadowControl.setChecked(shadows);
+        }
+        await page.waitForFunction(
+          () => document.querySelector("#render-indicator").title === "Ready",
+        );
         await page.waitForFunction(() =>
           document.querySelector("#view-min").textContent.endsWith(" m"),
         );
-        assert.equal(await blurControl.isChecked(), blur);
         assert.equal(await exaggerationControl.inputValue(), String(exaggeration));
-        assert.equal(await page.evaluate(() => lastTileBlur), blur, "tiles use the selected blur");
+        assert.equal(await shadowControl.isChecked(), shadows);
         assert.equal(
           await page.evaluate(() => lastTileExaggeration),
           exaggeration,
@@ -92,8 +92,8 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
         );
         const report = await page.evaluate(() => {
           const params = new URLSearchParams(location.hash.slice(1));
-          const blur = params.get("blur") === "1";
           const exaggeration = Number(params.get("exaggeration") ?? 1);
+          const shadows = params.get("shadows") !== "0";
           const z = Number(params.get("z")),
             model = Math.ceil(z),
             ratio = 2 ** (z - model);
@@ -110,7 +110,11 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
           source
             .getContext("2d")
             .putImageData(
-              new ImageData(terrainPixels(x, y, width, height, blur, exaggeration), width, height),
+              new ImageData(
+                terrainPixels(x, y, width, height, exaggeration, shadows),
+                width,
+                height,
+              ),
               0,
               0,
             );
@@ -118,7 +122,7 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
           reference.width = world.width;
           reference.height = world.height;
           const ctx = reference.getContext("2d");
-          ctx.imageSmoothingEnabled = blur && ratio !== 1;
+          ctx.imageSmoothingEnabled = false;
           ctx.drawImage(
             source,
             (x - left) * ratio,
@@ -143,21 +147,18 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
         });
         assert(
           report.maximum <= 1,
-          `DPR ${deviceScaleFactor}, zoom ${zoom}, blur ${blur}, exaggeration ${exaggeration}: ${JSON.stringify(report)}`,
+          `DPR ${deviceScaleFactor}, zoom ${zoom}, exaggeration ${exaggeration}: ${JSON.stringify(report)}`,
         );
       }
       await page.reload();
-      await page.waitForFunction(() => document.querySelector("#status").textContent === "Ready");
-      assert.equal(await blurControl.isChecked(), false, "the saved view keeps blur off");
+      await page.waitForFunction(
+        () => document.querySelector("#render-indicator").title === "Ready",
+      );
       assert.equal(
         await exaggerationControl.inputValue(),
         "6",
         "the saved view keeps exaggeration",
       );
-      await blurControl.check();
-      await page.waitForFunction(() => document.querySelector("#status").textContent === "Ready");
-      assert.equal(await page.evaluate(() => lastTileBlur), true);
-      await blurControl.blur();
       await page.evaluate(() => (globalThis.holdTiles = true));
       const before = Number(await page.locator("#world").getAttribute("data-mosaic-builds"));
       const minimum = await page.locator("#view-min").textContent();

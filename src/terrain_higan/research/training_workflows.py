@@ -3,6 +3,7 @@
 from dataclasses import dataclass, field
 from graphlib import TopologicalSorter
 
+from terrain_higan.constants import MAX_ETOPO_PATCH_Z_LEVEL
 from terrain_higan.projects.patch_refiner_router.config import (
     CALIBRATION_Z_LEVEL,
     ZOOM_LEVELS,
@@ -99,8 +100,8 @@ def build_workflow():
         workflow.connect(f"maps_{config.predecessor_level_name}", key, "Predecessor maps")
         workflow.connect(key, f"maps_{name}", "Materialize map pool")
         if config.use_fabdem_references:
-            workflow.connect(f"fabdem_data_z{config.z_level}", key, "Measured patch candidates")
-            workflow.connect(f"etopo_refiner_z{config.refiner_z_level}", key, "Frozen fallback refiner")
+            workflow.connect(f"fabdem_data_z{config.fabdem_reference_z_level}", key, "Measured patch candidates")
+            workflow.connect(f"etopo_data_z{MAX_ETOPO_PATCH_Z_LEVEL}", key, "Measured fallback candidates")
         elif config.uses_main_refiner:
             workflow.connect(
                 f"main_refiner_z{config.refiner_z_level}", key, f"Frozen z{config.refiner_z_level} main refiner references",

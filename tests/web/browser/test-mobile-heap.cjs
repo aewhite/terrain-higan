@@ -65,12 +65,13 @@ WebAssembly.Memory = class extends TestNativeMemory {
           (scenario.hash || "seed=4829347&z=0"),
       );
       await page.waitForFunction(
-        () => /Ready|Error|Model failed/.test(document.querySelector("#status").textContent),
+        () =>
+          ["ready", "failed"].includes(document.getElementById("render-indicator").dataset.state),
         {},
         { timeout: 180000 },
       );
       if (scenario.bounded) {
-        assert.equal(await page.locator("#status").innerText(), "Ready");
+        assert.equal(await page.locator("#render-indicator").getAttribute("title"), "Ready");
         const reservations = await page.evaluate(() => heapReservations);
         assert(reservations.length > 0);
         if (scenario.hash)
@@ -81,7 +82,7 @@ WebAssembly.Memory = class extends TestNativeMemory {
           );
         assert(reservations.every((pages) => pages <= 4096));
       } else {
-        assert.match(await page.locator("#status").innerText(), /failed|Error/);
+        assert.match(await page.locator("#render-indicator").getAttribute("title"), /failed|Error/);
         assert.equal(
           await page.locator("#render-progress-label").innerText(),
           "Out of memory",
