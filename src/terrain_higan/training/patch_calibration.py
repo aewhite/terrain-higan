@@ -90,16 +90,6 @@ class PatchCalibration:
     cardinal_difference_asinh_divisor: float
     critic_difference_asinh_divisor: float
 
-    def __post_init__(self) -> None:
-        for name in (
-            "residual_geometric_mean",
-            "cardinal_difference_asinh_divisor",
-            "critic_difference_asinh_divisor",
-        ):
-            value = getattr(self, name)
-            if value is None or not math.isfinite(value) or value <= 0:
-                raise ValueError(f"{name} must be positive and finite")
-
 
 def add_patch_noise(
     patches: torch.Tensor, *, stddev: float, generator: torch.Generator | None = None,
@@ -266,19 +256,16 @@ def load_patch_calibration(z_level: int, *, stats_dir: Path = DEFAULT_STATS_DIR)
     document = json.loads(path.read_text(encoding="utf-8"))
     if document.pop("format_version", None) != CALIBRATION_FORMAT_VERSION or document.get("z_level") != z_level:
         raise ValueError(f"Unexpected calibration format or zoom level in {path}. Regenerate calibration for z{z_level}.")
-    try:
-        asinh = document["asinh"]
-        for name in ("structure", "residual", "si_residual"):
-            if asinh[name] is not None:
-                asinh[name] = AsinhFit(**asinh[name])
-        document["asinh"] = PatchAsinhFits(**asinh)
-        document["ranges"] = PatchValueRanges(**{
-            name: ValueRange(**bounds) for name, bounds in document["ranges"].items()
-        })
-        document["sin_cos"] = SinCosCalibration(**document["sin_cos"])
-        return PatchCalibration(**document)
-    except (KeyError, TypeError, ValueError) as error:
-        raise ValueError(f"Invalid calibration in {path}. Regenerate calibration for z{z_level}. {error}") from error
+    asinh = document["asinh"]
+    for name in ("structure", "residual", "si_residual"):
+        if asinh[name] is not None:
+            asinh[name] = AsinhFit(**asinh[name])
+    document["asinh"] = PatchAsinhFits(**asinh)
+    document["ranges"] = PatchValueRanges(**{
+        name: ValueRange(**bounds) for name, bounds in document["ranges"].items()
+    })
+    document["sin_cos"] = SinCosCalibration(**document["sin_cos"])
+    return PatchCalibration(**document)
 
 
 def _patch_batch_bounds(

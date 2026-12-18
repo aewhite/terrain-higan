@@ -136,20 +136,9 @@ def test_calibration_command_preserves_sample_fits_and_scans_all_shards_for_rang
     assert critic_features[:, 1:].std(correction=0).item() == pytest.approx(1)
     assert calibration.critic_difference_asinh_divisor != pytest.approx(asinh_divisor)
 
-    for field in (
-        "residual_geometric_mean",
-        "cardinal_difference_asinh_divisor",
-        "critic_difference_asinh_divisor",
-    ):
-        incomplete = document.copy()
-        del incomplete[field]
-        for malformed in (incomplete, document | {field: None}):
-            calibration_path.write_text(json.dumps(malformed))
-            with pytest.raises(ValueError, match=rf"Regenerate calibration for z1\. .*{field}"):
-                patch_calibration.load_patch_calibration(1, stats_dir=stats_dir)
-
-    calibration_path.write_text(json.dumps(document | {"cardinal_difference_rms": 0.1}))
-    with pytest.raises(ValueError, match=r"Regenerate calibration for z1\. .*cardinal_difference_rms"):
+    del document["critic_difference_asinh_divisor"]
+    calibration_path.write_text(json.dumps(document))
+    with pytest.raises(TypeError, match="critic_difference_asinh_divisor"):
         patch_calibration.load_patch_calibration(1, stats_dir=stats_dir)
 
 

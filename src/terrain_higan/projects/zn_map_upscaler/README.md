@@ -105,8 +105,11 @@ At z11–z20 with measured references, training fits calibration with the same
 balanced sampler it uses for training. The absolute elevation clip uses pixel
 extrema from eligible FABDEM candidates recorded before reservoir sampling and
 eligible z10 ETOPO shards. The FABDEM source zoom is capped at z14 for both
-matching and calibration. A FABDEM mean limit inside a 100 m band uses retained
-patches for that band. Older FABDEM datasets use a shard scan.
+matching and calibration. The source shards must include the current
+`sampling.json` with pre-sampling extrema and the elevation-band width.
+Rebuild datasets with missing metadata using the
+[FABDEM preprocessing command](../../../../docs/environment.md#fabdem-patches).
+A FABDEM mean limit inside a 100 m band uses retained patches for that band.
 Residual calibration uses the references produced by the
 training sampler. The measured elevation extrema are saved in
 `patch_calibration.ranges.elevation` in the run's `training_config.json`.

@@ -8,6 +8,7 @@ from tensorboard.backend.event_processing.event_accumulator import EventAccumula
 from torch.nn import functional as F
 
 from terrain_higan.etopo.normalization import normalize_elevation
+from terrain_higan.fabdem.process_fabdem import ElevationBandReservoir, MEAN_ELEVATION_BAND_M
 from terrain_higan.projects.zn_map_upscaler import train
 from terrain_higan.projects.zn_map_upscaler.config import ZnUpscalerConfig
 from terrain_higan.projects.zn_map_upscaler.fabdem_references import (
@@ -189,33 +190,22 @@ def test_coarser_fabdem_ranks_capped_shape_and_adjusts_both_lookups():
         torch.testing.assert_close(scales, torch.tensor([0.25]))
 
 
-def test_elevation_bounds_scan_all_eligible_shards(tmp_path):
+def test_elevation_bounds_require_current_fabdem_metadata(tmp_path):
     config = ZnUpscalerConfig(z_level=13, fabdem_base_dir=tmp_path / "fabdem", base_dir=tmp_path / "etopo")
     fabdem = config.fabdem_base_dir / "z13/10x10"
-    etopo = config.base_dir / "z10/10x10"
-    for source in (fabdem, etopo):
-        source.mkdir(parents=True)
-        (source / "shard-0000").touch()
+    fabdem.mkdir(parents=True)
+    np.full((1, 100), 1000, dtype=np.float32).tofile(fabdem / "shard-0000")
+    with pytest.raises(FileNotFoundError, match=r"z13/10x10/sampling\.json"):
+        measured_elevation_bounds(config)
 
-    mountain = np.full((10, 10), 1000, dtype=np.float32)
-    mountain[0, 0] = 8700
-    ineligible_fabdem = np.full((10, 10), -1000, dtype=np.float32)
-    ineligible_fabdem[0, 0] = 9500
-    trench = np.full((10, 10), -4000, dtype=np.float32)
-    trench[0, 0] = -10_800
-    ineligible_etopo = np.full((10, 10), 300, dtype=np.float32)
-    ineligible_etopo[0, 0] = -11_000
-
-    np.stack((ineligible_fabdem, mountain)).tofile(fabdem / "shard-0001")
-    np.stack((ineligible_etopo, trench)).tofile(etopo / "shard-0001")
-    bounds = measured_elevation_bounds(config)
-    assert bounds.minimum == pytest.approx(normalize_elevation(-10_800))
-    assert bounds.maximum == pytest.approx(normalize_elevation(8700))
+    (fabdem / "sampling.json").write_text(json.dumps({"mean_elevation_band_m": 100}))
+    with pytest.raises(KeyError, match="candidate_elevation_extrema_m"):
+        measured_elevation_bounds(config)
 
 
-@pytest.mark.parametrize(("mean_limit", "expected_max"), [(-500, 9500), (-450, 8735)])
+@pytest.mark.parametrize(("mean_limit", "expected_max"), [(-500, 9500), (-450, 9100)])
 @pytest.mark.parametrize("z_level", [14, 20])
-def test_elevation_bounds_use_presampling_extrema_in_whole_eligible_bands(tmp_path, mean_limit, expected_max, z_level):
+def test_elevation_bounds_use_metadata_and_scan_partial_band_and_etopo(tmp_path, mean_limit, expected_max, z_level):
     config = ZnUpscalerConfig(z_level=z_level, fabdem_base_dir=tmp_path / "fabdem",
                               base_dir=tmp_path / "etopo", fabdem_min_mean_m=mean_limit)
     fabdem = config.fabdem_base_dir / "z14/10x10"
@@ -223,8 +213,16 @@ def test_elevation_bounds_use_presampling_extrema_in_whole_eligible_bands(tmp_pa
     for source in (fabdem, etopo):
         source.mkdir(parents=True)
 
-    np.full((1, 100), 8000, dtype=np.float32).tofile(fabdem / "shard-0000")
-    np.full((1, 100), -10_800, dtype=np.float32).tofile(etopo / "shard-0000")
+    retained = np.stack((
+        np.full(100, -525, dtype=np.float32),
+        np.full(100, -580, dtype=np.float32),
+    ))
+    retained[:, 0] = [9100, 9400]
+    retained.tofile(fabdem / "shard-0000")
+    etopo_patches = np.stack((np.full(100, 300, dtype=np.float32), np.full(100, -4000, dtype=np.float32)))
+    etopo_patches[:, 0] = [-11_000, -10_800]
+    for index, patch in enumerate(etopo_patches):
+        patch.tofile(etopo / f"shard-{index:04d}")
     (fabdem / "sampling.json").write_text(json.dumps({
         "mean_elevation_band_m": 100,
         "candidate_elevation_extrema_m": {
@@ -275,6 +273,12 @@ def test_training_calibrates_and_trains_with_mixed_measured_references(tmp_path,
     shard = config.fabdem_base_dir / f"z{fabdem_zoom}" / "10x10" / "shard-0000"
     shard.parent.mkdir(parents=True)
     raw.numpy().tofile(shard)
+    reservoir = ElevationBandReservoir(len(raw), config.patch_size, np.random.default_rng(0))
+    reservoir.add(raw.flatten(1).numpy())
+    shard.with_name("sampling.json").write_text(json.dumps({
+        "mean_elevation_band_m": MEAN_ELEVATION_BAND_M,
+        "candidate_elevation_extrema_m": reservoir.extrema,
+    }))
     etopo_means = torch.tensor([-990., -490., -515., 90., 110., -10800.])
     etopo_raw = etopo_means[:, None, None, None] + source_axis + detail
     etopo_shard = config.base_dir / "z10" / "10x10" / "shard-0000"

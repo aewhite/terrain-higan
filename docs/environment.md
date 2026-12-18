@@ -128,11 +128,12 @@ resume from the last committed chunk. The command reports an already completed
 run for the same settings. Use a different seed for a new sample, or set
 `--base-dir` to build a separate dataset.
 Each zoom's `sampling.json` records totals, retained counts by band, and the
-pre-sampling pixel extrema for each patch-mean band. Training uses these
-extrema for FABDEM calibration and scans the eligible ETOPO shards as before. If the configured
-FABDEM minimum mean falls inside a band, calibration uses retained patches
-for that partial band. `sampling-progress.json` checkpoints counts and
-extrema after each chunk.
+pre-sampling pixel extrema for each patch-mean band. Measured upscaler calibration
+requires the sidecar with those extrema and the band width. Rebuild older datasets
+with `--replace` and a different `--seed`, or build into a new `--base-dir`.
+Calibration also scans the eligible ETOPO shards. If the configured FABDEM minimum
+mean falls inside a band, calibration uses retained patches for that partial band.
+`sampling-progress.json` checkpoints counts and extrema after each chunk.
 
 TensorBoard records counts and terrain previews under
 `<runs>/fabdem_patches/z11-z14_<run-id>`. Use `--runs-dir` to change the log root.
