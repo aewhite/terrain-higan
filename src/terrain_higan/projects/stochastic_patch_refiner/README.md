@@ -7,12 +7,11 @@ at z3–z4, 4×4 at z5–z6, and 5×5 at z7–z14.
 
 ## Training
 
-Use the configured interpreter on a selected CUDA host. Generate the shared z0
-normalization and the target zoom's patch-mean PDF if needed:
+Use the configured interpreter on a selected CUDA host. Prepare the shared z0
+normalization and the target ETOPO zoom's PDF using the
+[dataset statistics guide](../../../../docs/environment.md#dataset-statistics-and-patch-mean-pdfs).
 
 ```sh
-python -m terrain_higan.etopo.generate_dataset_stats 0
-python -m terrain_higan.etopo.generate_dataset_stats 1
 python -m terrain_higan.projects.stochastic_patch_refiner.train --z-level 1 --device cuda:0
 ```
 

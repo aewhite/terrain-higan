@@ -1,7 +1,7 @@
 # Z0 field generator
 
-Train the continuous field generator after
-generating its dataset stats (`python -m terrain_higan.etopo.generate_dataset_stats 0`):
+Train the continuous field generator after generating its
+[z0 dataset statistics and patch-mean PDF](../../../../docs/environment.md#dataset-statistics-and-patch-mean-pdfs).
 
 ```sh
 python -m terrain_higan.projects.z0_generator.train --device cuda:0
@@ -140,6 +140,6 @@ PDF-selected augmented batch by Euclidean distance across normalized elevations.
 For targets scoring above their fake, it penalizes score decreases toward the
 target and score increases away from it. Each neighbor supplies its own mean.
 The detached endpoints keep this term confined to critic gradients.
-`--critic-interpolation-loss-weight` defaults to 1.0 and accepts 0 to disable it.
+When enabled, `--critic-interpolation-loss-weight` scales this term.
 TensorBoard logs `loss/critic_interpolation`; critic totals and the critic
 early-stopping trend include its weighted contribution. New z0 weights must be trained.

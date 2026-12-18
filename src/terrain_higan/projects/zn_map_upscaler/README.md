@@ -1,25 +1,44 @@
 # Map upscaler training
 
-Train a target zoom from z1 through z20 using materialized predecessor maps
-and the shared z0 elevation normalization. Prepare the predecessor map pool
-and shared z0 stats first. The zoom determines the reference source.
+Train one target zoom from z1 through z20 on your selected CUDA host. Each run
+uses the [shared z0 statistics](../../../../docs/environment.md#dataset-statistics-and-patch-mean-pdfs)
+and the previous zoom's map pool. Large-map previews also load the z0 PT2
+export and the safetensors checkpoints of all earlier upscalers.
 
-| Target zoom | Reference patches and calibration |
-|---|---|
-| z1–z10 | ETOPO shards at the target zoom. Prepare that zoom's patch-mean PDF. |
-| z11–z14 | Same-zoom FABDEM first, then adjusted z10 ETOPO. |
-| z15–z20 | Adjusted z14 FABDEM first, then adjusted z10 ETOPO. |
+## Train the upscaler chain
 
-Map and model artifacts for z11–z20 use the names `z11s` through `z20s`.
+Start with the [z0 generator](../z0_generator/README.md), which exports the
+coarse model and builds `<data>/maps/z0/`. Train the upscalers in increasing
+zoom order. Each completed run exports its model, updates `latest`, and
+materializes maps for the next zoom.
 
 ```sh
 python -m terrain_higan.projects.zn_map_upscaler.train --z-level 1 --device cuda:0
 ```
 
-For z11–z20, prepare 10×10 FABDEM shards at the target zoom through z14 and
-reuse z14 shards for higher zooms. Use 10×10 ETOPO shards at z10 throughout.
-Use `--fabdem-base-dir` and `--base-dir` to override the shard
-roots. The trainer keeps the inverse-PDF selection of 6×6 input crops and
+Set `--z-level` to the level you want to train. The checked-in
+[`terrain_higan.main`](../../main.py) script starts TensorBoard and runs the
+fixed sequence z15–z20 with the default reference settings. That sequence
+starts from `<data>/maps/z14s/` and needs the earlier model exports.
+
+## Reference sources
+
+| Target zoom | Default reference patches |
+|---|---|
+| z1–z10 | ETOPO shards at the target zoom, sampled using that zoom's patch-mean PDF. |
+| z11–z14 | Same-zoom FABDEM first, then adjusted z10 ETOPO. |
+| z15–z20 | Adjusted z14 FABDEM first, then adjusted z10 ETOPO. |
+
+Map and model artifacts for z11–z20 use the names `z11s` through `z20s`.
+At z1–z10, generate the [target zoom's dataset statistics and PDF](../../../../docs/environment.md#dataset-statistics-and-patch-mean-pdfs)
+before training. Use `--patch-mean-pdf-path` to select another ETOPO PDF.
+
+### Measured FABDEM and ETOPO references
+
+Prepare [10×10 FABDEM shards and sampling metadata](../../../../docs/environment.md#fabdem-patches)
+and 10×10 z10 ETOPO shards. Use `--fabdem-base-dir` to override the FABDEM root
+and `--base-dir` to override the ETOPO root at any zoom. The trainer uses
+inverse-PDF selection of 6×6 input crops and
 draws an aligned 5×5 parent crop from each selected input. It draws up to twice
 `--patches-per-batch` from the predecessor-map candidate pool, giving 1,024
 parents to match at the default batch size.
@@ -49,8 +68,7 @@ centered candidates.
 The trainer randomly retains up to half of `--patches-per-batch` from each
 source along with the corresponding generator crops. When a source has fewer
 matches, the other source is trimmed to the same count. A batch with zero
-matches from either source skips the optimizer update. Use `--no-fabdem-references`
-at z11–z20 to train against the main refiner for comparison.
+matches from either source skips the optimizer update.
 
 `<analysis-dir>/zN/fabdem_coverage/<run>/` contains common-grid patch-mean PDFs,
 counts of matched and retained pairs by source, counts of unmatched parents, and a coverage plot. The plot
@@ -60,6 +78,18 @@ deviations of retained FABDEM pairs by elevation band. TensorBoard logs source
 fractions before trimming and matched and retained counts for each source.
 The `references/` and `critic_interpolation/` range-scale histograms show the
 contrast multipliers by source for retained training pairs and matched endpoints.
+
+### Main refiner comparison
+
+Pass `--no-fabdem-references` at z11–z20 to use a frozen main refiner for
+training targets. The trainer uses the target zoom's main refiner through z14
+and the z14 refiner at z15–z20. The checkpoint comes from
+`<models>/stochastic_patch_refiner/zN/latest/generator.pt`. Generate it using
+the [main refiner training guide](../stochastic_patch_refiner/README.md#main-refiners-at-z11z14)
+before running the comparison. This mode fits its own calibration from
+unblurred refiner outputs.
+
+## Model architecture
 
 Upscaler checkpoints use safetensors with an ordered list of PyTorch layers in
 their JSON metadata. Training previews and standalone inference rebuild the
@@ -95,14 +125,16 @@ in addition to the one-pixel border trim on each side.
 The layer spec and loss weights are saved in `training_config.json`. The
 cardinal features require newly trained upscaler weights.
 
+## Calibration and sampling
+
 Training loads `<data>/stats/zN/calibration.json`. At z1–z10, a missing file triggers
 a fit from the level's ETOPO shards. Existing files must include the residual
-geometric mean and both cardinal difference asinh divisors. To replace an
-incomplete z1 file, run `python -m terrain_higan.training.patch_calibration 1`.
-Use the target zoom and pass the same `--base-dir` and `--stats-dir` if your
-training run uses custom roots.
+geometric mean and both cardinal difference asinh divisors. Rebuild an
+incomplete file with the [measured-shard calibration command](../../../../docs/environment.md#patch-calibration-from-measured-shards).
+Use matching shard and stats roots if you have overridden them for training.
 At z11–z20 with measured references, training fits calibration with the same
-balanced sampler it uses for training. The absolute elevation clip uses pixel
+balanced sampler it uses for training. This happens at startup and uses the
+reference shards and predecessor map pool. The absolute elevation clip uses pixel
 extrema from eligible FABDEM candidates recorded before reservoir sampling and
 eligible z10 ETOPO shards. The FABDEM source zoom is capped at z14 for both
 matching and calibration. The source shards must include the current
@@ -131,11 +163,40 @@ always have the same count. `--input-maps-per-batch` caps each candidate pool.
 `--patches-per-batch` controls the target number of training pairs.
 
 Use `--analysis-dir` to override the stats root. By default, calibration and
-PDFs live under `<data>/stats/zN/`. At z1–z10, use `--base-dir` to override the
-ETOPO root or `--patch-mean-pdf-path` to override the ETOPO PDF. At these zooms,
-real patch selection is independent of selected input means and
-upscaler outputs. Real rotations and reflections are off by default at every zoom.
+PDFs live under `<data>/stats/zN/`. At z1–z10, real patch selection is independent
+of selected input means and upscaler outputs. Real rotations and reflections
+are off by default at every zoom.
 Enable them with `--augment-real-patches` (config: `augment_real_patches=True`).
+
+## Materialized map pools
+
+Normal training rebuilds the target zoom's pool after export. To regenerate a
+pool from its saved model, run the map generator with that zoom. At z0 the
+command rebuilds the pool from `z0_generator/latest/generator.pt2`.
+
+```sh
+python -m terrain_higan.projects.zn_map_upscaler.generate_input_maps --z-level 0 --device cuda:0
+```
+
+The map generator also supports `--device cpu`. For a nonzero zoom it reads
+that level's `latest/upscaler.safetensors` and the previous zoom's map pool.
+Use `--maps-dir` to select the map root and `--output-dir` to write elsewhere.
+The default `--mode rebuild` replaces the selected output pool. Use
+`--mode append` to extend a pool to `--total-samples`.
+
+Pass `--input-map-loading-workers` to tune CPU staging during training
+(default 2). Training assembles batches across files and retains its cursor
+between steps, so it can read existing pools with different file sizes.
+`--input-map-generation-batch-size` sets the number of maps per model call
+after training (default 512), independently of the training candidate count.
+Training writes up to `input_maps_per_batch` maps per output file. The training
+configuration requires `input_map_total_samples` (default 1,048,576) to be
+divisible by `input_maps_per_batch`. The standalone command controls the maps
+per model call and per file with `--batch-size` and `--file-batch-size`. See the
+[profiling guide](../../../../docs/zn-map-upscaler-profiling.md)
+for input-map prefetch and timing details.
+
+## Training objectives and checkpoints
 
 The critic and hyperplanes receive five channels per patch. These are elevation
 in shared z0 units and signed north, east, south, and west neighbor-minus-center
@@ -165,6 +226,8 @@ unique within each lookup. A generated patch without an endpoint contributes
 only to the regular objective.
 
 When enabled in the other reference modes, interpolation uses the configured stochastic patch refiner.
+At z1–z10 this defaults to the same-zoom ETOPO refiner. Use `--refiner-path`
+to select a different checkpoint for those zooms.
 The refiner takes the 2×2-pooled generated patch and returns a refinement with the
 same block means. Its nine noise channels reuse the upscaler's noise from the
 same forward pass. The four patch-aligned values occupy the corners of each
@@ -188,15 +251,6 @@ measured matches, and `eligible_fraction` reports how many generated patches
 have a higher-scoring endpoint. Negative toward changes and positive away changes contribute to the
 loss. A large change in the expected direction appears in the histogram even
 when it contributes zero to the loss.
-
-With `--no-fabdem-references`, the main refiner checkpoint defaults to
-`<models>/stochastic_patch_refiner/zN/latest/generator.pt` through z14 and
-to `z14/latest/generator.pt` under the same root at z15–z20. Train and export
-each required main refiner with `stochastic_patch_refiner.train --source main`
-before starting the corresponding upscaler. This mode uses unblurred refiner
-outputs for calibration and requires the checkpoint whenever it supplies
-training references. The `--refiner-path` option applies to the
-interpolation refiner at z1–z10.
 
 Early stopping compares each completed loss window with the best
 previous window for each of the generator's hyperplane and parent-mean losses.
@@ -259,27 +313,26 @@ Mixed measured-reference runs also log `images/real_patches_fabdem` and
 `_cardinal_east_west` grids. The ETOPO previews show the range-adjusted patches
 seen by the critic.
 The `normalization/real_mean` and `normalization/real_std` scalars summarize
-the four calibrated difference channels. Critic-extreme
-previews and output-parent drift diagnostics remain available. The former
-reference-generator target/error diagnostics have been removed.
+the four calibrated difference channels. The `images/critic_real_highest`,
+`images/critic_real_lowest`, `images/critic_fake_highest`, and
+`images/critic_fake_lowest` grids show the most extreme critic scores and
+their patches from the current batch. Use `--critic-extreme-patch-count` to
+change the number displayed per grid (default 16).
 
-At every zoom, TensorBoard logs `images/large_scale_output_slope` on the same
-steps as `images/large_scale_output_map`. The slope image shows the local slope
-angle in grayscale using the same elevations as the color preview.
+Large-map previews stitch 64×64 outputs using overlapping input crops and
+shared full-map noise coordinates. TensorBoard logs `images/large_scale_output_slope`
+on the same steps as `images/large_scale_output_map`. The slope image shows the
+local slope angle in grayscale using the same elevations as the color preview.
 
 Upscaler checkpoints store the fixed residual response, clipping bounds, and
-log pixel step alongside the network. The current checkpoint format requires
-retraining upscalers saved with learned response scales. Python inference uses
-the z0 checkpoint's elevation normalization. The export writes that
+cardinal difference divisor alongside the network. The current checkpoint
+format requires retraining upscalers saved with learned response scales.
+Python inference uses the z0 checkpoint's elevation normalization. The export writes that
 normalization to `dataset_stats.json` for web model bundling.
 
 Normal runs record the reference source, resolved artifact paths, and patch
 calibration in `training_config.json`. They save `dataset_stats.json` and record
 completed steps in `training_state.json`. Runs at z1–z10 also save `patch_mean_pdf.pt`.
-Profiling includes reference generation
-or real loading/selection, normalization, and hyperplane
-ranges; `--profile-only` skips durable model artifacts and map materialization.
-After normal training, export and map-pool materialization follow the existing
-workflow. Generator architecture, noise inputs, receptive field, tiled geometry,
-and inference/export signatures are independent of the reference source.
-The reference source and calibration are training-only dependencies.
+The reference source and calibration are training dependencies. Use the
+[profiling guide](../../../../docs/zn-map-upscaler-profiling.md) for capture
+options and artifacts.

@@ -22,7 +22,7 @@ def setup_pytorch():
 
 
 def main(argv: list[str] | None = None):
-    parser = argparse.ArgumentParser(description="Train the terrain generation chain through z12")
+    parser = argparse.ArgumentParser(description="Run the upscaler training sequence configured in this script")
     parser.add_argument("--tensorboard-host")
     parser.add_argument("--tensorboard-port", type=int)
     args = parser.parse_args(argv)
