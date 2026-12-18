@@ -250,7 +250,6 @@ Default project-root-relative directories:
 
 - Python `>=3.10`
 - `affine`
-- `gradio`
 - `matplotlib`
 - `mpmath`
 - `numpy`

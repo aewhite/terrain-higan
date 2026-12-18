@@ -21,6 +21,7 @@ const { values } = parseArgs({
     batch: { type: "string" },
   },
 });
+const batchQuery = values.batch ? `?batch=${encodeURIComponent(values.batch)}` : "";
 const output = path.resolve(
   values.out || path.join(root, "runs/web-profile", new Date().toISOString().replace(/[:.]/g, "-")),
 );
@@ -403,11 +404,7 @@ async function runControl(config, view, base) {
       await page.waitForTimeout(250);
     };
     await stage("startup", async () => {
-      await page.goto(
-        base +
-          (view === "globe" ? "globe.html" : "") +
-          `?workers=${config.workers}${values.batch ? "&batch=" + encodeURIComponent(values.batch) : ""}#seed=4829347`,
-      );
+      await page.goto(base + (view === "globe" ? "globe.html" : "") + batchQuery + "#seed=4829347");
       await ready(page);
     });
     await page.keyboard.press("f");
@@ -561,10 +558,7 @@ async function runCase(config, view, base) {
         JSON.stringify({ config, view, stages, errors, cdpErrors: cdp.errors }, null, 2),
       );
     };
-    const url =
-      base +
-      (view === "globe" ? "globe.html" : "") +
-      `?workers=${config.workers}${values.batch ? "&batch=" + encodeURIComponent(values.batch) : ""}#seed=4829347`;
+    const url = base + (view === "globe" ? "globe.html" : "") + batchQuery + "#seed=4829347";
     await stage("startup", async () => {
       await page.goto(url);
       return ready(page);
@@ -681,7 +675,7 @@ function report(results) {
     lines.push(
       `## ${r.config.name} ${r.view}`,
       "",
-      `Viewport: ${r.config.viewport.width}×${r.config.viewport.height}, DPR ${r.config.dpr}, workers ${r.config.workers}. GPU: ${r.environment.gpu || "2D canvas"}.`,
+      `Viewport: ${r.config.viewport.width}×${r.config.viewport.height}, DPR ${r.config.dpr}. GPU: ${r.environment.gpu || "2D canvas"}.`,
       "",
     );
     for (const s of r.stages) {
@@ -764,9 +758,8 @@ async function main() {
         mobile: false,
         viewport: { width: 1280, height: 800 },
         dpr: 1,
-        workers: 1,
       },
-      { name: "mobile", mobile: true, viewport: { width: 375, height: 812 }, dpr: 2, workers: 1 },
+      { name: "mobile", mobile: true, viewport: { width: 375, height: 812 }, dpr: 2 },
     ];
     for (const c of configurations)
       for (const view of ["map", "globe"]) {

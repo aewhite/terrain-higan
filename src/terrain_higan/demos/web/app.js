@@ -829,8 +829,6 @@
     ui.bundle.title = `Model bundle ${modelBundle}`;
     const workerOptions = new URLSearchParams(location.search);
     workerOptions.set("mobile", TerrainHiGAN.mobileView ? "1" : "0");
-    workerOptions.delete("workers");
-    workerOptions.delete("threads");
     workerOptions.set("bundle", modelBundle);
     modelWorker = new Worker(`./model-worker.js?${workerOptions}`);
     TerrainHiGAN.refinement.setWorker(modelWorker);

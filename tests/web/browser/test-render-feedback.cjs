@@ -237,7 +237,7 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
         await route.continue();
       });
       const maxModel = view ? "&maxModel=3" : "";
-      await page.goto(baseUrl + view + "?workers=1&backend=wasm#seed=4829347&z=0" + maxModel);
+      await page.goto(baseUrl + view + "?backend=wasm#seed=4829347&z=0" + maxModel);
       await page.waitForFunction(
         () => document.querySelector("#render-progress-label").textContent.includes("Download z0"),
         {},

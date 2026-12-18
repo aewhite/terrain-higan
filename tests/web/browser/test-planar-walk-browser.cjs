@@ -74,7 +74,7 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
           }
         };
       });
-    await page.goto(`${baseUrl}?backend=wasm&workers=2#seed=1&z=18&x=-293988345&y=31759354`);
+    await page.goto(`${baseUrl}?backend=wasm#seed=1&z=18&x=-293988345&y=31759354`);
     await page.waitForFunction(
       () => Number(document.getElementById("world").dataset.modelRuns) > 0,
     );

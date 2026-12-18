@@ -388,8 +388,6 @@
     worker?.terminate();
     const options = new URLSearchParams(location.search);
     options.set("mobile", TerrainHiGAN.mobileView ? "1" : "0");
-    options.delete("workers");
-    options.delete("threads");
     options.set("bundle", TerrainHiGAN.bundle);
     worker = new Worker(`./globe-worker.js?${options}`);
     TerrainHiGAN.refinement.setWorker(worker);

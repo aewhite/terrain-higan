@@ -54,8 +54,8 @@ async function checkCoastlineSeam(browser) {
     });
     await page.goto(baseUrl);
     const result = await page.evaluate(async () => {
-      const makeGenerator = (workers) => {
-        const worker = new Worker(`./model-worker.js?backend=wasm&threads=4&workers=${workers}`);
+      const makeGenerator = () => {
+        const worker = new Worker("./model-worker.js?backend=wasm");
         let id = 0;
         const pending = new Map();
         worker.onmessage = ({ data }) => {
@@ -109,8 +109,8 @@ async function checkCoastlineSeam(browser) {
           },
         };
       };
-      const cached = makeGenerator(4),
-        fresh = makeGenerator(1);
+      const cached = makeGenerator(),
+        fresh = makeGenerator();
       try {
         // Compare both sides of the reported coastline break with one continuous request.
         const reference = await cached.generate(1064960, 512);
@@ -226,7 +226,7 @@ async function checkCoastlineSeam(browser) {
         }
       };
     });
-    await page.goto(baseUrl + "?backend=wasm&threads=4#seed=4829347&z=0");
+    await page.goto(baseUrl + "?backend=wasm#seed=4829347&z=0");
     await ready(page);
     assert.equal(new URLSearchParams(new URL(page.url()).hash.slice(1)).get("z"), "0");
     assert.equal(await page.locator("#seed").count(), 0);
@@ -366,7 +366,7 @@ async function checkCoastlineSeam(browser) {
     await ready(page, 300000);
     await inspectCanvas(page, "desktop");
     const deepestPage = await browser.newPage({ viewport: { width: 320, height: 240 } });
-    await deepestPage.goto(baseUrl + "?backend=wasm&workers=1#seed=4829347&z=20&x=-7&y=-3");
+    await deepestPage.goto(baseUrl + "?backend=wasm#seed=4829347&z=20&x=-7&y=-3");
     await deepestPage.waitForFunction(
       () => document.getElementById("model").textContent === "z20s",
       {},
@@ -395,8 +395,6 @@ async function checkCoastlineSeam(browser) {
     assert.deepEqual(errors, []);
     console.log(
       JSON.stringify({
-        workers: 1,
-        threadsPerWorker: 1,
         retina: [800, 640],
         previewColors: preview.colors,
         z0Runs: runs,

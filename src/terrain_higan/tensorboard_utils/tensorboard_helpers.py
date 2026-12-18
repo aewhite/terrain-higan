@@ -13,9 +13,6 @@ from terrain_higan.paths import DEFAULT_RUNS_DIR, setting
 # Marker file name to indicate a valid tensorboard run directory
 VALID_RUN_MARKER_FILE = ".tensorboard_valid"
 
-# Marker file name to indicate a training run completed successfully
-TRAINING_COMPLETE_MARKER_FILE = ".tensorboard_training_complete"
-
 # Maximum number of TensorBoard run directories to keep (newest first)
 MAX_RUN_DIRECTORIES = 25
 

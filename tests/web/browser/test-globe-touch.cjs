@@ -122,7 +122,7 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
     phone.on("request", (r) => {
       if (r.url().includes("ort.wasm.min.js")) cpuRuntime.push(r.url());
     });
-    await phone.goto(baseUrl + "globe.html?workers=1&backend=wasm#seed=4829347");
+    await phone.goto(baseUrl + "globe.html?backend=wasm#seed=4829347");
     await phone.waitForFunction(
       () => ["ready", "failed"].includes(document.getElementById("render-indicator").dataset.state),
       {},

@@ -241,8 +241,7 @@ Both viewers use one terrain worker with one ONNX Runtime instance and one seria
 inference queue. WebGPU is preferred for every model, including z0 and mobile.
 There are no nested inference workers or separate runtimes competing for the GPU,
 and model inputs/results stay in the terrain worker instead of being copied or
-transferred between workers. ONNX WASM threading stays at one; the legacy
-`workers` and `threads` query parameters are ignored.
+transferred between workers. ONNX WASM uses one CPU thread.
 
 Desktop WebGPU combines up to four ready canonical blocks with matching models
 and input shapes into one ONNX batch. Calls remain serialized in the terrain

@@ -37,10 +37,8 @@ from terrain_higan.paths import DEFAULT_DATA_DIR, DEFAULT_ETOPO_VRT, DEFAULT_RUN
 
 ELEVATION_DATA = DEFAULT_ETOPO_VRT
 
-# Worker-local storage for VRT file handles and call counter
-# Each worker process will have its own copy of these variables
+# Each worker process opens its own VRT handle.
 _worker_vrt = None
-_worker_call_count = 0
 
 def random_lat_lon() -> tuple[float, float]:
     u = random.uniform(-1, 1)
@@ -55,7 +53,7 @@ def init_worker(worker_id: int, elevation_data: Path = DEFAULT_ETOPO_VRT):
     Args:
         worker_id: Unique ID for this worker (0-indexed)
     """
-    global _worker_vrt, _worker_call_count, ELEVATION_DATA
+    global _worker_vrt, ELEVATION_DATA
     ELEVATION_DATA = elevation_data
     
     # Set a good random seed for this worker
@@ -74,16 +72,13 @@ def init_worker(worker_id: int, elevation_data: Path = DEFAULT_ETOPO_VRT):
     # Disable readdir on open to reduce memory
     os.environ.setdefault('GDAL_DISABLE_READDIR_ON_OPEN', 'EMPTY_DIR')
     
-    # Initialize call counter
-    _worker_call_count = 0
-    
     # Open VRT file once per worker
     _worker_vrt = rasterio.open(ELEVATION_DATA)
     
     print(f"Worker {worker_id} (PID {process_id}) initialized with seed {seed}")
 
 def extract_patch(area_ratio: float = 0.005, output_size: int = 1536 * 2):
-    global _worker_vrt, _worker_call_count
+    global _worker_vrt
     gc.collect()
     
     lat, lon = random_lat_lon()
@@ -135,18 +130,9 @@ def extract_patch(area_ratio: float = 0.005, output_size: int = 1536 * 2):
 
 class ETOPOpatchDataset(Dataset):
     """Dataset that generates random ETOPO patches infinitely."""
-    
-    def __init__(self, area_ratio: float = 0.005, output_size: int = 1536):
-        """
-        Args:
-            area_ratio: Ratio of Earth's surface area to cover
-            output_size: Output patch size in pixels
-        """
-        # Use a very large size to make the dataset effectively infinite
-        self.size = sys.maxsize
-    
+
     def __len__(self):
-        return self.size
+        return sys.maxsize
     
     def __getitem__(self, idx):
         # Ignore idx since we generate random patches

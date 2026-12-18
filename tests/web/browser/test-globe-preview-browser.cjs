@@ -46,7 +46,7 @@ const output = path.join(rootDir, "runs/globe-viewer");
           }
         };
       });
-      await page.goto(`${baseUrl}globe.html?workers=2&backend=wasm#seed=4829347`);
+      await page.goto(`${baseUrl}globe.html?backend=wasm#seed=4829347`);
       await page.waitForFunction(() => globalThis.TerrainHiGAN?.globe?.GlobeRenderer);
       await page.evaluate(() => {
         const prototype = TerrainHiGAN.globe.GlobeRenderer.prototype;

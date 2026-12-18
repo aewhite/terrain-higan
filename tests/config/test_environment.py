@@ -151,7 +151,6 @@ def test_preprocessing_cli_passes_vrt_to_workers_and_respects_gdal_override(tmp_
     opened = Mock()
     monkeypatch.setattr(process.rasterio, "open", opened)
     monkeypatch.setattr(process, "_worker_vrt", None)
-    monkeypatch.setattr(process, "_worker_call_count", 0)
     monkeypatch.setattr(process, "ELEVATION_DATA", None)
     monkeypatch.setattr(process.random, "seed", Mock())
     monkeypatch.setattr(process.np.random, "seed", Mock())
