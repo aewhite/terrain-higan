@@ -127,7 +127,7 @@ class AnalyzePatchesTests(unittest.TestCase):
         detail = torch.tensor([[3., -3.], [-3., 3.]], dtype=torch.float64).repeat(2, 2)
         varied = 20 + F.interpolate(coarse, scale_factor=2, mode="nearest") + detail
         patches = torch.cat((varied, (20 + (varied - 20) / 1000).expand(255, -1, -1, -1)))
-        structure, residual = patch_calibration.patch_components(patches)
+        structure, residual = analysis._patch_components(patches)
         torch.testing.assert_close(structure[:1], coarse)
         torch.testing.assert_close(residual[:1], detail.reshape(1, 1, 4, 4))
         torch.testing.assert_close(

@@ -280,9 +280,11 @@ below `<data>/stats/zN/` for ETOPO and
 `<data>/stats/fabdem/zN/` for FABDEM. Use `--base-dir` and `--stats-dir` for
 custom roots, and `--save-mean-pdf` to write a PDF from the fit sample as well.
 
-The file contains structure, residual, and scale-invariant residual asinh fits,
-pre-transform bounds, the geometric mean of nonzero residual magnitudes, and
-separate cardinal difference divisors for the parent and critic grids.
-`--sample-size` limits the fit sample. Bounds and the residual geometric mean
-use the full scan. Regenerate older calibration files that lack required fields
-with the current command.
+Format 4 records the residual asinh fit, elevation and residual bounds,
+the geometric mean of nonzero residual magnitudes, and separate cardinal
+difference divisors for the parent and critic grids. It records the sample and
+scan counts, patch and batch sizes, and noise settings. `--sample-size` limits
+the fit sample. Bounds and the residual geometric mean use the full scan.
+Regenerate older calibration files with the current command. The
+[offline patch report](research.md#patch-analysis) computes pooled-structure
+and scale-invariant residual fits and sin/cos diagnostics from the shards.

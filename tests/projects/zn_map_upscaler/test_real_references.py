@@ -242,8 +242,8 @@ def test_training_etopo_references_use_calibration(tmp_path, z_level, write_cali
     assert kwargs["patch_features"].divisor.item() == pytest.approx(calibration.critic_difference_asinh_divisor)
     assert kwargs["residual_geometric_mean"] == calibration.residual_geometric_mean
     model = kwargs["model"]
-    assert model.output_response.vs.item() == pytest.approx(calibration.asinh.residual.vs)
-    assert model.output_response.vh.item() == pytest.approx(calibration.asinh.residual.vh)
+    assert model.output_response.vs.item() == pytest.approx(calibration.residual_asinh_fit.vs)
+    assert model.output_response.vh.item() == pytest.approx(calibration.residual_asinh_fit.vh)
     assert model.cardinal_difference_asinh_divisor.item() == pytest.approx(calibration.cardinal_difference_asinh_divisor)
     for optimizer in (kwargs["model_optimizer"], kwargs["critic_optimizer"]):
         for parameter in optimizer.param_groups[0]["params"]:

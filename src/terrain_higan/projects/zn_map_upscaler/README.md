@@ -118,9 +118,8 @@ cardinal features require newly trained upscaler weights.
 ## Calibration and sampling
 
 Training loads `<data>/stats/zN/calibration.json`. At z1–z10, a missing file triggers
-a fit from the level's ETOPO shards. Existing files must include the residual
-geometric mean and both cardinal difference asinh divisors. Rebuild an
-incomplete file with the [measured-shard calibration command](../../../../docs/environment.md#patch-calibration-from-measured-shards).
+a fit from the level's ETOPO shards. Regenerate older calibration files in
+the current format with the [measured-shard calibration command](../../../../docs/environment.md#patch-calibration-from-measured-shards).
 Use matching shard and stats roots if you have overridden them for training.
 At z11–z20 with measured references, training fits calibration with the same
 balanced sampler it uses for training. This happens at startup and uses the
