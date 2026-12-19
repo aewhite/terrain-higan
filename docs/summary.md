@@ -29,7 +29,7 @@ Source code lives under `src/terrain_higan/`.
 | `models/` | Shared layers and critic features |
 | `projects/` | Model definitions, training entry points, and export code for each model family |
 | `inference/` | Standalone checkpoint loading, coordinate-addressed noise, and region generation |
-| `research/` | Offline patch reports, DCT diagnostics, and training diagrams |
+| `research/` | Offline patch reports and training diagrams |
 | `demos/` | Python map-to-image demo and the ONNX-powered browser viewers |
 
 ## Artifacts

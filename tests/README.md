@@ -48,12 +48,9 @@ python -m pytest tests/inference tests/demos tests/packaging
 python -m pytest tests/projects/zn_map_upscaler
 python -m pytest -m cuda
 python -m pytest -m export
-python -m pytest -m diagnostics
 ```
 
 The default suite runs functional assertions, including ETOPO chart data checks.
-The `diagnostics` marker runs the full raw and residual chart renders on demand.
-Use `-m 'diagnostics or not diagnostics'` to include both in one run.
 CUDA-specific cases skip when CUDA is unavailable. Run the complete suite on the
 CUDA host before handing off shared training/model changes. The `export` group
 checks actual PyTorch/ONNX artifacts, dynamic shapes, and model state preservation.

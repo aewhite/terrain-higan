@@ -11,7 +11,6 @@ import torch.nn.functional as F
 from torch.utils.tensorboard import SummaryWriter
 
 from terrain_higan.etopo.sampling import select_pdf_weighted_values
-from terrain_higan.etopo.dct_scaling import MAGNITUDE_FLOOR, dct_basis
 from terrain_higan.etopo.normalization import denormalize_elevation
 from terrain_higan.inference.units import meters_per_pixel
 from terrain_higan.models.cardinal_differences import CardinalDifferences
@@ -647,14 +646,12 @@ class ZnUpscalerTensorBoardStage:
             log_every_steps: int,
             image_every_steps: int,
             critic_extreme_patch_count: int = 16,
-            dct_patch_size: int | None = None,
     ) -> None:
         self._writer = writer
         self._log_every_steps = log_every_steps
         self._image_every_steps = image_every_steps
         self._critic_extreme_patch_count = critic_extreme_patch_count
         self._cardinal_differences = CardinalDifferences()
-        self._dct_basis = torch.from_numpy(dct_basis(dct_patch_size)) if dct_patch_size is not None else None
 
     def run(self, context: TrainingContext[ZnUpscalerStepData]) -> None:
         data = context.step_data
@@ -675,8 +672,6 @@ class ZnUpscalerTensorBoardStage:
         if context.step_number % self._log_every_steps == 0:
             with profile_range("logging/scalars"):
                 self._log_scalars(context.step_data, context.step_number)
-                if self._dct_basis is not None:
-                    self._log_dct(context.step_data, context.step_number)
             with profile_range("logging/histograms"):
                 self._log_histograms(context.step_data, context.step_number)
 
@@ -734,19 +729,6 @@ class ZnUpscalerTensorBoardStage:
         )
         for tag, value in diagnostics:
             self._writer.add_scalar(tag, value.item(), step_number)
-
-    @torch.no_grad()
-    def _log_dct(self, data: ZnUpscalerStepData, step: int) -> None:
-        patches = torch.cat((data.real_patches, data.generated_patches)).double().squeeze(1)
-        basis = self._dct_basis.to(device=patches.device)
-        centered = patches - patches.mean(dim=(-2, -1), keepdim=True)
-        coefficients = (basis @ centered @ basis.T).flatten(1)[:, 1:]
-        logs = coefficients.abs().clamp_min(MAGNITUDE_FLOOR).log()
-        batch_means = logs.reshape(2, len(data.real_patches), -1).mean(dim=1).tolist()
-        for population, values in zip(("real", "generated"), batch_means):
-            for index, value in enumerate(values, start=1):
-                row, column = divmod(index, len(basis))
-                self._writer.add_scalar(f"dct/{population}/r{row}_c{column}", value, step)
 
     def _log_histograms(self, step_data: ZnUpscalerStepData, step_number: int) -> None:
         histograms = (

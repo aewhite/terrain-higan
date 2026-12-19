@@ -42,31 +42,6 @@ standard deviation over both directions of each pair. The charts show raw
 nonzero magnitudes, the two signed distributions on a shared scale, and
 P50/P95/P99 among nonzero magnitudes for each transform.
 
-## DCT diagnostics
-
-```sh
-python -m terrain_higan.research.plot_dct_histograms --source raw
-```
-
-Both modes sample patches from z7–z10 ETOPO and balance the sample by patch
-mean. Raw mode normalizes with the shared z0 statistics and centers each
-patch. `--source residual` analyzes patch-standardized nearest-upscaling
-residuals. Each mode computes spectral scale factors and fits independent asinh
-multipliers for unit population standard deviation. The multipliers and their
-achieved standard deviations are saved in `*_asinh_scales.csv` with a
-companion PNG.
-
-The DCT fits extrapolate each non-DC cell's mean log magnitude through z9
-and z10 to predict z11–z20. Exponentiating gives geometric-mean magnitudes.
-The outputs include fits, predictions, and the exact chart points with their
-generation timestamp. Both linear and log plots use a magnitude floor of
-`1e-12` when computing those statistics.
-
-The charts and CSVs go under `<runs>/raw_dct_histograms/` or
-`<runs>/residual_dct_histograms/`. By default the raw prediction CSV goes to
-`<data>/analysis/raw_dct_predictions.csv`. Set `--output-dir` to put all outputs
-from the selected mode in one directory. Use `--help` for sampling options.
-
 ## Training diagrams
 
 On macOS, install the D2 CLI with `brew install d2`. From the configured

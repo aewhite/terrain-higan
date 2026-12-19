@@ -183,7 +183,6 @@ def _train_and_save(config: ZnUpscalerConfig) -> None:
                 log_every_steps=config.log_every_steps,
                 image_every_steps=config.image_every_steps,
                 critic_extreme_patch_count=config.critic_extreme_patch_count,
-                dct_patch_size=config.patch_size if config.use_fabdem_references else None,
             ),
             ZnUpscalerLargeMapPreviewStage(
                 writer,

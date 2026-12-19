@@ -255,18 +255,12 @@ The final safetensors, PT2, and ONNX exports use the absolute-best snapshot when
 available. Map materialization uses those exports. `training_state.json`
 records the export step and the selected batch's parent-mean MSE when available.
 
-## References and diagnostics at z11–z20
+## References at z11–z20
 
 The generator's 10×10 patch comes from the same parent location used to choose
 the measured reference.
 Real rotations and reflections follow `--augment-real-patches`, which defaults
 to off. These levels use the shared critic, hyperplane, and parent-mean losses.
-
-At each scalar logging step, TensorBoard reports all 99 non-DC DCT coefficients
-for each population under `dct/real/r#_c#` and `dct/generated/r#_c#`. Each scalar
-is the batch mean of the natural log of that coefficient's magnitude in
-globally normalized elevation units, with magnitudes floored at `1e-12`.
-These measurements are diagnostics. The trainer reads no DCT projection file.
 
 ## Reconstruction and parent means
 

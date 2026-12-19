@@ -39,9 +39,8 @@ test = ["pytest>=9"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
-addopts = ["--import-mode=importlib", "--strict-config", "--strict-markers", "-m", "not diagnostics"]
+addopts = ["--import-mode=importlib", "--strict-config", "--strict-markers"]
 markers = [
     "cuda: requires a CUDA device",
     "export: validates PyTorch or ONNX export artifacts",
-    "diagnostics: renders the full diagnostic chart bundles",
 ]
