@@ -79,7 +79,7 @@ def export_z0_generator(
                 temporary_onnx_path,
                 temporary_metadata_path,
         ):
-            _remove_if_exists(temporary_path)
+            temporary_path.unlink(missing_ok=True)
 
     if update_latest:
         update_latest_symlink(config.model_dir, output_dir)
@@ -177,10 +177,3 @@ def _write_metadata(
 
 def _temporary_path(path: Path) -> Path:
     return path.with_name(f".{path.name}.{uuid4().hex}.tmp")
-
-
-def _remove_if_exists(path: Path) -> None:
-    try:
-        path.unlink()
-    except FileNotFoundError:
-        pass

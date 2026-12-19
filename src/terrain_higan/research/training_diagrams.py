@@ -256,10 +256,7 @@ def main(argv=None):
     executable = shutil.which(args.d2)
     if executable is None:
         parser.exit(1, f"D2 executable not found: {args.d2}. Install with `brew install d2` or pass --d2.\n")
-    try:
-        viewer, static_dir = generate_diagrams(args.output_dir.expanduser(), executable)
-    except (OSError, RuntimeError) as error:
-        parser.exit(1, f"Could not render training diagrams: {error}\n")
+    viewer, static_dir = generate_diagrams(args.output_dir.expanduser(), executable)
     print(f"Open the offline viewer at {viewer}")
     print(f"Standalone figures are in {static_dir}")
 

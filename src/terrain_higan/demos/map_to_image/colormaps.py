@@ -145,10 +145,7 @@ def realistic(elevation_m: np.ndarray) -> np.ndarray:
 
 
 def render(name: str, elevation_m: np.ndarray) -> np.ndarray:
-    try:
-        renderer = {"greyscale": greyscale, "elevation": elevation, "realistic": realistic}[name]
-    except KeyError as error:
-        raise ValueError(f"Unknown colormap {name!r}") from error
+    renderer = {"greyscale": greyscale, "elevation": elevation, "realistic": realistic}[name]
     return renderer(elevation_m)
 
 

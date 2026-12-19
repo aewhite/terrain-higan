@@ -2,6 +2,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
+import pytest
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -147,7 +148,7 @@ def test_generate_maps_rejects_mismatched_level_name_before_rebuild(tmp_path) ->
     marker = output_dir / "keep.txt"
     marker.write_text("keep")
 
-    try:
+    with pytest.raises(ValueError, match="Expected level_name 'z11s'"):
         input_maps.generate_maps(
             z_level=11,
             level_name="z11",
@@ -163,9 +164,5 @@ def test_generate_maps_rejects_mismatched_level_name_before_rebuild(tmp_path) ->
             device=torch.device("cpu"),
             progress=False,
         )
-    except ValueError:
-        pass
-    else:
-        raise AssertionError("Accepted a normal-series name for z11s")
 
     assert marker.read_text() == "keep"

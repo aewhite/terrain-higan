@@ -342,10 +342,7 @@ def _parse_arguments(argv):
     parser.add_argument("--prefetch-factor", type=int, default=2)
     args = parser.parse_args(argv)
     if args.workers is None:
-        try:
-            args.workers = physical_core_count()
-        except (ValueError, OSError, subprocess.CalledProcessError) as exc:
-            parser.error(str(exc))
+        args.workers = physical_core_count()
     if min(args.patch_size, args.target_patches, args.windows, args.prefetch_factor) <= 0:
         parser.error("Patch size, target count, window count, and prefetch factor must be positive")
     if args.workers < 0 or (args.seed is not None and args.seed < 0):

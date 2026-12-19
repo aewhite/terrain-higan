@@ -24,6 +24,7 @@ class Z0GeneratorExportTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.temporary_dir = TemporaryDirectory()
+        cls.addClassCleanup(cls.temporary_dir.cleanup)
         cls.root = Path(cls.temporary_dir.name)
         cls.config = Z0GeneratorConfig(
             generated_size=48,
@@ -36,15 +37,7 @@ class Z0GeneratorExportTest(unittest.TestCase):
         }
         for parameter in cls.generator.parameters():
             parameter.grad = torch.ones_like(parameter)
-        try:
-            cls.paths = export_z0_generator(cls.generator, cls.config)
-        except Exception:
-            cls.temporary_dir.cleanup()
-            raise
-
-    @classmethod
-    def tearDownClass(cls) -> None:
-        cls.temporary_dir.cleanup()
+        cls.paths = export_z0_generator(cls.generator, cls.config)
 
     def test_artifact_names_metadata_and_relative_latest(self) -> None:
         assert self.paths == (

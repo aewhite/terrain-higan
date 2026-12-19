@@ -58,10 +58,7 @@ def load_z0_normalization(path: Path) -> ElevationNormalization:
 def load_z0(path: Path) -> Z0Generator:
     state_dict = _state_dict(path)
     model = Z0Generator(normalization=load_z0_normalization(path))
-    try:
-        model.load_state_dict(state_dict, strict=True)
-    except RuntimeError as error:
-        raise ValueError(f"Incompatible z0 checkpoint {path}: {error}") from error
+    model.load_state_dict(state_dict, strict=True)
     return model.eval()
 
 
@@ -74,10 +71,7 @@ def load_upscaler(path: Path) -> Upscaler:
     model = Upscaler(
         layers=json.loads(metadata["layers"]),
     )
-    try:
-        model.load_state_dict(state_dict, strict=True)
-    except RuntimeError as error:
-        raise ValueError(f"Incompatible upscaler checkpoint {path}: {error}") from error
+    model.load_state_dict(state_dict, strict=True)
     return model.eval()
 
 

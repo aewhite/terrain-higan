@@ -142,6 +142,17 @@ def test_tensorboard_uses_current_interpreter_and_explicit_overrides(tmp_path, m
     assert command[command.index("--port") + 1] == "6011"
 
 
+def test_tensorboard_launch_propagates_process_creation_failure(tmp_path, monkeypatch):
+    from terrain_higan.tensorboard_utils import tensorboard_helpers as helpers
+
+    monkeypatch.setattr(helpers, "is_tensorboard_running", lambda port: False)
+    launch = Mock(side_effect=PermissionError("cannot start subprocess"))
+    monkeypatch.setattr(helpers.subprocess, "Popen", launch)
+
+    with pytest.raises(PermissionError, match="cannot start subprocess"):
+        helpers.start_tensorboard_detached(tmp_path)
+
+
 def test_preprocessing_cli_passes_vrt_to_workers_and_respects_gdal_override(tmp_path, monkeypatch):
     pytest.importorskip("rasterio", reason="preprocessing checks require the geospatial dependencies")
     pytest.importorskip("pyproj", reason="preprocessing checks require the geospatial dependencies")
