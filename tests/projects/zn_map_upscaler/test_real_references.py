@@ -44,7 +44,7 @@ def make_stage(z_level=1, critic=None, device="cpu", **weights):
         patch_features=CriticPatchFeatures(0.25).to(device),
         model_optimizer=torch.optim.SGD(model.parameters(), lr=0.001),
         critic_optimizer=torch.optim.SGD(critic.parameters(), lr=0.001),
-        patch_size=size, patches_per_batch=2, **options,
+        patch_size=size, **options,
     )
     data = ZnUpscalerStepData()
     data.input_map = torch.zeros(2, 1, size // 2 + 9, size // 2 + 9, device=device)
@@ -348,7 +348,7 @@ def test_critic_interpolation_trains_only_neighbor_scores(device, score_case):
 def test_training_rejects_mismatched_real_and_fake_counts():
     stage, context, model, critic, probes = make_stage()
     context.step_data.real_patches = context.step_data.real_patches[:1]
-    with pytest.raises(ValueError, match="shapes/counts"):
+    with pytest.raises(RuntimeError, match="equal size"):
         stage.run(context)
 
 

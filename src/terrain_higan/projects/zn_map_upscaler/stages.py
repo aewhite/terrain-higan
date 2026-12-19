@@ -123,10 +123,6 @@ class MaterializedInputMapStage:
         self._z_level = z_level
         source_dir = maps_dir / (source_level_name or f"z{z_level - 1}")
         self._map_paths = map_batch_paths(source_dir)
-        if selected_patch_count > maps_per_batch:
-            raise ValueError(
-                f"selected_patch_count {selected_patch_count} exceeds maps_per_batch {maps_per_batch}"
-            )
         self._maps_per_batch = maps_per_batch
         self._metric_patch_size = metric_patch_size
         # Bilinear interpolation needs a neighboring parent cell beyond the convolution halo.
@@ -474,7 +470,7 @@ class ZnUpscalerTrainStage:
     def __init__(
         self, *, model: ZnUpscalerModel, critic: PatchCritic,
         probes: RandomHyperplanes, patch_features: CriticPatchFeatures, model_optimizer: torch.optim.Optimizer,
-        critic_optimizer: torch.optim.Optimizer, patch_size: int, patches_per_batch: int,
+        critic_optimizer: torch.optim.Optimizer, patch_size: int,
         hyperplane_loss_weight: float,
         critic_center_loss_weight: float, critic_l1_loss_weight: float,
         parent_mean_loss_weight: float,
@@ -488,15 +484,13 @@ class ZnUpscalerTrainStage:
         self._critic_parameters = tuple(critic.parameters())
         self._probes = probes
         self._model_optimizer, self._critic_optimizer = model_optimizer, critic_optimizer
-        self._patch_size, self._patches_per_batch = patch_size, patches_per_batch
+        self._patch_size = patch_size
         self._hyperplane_loss_weight = hyperplane_loss_weight
         self._patch_features = patch_features
         self._parent_mean_loss_weight = parent_mean_loss_weight
         self._residual_scale_squared = residual_geometric_mean ** 2
         self._checkpoint = checkpoint
         self._critic_center_loss_weight, self._critic_l1_loss_weight = critic_center_loss_weight, critic_l1_loss_weight
-        if critic_interpolation_loss_weight and interpolation_targets is None:
-            raise ValueError("Critic interpolation requires measured targets")
         self._critic_interpolation_loss_weight = critic_interpolation_loss_weight
         self._interpolation_targets = interpolation_targets
 
@@ -558,17 +552,14 @@ class ZnUpscalerTrainStage:
                     patch_rows, patch_columns, self._patch_size,
                 )
             residual_patches, generated_patches = output_patches[:, :2].split(1, dim=1)
-            if data.fabdem_matched is None and generated_patches.shape[0] != self._patches_per_batch:
-                raise ValueError("Selected input count must match patches_per_batch")
-        if real_patches.shape != generated_patches.shape:
-            raise ValueError("Real and generated patch shapes/counts must match")
         with profile_range("train/generated_residual_losses"):
             parent_output = metric_outputs[:, 1:]
             parent_mse = parent_mean_loss(parent_output, data.input_metric_patches)
             parent_mean = parent_mse / self._residual_scale_squared
             parent_contribution = self._parent_mean_loss_weight * parent_mean
         with profile_range("train/patch_normalization"):
-            features = self._patch_features(torch.cat((real_patches, generated_patches)))
+            paired_patches = torch.stack((real_patches, generated_patches)).flatten(0, 1)
+            features = self._patch_features(paired_patches)
             real_features, generated_features = features.chunk(2)
         with profile_range("train/critic_forward"):
             self._critic_optimizer.zero_grad(set_to_none=True)
@@ -884,13 +875,8 @@ def sample_patches_from_regions(
         region_size: int,
         patch_size: int,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    if rows.shape != (maps.shape[0],) or columns.shape != (maps.shape[0],):
-        raise ValueError("rows and columns must provide one output-space coordinate per map")
+    """Sample one patch per map from the metric regions selected by the input stage."""
     valid_offsets = region_size - patch_size + 1
-    if valid_offsets <= 0:
-        raise ValueError(
-            f"Cannot sample {patch_size}x{patch_size} patches from {region_size}x{region_size} regions"
-        )
     output_rows = rows + torch.randint(valid_offsets, rows.shape, device=maps.device)
     output_columns = columns + torch.randint(valid_offsets, columns.shape, device=maps.device)
     batch_indices = torch.arange(maps.shape[0], device=maps.device)

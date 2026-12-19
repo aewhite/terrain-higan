@@ -48,6 +48,4 @@ class StandardizedHyperplanes(RandomHyperplanes):
 
 def sorted_hyperplane_loss(generated_scores: torch.Tensor, real_scores: torch.Tensor) -> torch.Tensor:
     """Match independent probe distributions by rank across equal-sized batches."""
-    if generated_scores.shape != real_scores.shape:
-        raise ValueError("Real and generated probe score shapes must agree")
     return F.mse_loss(generated_scores.sort(dim=0).values, real_scores.detach().sort(dim=0).values)

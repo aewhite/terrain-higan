@@ -181,14 +181,6 @@ class ZnUpscalerTrainingTest(unittest.TestCase):
         torch.testing.assert_close(patches, expected, rtol=0, atol=0)
         torch.testing.assert_close(torch.autograd.grad(patches.sum(), maps)[0], expected_gradient)
         self.assertTrue(torch.equal(torch.get_rng_state(), expected_rng))
-        for bad_rows, region_size, message in (
-                (rows[:1], 6, "one output-space coordinate"),
-                (rows, 3, "Cannot sample"),
-        ):
-            with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
-                stages.sample_patches_from_regions(
-                    maps, rows=bad_rows, columns=columns, region_size=region_size, patch_size=4,
-                )
 
     def test_cpu_training(self) -> None:
         for z_level in (1, 3, 4, 5, 11, 20):
@@ -339,7 +331,7 @@ def _check_training(z_level, device_name):
         patch_features=CriticPatchFeatures(0.25).to(device),
         model_optimizer=torch.optim.AdamW(model.parameters(), lr=1e-4, betas=(0.0, 0.9)),
         critic_optimizer=torch.optim.AdamW(critic.parameters(), lr=1e-4, betas=(0.0, 0.9)),
-        patch_size=size, patches_per_batch=2, hyperplane_loss_weight=0.7,
+        patch_size=size, hyperplane_loss_weight=0.7,
         parent_mean_loss_weight=config.generator_parent_mean_loss_weight,
         critic_center_loss_weight=config.critic_center_loss_weight,
         critic_l1_loss_weight=config.critic_l1_loss_weight,

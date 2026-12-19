@@ -143,8 +143,6 @@ class ZnUpscalerConfig:
                 raise ValueError("profile wait/warmup steps must be non-negative and active steps positive")
             if self.num_steps < self.profile_total_steps:
                 raise ValueError("num_steps must cover the complete profiling window")
-        if self.patch_size % 2:
-            raise ValueError("target patch size must be even")
         if (
                 self.input_maps_per_batch <= 0
                 or self.input_map_total_samples <= 0

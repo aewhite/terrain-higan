@@ -184,7 +184,6 @@ def materialize_trained_z0_maps(
     output_dir = input_map_config.maps_dir / "z0"
     generated_sample_count = generate_maps(
         z_level=0,
-        level_name="z0",
         total_samples=input_map_config.input_map_total_samples,
         batch_size=input_map_config.input_map_generation_batch_size,
         file_batch_size=input_map_config.input_map_file_batch_size,

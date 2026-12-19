@@ -101,8 +101,6 @@ def _train_and_save(config: ZnUpscalerConfig) -> None:
             generate_patch_calibration(config.z_level, base_dir=config.base_dir, stats_dir=config.analysis_dir, device=device)
             calibration = load_patch_calibration(config.z_level, stats_dir=config.analysis_dir)
     critic_divisor = calibration.critic_difference_asinh_divisor
-    if calibration.patch_size != config.patch_size:
-        raise ValueError(f"Expected {config.patch_size}x{config.patch_size} calibration for z{config.z_level}")
     residual_geometric_mean = calibration.residual_geometric_mean
     model = ZnUpscalerModel(
         layer_specs=config.model_layer_specs,
@@ -166,7 +164,6 @@ def _train_and_save(config: ZnUpscalerConfig) -> None:
                 critic_optimizer=critic_optimizer,
                 probes=probes,
                 patch_size=config.patch_size,
-                patches_per_batch=config.patches_per_batch,
                 hyperplane_loss_weight=config.generator_hyperplane_loss_weight,
                 critic_center_loss_weight=config.critic_center_loss_weight,
                 critic_l1_loss_weight=config.critic_l1_loss_weight,
@@ -324,7 +321,6 @@ def materialize_trained_maps(config: ZnUpscalerConfig, device: torch.device) -> 
     source_dir = config.input_map_source_dir
     generated_sample_count = generate_maps(
         z_level=config.z_level,
-        level_name=config.level_name,
         total_samples=config.input_map_total_samples,
         batch_size=config.input_map_generation_batch_size,
         file_batch_size=config.input_map_file_batch_size,

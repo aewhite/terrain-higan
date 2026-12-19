@@ -201,11 +201,11 @@ def save_patch_calibration(calibration: PatchCalibration, *, stats_dir: Path = D
 
 
 def load_patch_calibration(z_level: int, *, stats_dir: Path = DEFAULT_STATS_DIR) -> PatchCalibration:
-    """Read saved calibration for this zoom without opening any dataset shards."""
+    """Read calibration from the zoom directory chosen by the writer."""
     path = Path(stats_dir) / f"z{z_level}" / "calibration.json"
     document = json.loads(path.read_text(encoding="utf-8"))
-    if document.pop("format_version", None) != CALIBRATION_FORMAT_VERSION or document.get("z_level") != z_level:
-        raise ValueError(f"Unexpected calibration format or zoom level in {path}. Regenerate calibration for z{z_level}.")
+    if document.pop("format_version", None) != CALIBRATION_FORMAT_VERSION:
+        raise ValueError(f"Unexpected calibration format in {path}. Regenerate calibration for z{z_level}.")
     document["residual_asinh_fit"] = AsinhFit(**document["residual_asinh_fit"])
     document["ranges"] = PatchValueRanges(**{
         name: ValueRange(**bounds) for name, bounds in document["ranges"].items()

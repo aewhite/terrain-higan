@@ -180,7 +180,7 @@ class ZnUpscalerTrainingCropsTest(unittest.TestCase):
             critic_optimizer=torch.optim.SGD(critic.parameters(), lr=0.0),
             probes=probes,
             patch_features=CriticPatchFeatures(0.25),
-            patch_size=4, patches_per_batch=2,
+            patch_size=4,
             hyperplane_loss_weight=0.7,
             critic_center_loss_weight=1., critic_l1_loss_weight=0.01, parent_mean_loss_weight=0.1,
             residual_geometric_mean=0.5,

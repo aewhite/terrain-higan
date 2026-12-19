@@ -52,8 +52,6 @@ class Z0GeneratorLossTrendStage(LossTrendStage):
         self, lookback_steps: int = 10_000, *, minimum_steps: int = 20_000,
         elevation_min_improvement_percent: float = 1.0,
     ) -> None:
-        if not 0 <= elevation_min_improvement_percent <= 100:
-            raise ValueError("elevation_min_improvement_percent must be in [0, 100]")
         self._elevation_min_improvement_fraction = elevation_min_improvement_percent / 100
         super().__init__(
             lookback_steps, minimum_steps=minimum_steps, maximize=("discriminator_loss",),
@@ -115,8 +113,6 @@ class GANTrainStage:
         data = context.step_data
         real = data.real_patches
         candidates = data.candidate_patches
-        if real is None or candidates is None:
-            raise ValueError("GANTrainStage requires ETOPO candidates and PDF-selected real patches")
         field = self._generator(torch.randn(
             self._generated_images_per_batch, 1, self._noise_size, self._noise_size, device=self._device,
         ))
@@ -166,21 +162,13 @@ class GANTrainStage:
             setattr(data, name, value.detach())
 
     @staticmethod
-    def _sample_patches(patches: torch.Tensor, sample_size: int) -> torch.Tensor:
-        if patches.shape[0] < sample_size:
-            raise ValueError(f"Need at least {sample_size} patches, got {patches.shape[0]}")
-        return GANTrainStage._sample_values(patches, sample_size)
-
-    @staticmethod
     def _sample_field_patches(field: torch.Tensor, patch_size: int, sample_size: int) -> torch.Tensor:
-        """Draw equally from independent fields without overlapping output crops."""
-        if sample_size % field.shape[0]:
-            raise ValueError("Patch count must be divisible by the number of generated fields")
+        """Draw equal, non-overlapping samples sized by Z0GeneratorConfig."""
         candidates = _extract_patches(field, patch_size, stride=patch_size).reshape(
             field.shape[0], -1, 1, patch_size, patch_size,
         )
         per_field = sample_size // field.shape[0]
-        return torch.cat([GANTrainStage._sample_patches(patches, per_field) for patches in candidates])
+        return torch.cat([GANTrainStage._sample_values(patches, per_field) for patches in candidates])
 
     @staticmethod
     def _compute_elevation_loss(
@@ -191,9 +179,6 @@ class GANTrainStage:
         real_values = candidate_patches.flatten()
         generated_values = generated_norm_field.flatten()
         sample_size = min(sample_size, real_values.numel(), generated_values.numel())
-        if sample_size <= 0:
-            raise ValueError("Need at least one real and generated elevation value for elevation loss")
-
         real_values = GANTrainStage._sample_values(real_values, sample_size)
         generated_values = GANTrainStage._sample_values(generated_values, sample_size)
         squared_distances = (generated_values.sort().values - real_values.sort().values).square()

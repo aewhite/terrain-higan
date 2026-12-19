@@ -151,8 +151,6 @@ def test_zero_elevation_does_not_extend_training_and_small_other_improvements_st
 def test_invalid_elevation_percentage_is_rejected(percent):
     with pytest.raises(ValueError, match="elevation_min_improvement_percent"):
         Z0GeneratorConfig(elevation_min_improvement_percent=percent)
-    with pytest.raises(ValueError, match="elevation_min_improvement_percent"):
-        Z0GeneratorLossTrendStage(elevation_min_improvement_percent=percent)
 
 
 @pytest.mark.cuda

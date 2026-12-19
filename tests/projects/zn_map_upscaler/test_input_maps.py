@@ -101,7 +101,7 @@ class MapMaterializationTest(unittest.TestCase):
                 try:
                     with patch("terrain_higan.projects.zn_map_upscaler.generate_input_maps.load_zn_map_upscaler", return_value=model):
                         generate_maps(
-                            z_level=1, level_name="z1", total_samples=4,
+                            z_level=1, total_samples=4,
                             batch_size=2, file_batch_size=4, map_size=map_size,
                             mode="rebuild", output_dir=root / "output", source_dir=source_dir,
                             model_dir=root / "models", z0_model_path=root / "unused.pt2",
@@ -170,7 +170,7 @@ def test_append_uses_published_count_to_resume_the_predecessor_cursor(tmp_path):
     with patch("terrain_higan.projects.zn_map_upscaler.generate_input_maps.load_zn_map_upscaler",
                return_value=IdentityUpscaler()):
         assert generate_maps(
-            z_level=1, level_name="z1", total_samples=7, batch_size=2, file_batch_size=3,
+            z_level=1, total_samples=7, batch_size=2, file_batch_size=3,
             map_size=32, mode="append", output_dir=output, source_dir=source,
             model_dir=tmp_path / "models", z0_model_path=tmp_path / "unused.pt2",
             device=torch.device("cpu"), progress=False,

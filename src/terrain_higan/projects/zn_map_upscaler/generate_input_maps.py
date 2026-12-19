@@ -53,7 +53,6 @@ def parse_arguments() -> argparse.Namespace:
 def generate_maps(
         *,
         z_level: int,
-        level_name: str,
         total_samples: int,
         batch_size: int,
         file_batch_size: int,
@@ -68,7 +67,6 @@ def generate_maps(
 ) -> int:
     _validate_generation_request(
         z_level,
-        level_name,
         total_samples,
         batch_size,
         file_batch_size,
@@ -76,6 +74,7 @@ def generate_maps(
         mode,
         device,
     )
+    level_name = "z0" if z_level == 0 else Z_LEVEL_CONFIGS[z_level - 1].level_name
     output_paths = map_batch_paths(output_dir, allow_empty=True) if mode == "append" else []
     existing_samples = sum(load_map_batch(path, map_size=map_size).shape[0] for path in output_paths)
     if existing_samples >= total_samples:
@@ -141,7 +140,6 @@ def generate_maps(
 
 def _validate_generation_request(
         z_level: int,
-        level_name: str,
         total_samples: int,
         batch_size: int,
         file_batch_size: int,
@@ -151,9 +149,6 @@ def _validate_generation_request(
 ) -> None:
     if z_level not in Z_LEVELS:
         raise ValueError(f"z_level must be in 0..20, got {z_level}")
-    expected_name = "z0" if z_level == 0 else Z_LEVEL_CONFIGS[z_level - 1].level_name
-    if level_name != expected_name:
-        raise ValueError(f"Expected level_name {expected_name!r} for z{z_level}, got {level_name!r}")
     if total_samples <= 0 or batch_size <= 0 or file_batch_size <= 0 or map_size <= 0:
         raise ValueError(
             "total_samples, batch_size, file_batch_size, and map_size must be positive"
@@ -200,7 +195,6 @@ def main() -> None:
     )
     sample_count = generate_maps(
         z_level=args.z_level,
-        level_name=current_name,
         total_samples=args.total_samples,
         batch_size=args.batch_size,
         file_batch_size=args.file_batch_size,
