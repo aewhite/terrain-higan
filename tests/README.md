@@ -102,7 +102,6 @@ Select individual scripts by appending their names:
 ```sh
 npm run test:browser -- test-browser.cjs test-globe-browser.cjs
 npm run test:models -- test-worker.cjs
-SEAM_ONLY=1 npm run test:browser -- test-browser.cjs
 npm run format:check
 ```
 

@@ -445,7 +445,6 @@ npm test
 npm run sync-models
 npm run test:models
 npm run test:browser
-SEAM_ONLY=1 npm run test:browser -- test-browser.cjs
 npm run format:check
 ```
 
@@ -453,16 +452,15 @@ Tests live under [`tests/web/`](../../../../tests/web/) and are documented in th
 [testing guide](../../../../tests/README.md). The runner starts and stops the browser
 test server automatically unless `DEMO_URL` is set. Browser tests check native Retina
 dimensions, one serialized ONNX runtime, visible terrain during zoom,
-cached zoom-out, and consistency between neighboring coastline tiles and a
-continuous request. `SEAM_ONLY=1` checks cache-history and halo/colormap
-invariance, cached crops, cancellation, and the coastline regression. Large Retina views can take longer to
-generate than small views.
+cached zoom-out, and worker cancellation followed by a new tile request.
+Large Retina views can take longer to generate than small views.
 The measurement check verifies mouse and touch
 distances at device pixel ratios 1 and 2, meter/kilometer units, anchored endpoints,
 navigation, clearing, and seed changes. Its screenshots go under `runs/demo-measurement/`.
 Set `CHROME_PATH` or `DEMO_URL` to override the local Chrome path or server URL.
-The worker test checks canonical block reuse, history-independent output, and the
-z1–z20 residual formulas and each level's measured scale and stats-derived fixed bounds using the bundled ONNX models, plus z20 checkpoint selection.
+Run `npm run test:models -- test-worker.cjs` for canonical block and crop reuse,
+cache and colormap invariance, the coastline seam regression, and z1–z20 parity
+with direct inference using the bundled ONNX models.
 On a WebGPU-capable Mac, `MAX_ZOOM=20 node diagnose-backends.cjs` compares raw
 elevations from headed Chrome's WebGPU and WASM workers at each zoom level.
 `MODE=warm WARM_ZOOM=0 WARM_SIZE=32 WORLD_X=-293988345 WORLD_Y=31759354 node diagnose-backends.cjs`
