@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from terrain_higan.training.map_batches import MapBatchSource
+from terrain_higan.training.map_batches import MapBatchSource, load_map_batch, map_batch_paths
 
 
 def test_cursor_crosses_files_wraps_and_supports_start_offset(tmp_path):
@@ -15,15 +15,25 @@ def test_cursor_crosses_files_wraps_and_supports_start_offset(tmp_path):
     np.testing.assert_array_equal(offset_source.take(4)[:, 0, 0, 0], [2, 3, 4, 0])
 
 
-def test_wrong_map_geometry_fails_before_sampling(tmp_path):
-    np.save(tmp_path / "maps_000000.npy", np.zeros((4, 1, 8, 9), dtype=np.float32))
-    with pytest.raises(ValueError, match="Expected B1"):
-        MapBatchSource(tmp_path, map_size=8)
+@pytest.mark.parametrize(("shape", "dtype", "message"), [
+    ((4, 1, 8, 9), np.float32, "square maps"),
+    ((4, 2, 8, 8), np.float32, "square maps"),
+    ((4, 1, 8, 8), np.float64, "float32"),
+    ((0, 1, 8, 8), np.float32, "no samples"),
+    ((4, 1, 7, 7), np.float32, "8x8"),
+])
+def test_load_rejects_batches_outside_the_pool_format(tmp_path, shape, dtype, message):
+    path = tmp_path / "maps_000000.npy"
+    np.save(path, np.zeros(shape, dtype=dtype))
+    with pytest.raises(ValueError, match=message):
+        load_map_batch(path, map_size=8)
 
 
-def test_missing_or_empty_map_pools_are_reported(tmp_path):
+def test_discovery_ignores_unpublished_batches_and_sorts_by_file_number(tmp_path):
+    (tmp_path / "maps_999998.tmp.npy").touch()
     with pytest.raises(FileNotFoundError, match="No generated map batches"):
-        MapBatchSource(tmp_path, map_size=8)
-    np.save(tmp_path / "maps_000000.npy", np.empty((0, 1, 8, 8), dtype=np.float32))
-    with pytest.raises(ValueError, match="contain no samples"):
-        MapBatchSource(tmp_path, map_size=8)
+        map_batch_paths(tmp_path)
+    names = ["maps_999999.npy", "maps_1000000.npy"]
+    for name in reversed(names):
+        (tmp_path / name).touch()
+    assert [path.name for path in map_batch_paths(tmp_path)] == names

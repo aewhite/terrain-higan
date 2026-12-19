@@ -22,6 +22,7 @@ PT2_FILENAME = "upscaler.pt2"
 ONNX_FILENAME = "upscaler.onnx"
 MAX_FABDEM_PATCH_Z_LEVEL = 14
 DEFAULT_MEASURED_INTERPOLATION_LOSS_WEIGHT = 1.0
+DEFAULT_MAP_FILE_BATCH_SIZE = 8_192
 
 
 def default_run_dir(level_name: str) -> Path:
@@ -96,6 +97,7 @@ class ZnUpscalerConfig:
     patches_per_batch: int = 512
     input_map_loading_workers: int = 2
     input_map_total_samples: int = 1_048_576
+    input_map_file_batch_size: int = DEFAULT_MAP_FILE_BATCH_SIZE
     # Inference batch size for materializing map pools after training.
     input_map_generation_batch_size: int = 512
     input_map_size: int = 32
@@ -146,6 +148,7 @@ class ZnUpscalerConfig:
         if (
                 self.input_maps_per_batch <= 0
                 or self.input_map_total_samples <= 0
+                or self.input_map_file_batch_size <= 0
                 or self.input_map_generation_batch_size <= 0
                 or self.input_map_size <= 0
                 or self.large_map_preview_target_size <= 16
@@ -153,10 +156,6 @@ class ZnUpscalerConfig:
         ):
             raise ValueError(
                 "input map batch sizes, total samples, and map size must be positive"
-            )
-        if self.input_map_total_samples % self.input_maps_per_batch:
-            raise ValueError(
-                "input_map_total_samples must be divisible by input_maps_per_batch"
             )
         if not 0 < self.patches_per_batch <= self.input_maps_per_batch:
             raise ValueError("patches_per_batch must be positive and no greater than input_maps_per_batch")

@@ -11,15 +11,14 @@ import torch
 from tqdm import tqdm
 
 from terrain_higan.paths import DEFAULT_DATA_DIR, DEFAULT_MODELS_DIR
-from terrain_higan.training.map_batches import MapBatchSource
+from terrain_higan.training.map_batches import MapBatchSource, load_map_batch, map_batch_paths
 from terrain_higan.constants import UPSCALER_SHRINK
 from terrain_higan.projects.z0_generator.config import GENERATOR_SHRINK
-from terrain_higan.projects.zn_map_upscaler.config import MODEL_FILENAME, Z_LEVEL_CONFIGS
+from terrain_higan.projects.zn_map_upscaler.config import DEFAULT_MAP_FILE_BATCH_SIZE, MODEL_FILENAME, Z_LEVEL_CONFIGS
 from terrain_higan.projects.zn_map_upscaler.geometry import center_crop
 from terrain_higan.projects.zn_map_upscaler.save import load_zn_map_upscaler
 
 DEFAULT_BATCH_SIZE = 512
-DEFAULT_FILE_BATCH_SIZE = 8_192
 DEFAULT_TOTAL_SAMPLES = 1_048_576
 DEFAULT_MAP_SIZE = 32
 DEFAULT_MAPS_DIR = DEFAULT_DATA_DIR / "maps"
@@ -31,7 +30,7 @@ def parse_arguments() -> argparse.Namespace:
     parser.add_argument("--z-level", type=int, choices=Z_LEVELS, required=True)
     parser.add_argument("--total-samples", type=int, default=DEFAULT_TOTAL_SAMPLES)
     parser.add_argument("--batch-size", type=int, default=DEFAULT_BATCH_SIZE)
-    parser.add_argument("--file-batch-size", type=int, default=DEFAULT_FILE_BATCH_SIZE)
+    parser.add_argument("--file-batch-size", type=int, default=DEFAULT_MAP_FILE_BATCH_SIZE)
     parser.add_argument("--map-size", type=int, default=DEFAULT_MAP_SIZE)
     parser.add_argument("--mode", choices=("rebuild", "append"), default="rebuild")
     parser.add_argument("--output-dir", type=Path)
@@ -77,7 +76,8 @@ def generate_maps(
         mode,
         device,
     )
-    existing_samples = _prepare_output_dir(output_dir, mode, map_size) if mode == "append" else 0
+    output_paths = map_batch_paths(output_dir, allow_empty=True) if mode == "append" else []
+    existing_samples = sum(load_map_batch(path, map_size=map_size).shape[0] for path in output_paths)
     if existing_samples >= total_samples:
         return existing_samples
 
@@ -91,11 +91,11 @@ def generate_maps(
         model = load_zn_map_upscaler(model_path).to(device).eval()
         source = MapBatchSource(source_dir, map_size=map_size, start_sample=existing_samples)
 
-    if mode == "rebuild":
-        _prepare_output_dir(output_dir, mode, map_size)
+    if mode == "rebuild" and output_dir.exists():
+        shutil.rmtree(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     remaining_samples = total_samples - existing_samples
-    batch_number = _next_batch_number(output_dir)
+    batch_number = int(output_paths[-1].stem.removeprefix("maps_")) + 1 if output_paths else 0
     # Retain at least one fine output pixel of context per side around a crop.
     input_size = (map_size + UPSCALER_SHRINK + 2 + 1) // 2
     # Match the source parity so centered input/output crops retain their pixel phase.
@@ -164,21 +164,6 @@ def _validate_generation_request(
         raise RuntimeError("CUDA is required for map generation but is not available")
 
 
-def _prepare_output_dir(output_dir: Path, mode: str, map_size: int) -> int:
-    if mode == "rebuild" and output_dir.exists():
-        shutil.rmtree(output_dir)
-    if mode == "rebuild":
-        return 0
-
-    existing_samples = 0
-    for path in sorted(output_dir.glob("maps_*.npy")):
-        batch = np.load(path, mmap_mode="r")
-        if batch.ndim != 4 or batch.shape[1:] != (1, map_size, map_size):
-            raise ValueError(f"Expected B1{map_size}x{map_size} maps in {path}, got {batch.shape}")
-        existing_samples += batch.shape[0]
-    return existing_samples
-
-
 def _generate_z0_maps(
         model: torch.nn.Module,
         batch_size: int,
@@ -188,11 +173,6 @@ def _generate_z0_maps(
     noise_size = map_size + GENERATOR_SHRINK
     noise = torch.randn(batch_size, 1, noise_size, noise_size, device=device)
     return center_crop(model(noise), map_size)
-
-
-def _next_batch_number(output_dir: Path) -> int:
-    batch_numbers = [int(path.stem.removeprefix("maps_")) for path in output_dir.glob("maps_*.npy")]
-    return max(batch_numbers, default=-1) + 1
 
 
 def _make_progress_bar(level_label: str, total_samples: int, enabled: bool) -> tqdm:

@@ -356,11 +356,8 @@ class FabdemCoverage:
             self.fabdem_std_sum.scatter_add_(0, bins, fabdem_std)
 
     def _uniform_counts(self, maps_dir: Path, level_name: str, seed: int) -> torch.Tensor:
-        paths = sorted((maps_dir / level_name).glob("maps_*.npy"))
-        if not paths:
-            raise FileNotFoundError(f"No materialized map batches found in {maps_dir / level_name}")
         means, _ = _sample_patch_means(
-            paths, patch_size=self.stage.parent_size, patches_per_map=1,
+            maps_dir / level_name, patch_size=self.stage.parent_size, patches_per_map=1,
             random_generator=np.random.default_rng(seed),
         )
         norm = self.stage.normalization

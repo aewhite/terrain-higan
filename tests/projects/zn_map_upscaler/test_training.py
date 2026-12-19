@@ -86,7 +86,7 @@ class ZnUpscalerTrainingTest(unittest.TestCase):
                 selected_patch_count=1, inverse_pdf_weight_central_fraction=0.95,
                 inverse_pdf_weight_cap_stddevs=5.0, device=torch.device("cpu"),
             )
-            for shape, message in (((2, 2, 12, 12), "B1HW"), ((2, 1, 10, 12), "margin")):
+            for shape, message in (((2, 2, 12, 12), "square maps"), ((2, 1, 12, 12), "margin")):
                 with self.subTest(shape=shape):
                     np.save(path, np.zeros(shape, dtype=np.float32))
                     with patch.object(stage, "_sample_metric_coordinates") as sample:

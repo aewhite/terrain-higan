@@ -174,15 +174,20 @@ Use `--maps-dir` to select the map root and `--output-dir` to write elsewhere.
 The default `--mode rebuild` replaces the selected output pool. Use
 `--mode append` to extend a pool to `--total-samples`.
 
+Each pool consists of numbered `maps_000000.npy` files in ascending file
+number order. Every file contains a nonempty `float32` array with shape
+`(batch, 1, map_size, map_size)` in shared z0 elevation units. The square map
+size is the same throughout a pool. Files can hold different numbers of maps.
+
 Pass `--input-map-loading-workers` to tune CPU staging during training
 (default 2). Training assembles batches across files and retains its cursor
-between steps, so it can read existing pools with different file sizes.
+between steps. It wraps to the first map after consuming the pool.
 `--input-map-generation-batch-size` sets the number of maps per model call
-after training (default 512), independently of the training candidate count.
-Training writes up to `input_maps_per_batch` maps per output file. The training
-configuration requires `input_map_total_samples` (default 1,048,576) to be
-divisible by `input_maps_per_batch`. The standalone command controls the maps
-per model call and per file with `--batch-size` and `--file-batch-size`. See the
+after training (default 512). `--input-map-file-batch-size` caps the number
+per output file (default 8,192). The training candidate count is independent
+of both settings and the generated pool size (default 1,048,576). A final file
+can contain a partial batch. The standalone command uses `--batch-size` and
+`--file-batch-size` for its call and file sizes. See the
 [profiling guide](../../../../docs/zn-map-upscaler-profiling.md)
 for input-map prefetch and timing details.
 

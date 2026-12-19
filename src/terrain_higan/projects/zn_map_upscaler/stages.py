@@ -6,7 +6,6 @@ from contextvars import copy_context
 from dataclasses import dataclass, field
 from pathlib import Path
 
-import numpy as np
 import torch
 import torch.nn.functional as F
 from torch.utils.tensorboard import SummaryWriter
@@ -39,6 +38,7 @@ from terrain_higan.training.patch_losses import critic_loss_components, generato
 from terrain_higan.training.checkpoints import BestWeightsCheckpoint
 from terrain_higan.training.gradients import assign_gradients
 from terrain_higan.training.loss_trend import LossTrendStage
+from terrain_higan.training.map_batches import load_map_batch, map_batch_paths
 from terrain_higan.visualization import make_logging_image_grid
 from terrain_higan.visualization.terrain import DEFAULT_MAX_ELEV_M, DEFAULT_MIN_ELEV_M
 
@@ -123,9 +123,7 @@ class MaterializedInputMapStage:
     ) -> None:
         self._z_level = z_level
         source_dir = maps_dir / (source_level_name or f"z{z_level - 1}")
-        self._map_paths = tuple(sorted(source_dir.glob("maps_*.npy")))
-        if not self._map_paths:
-            raise FileNotFoundError(f"No materialized map batches found in {source_dir}")
+        self._map_paths = map_batch_paths(source_dir)
         if selected_patch_count > maps_per_batch:
             raise ValueError(
                 f"selected_patch_count {selected_patch_count} exceeds maps_per_batch {maps_per_batch}"
@@ -155,14 +153,14 @@ class MaterializedInputMapStage:
         self._file_index = 0
         self._map_offset = 0
         self._current_maps = None
-        self._valid_rows = None
-        self._valid_columns = None
+        self._map_size = None
+        self._valid_positions = None
 
     def run(self, context: TrainingContext[ZnUpscalerStepData]) -> None:
         with profile_range("input_maps/load_to_device"):
-            maps, valid_rows, valid_columns = self._load_map_batch()
+            maps = self._load_map_batch()
         with profile_range("input_maps/sample_metric_crops"):
-            rows, columns = self._sample_metric_coordinates(valid_rows, valid_columns)
+            rows, columns = self._sample_metric_coordinates(self._valid_positions)
             map_indices = torch.arange(self._maps_per_batch, device=self._device)
             metric_patches = _extract_patches(
                 maps, map_indices, rows, columns, self._metric_patch_size,
@@ -193,19 +191,19 @@ class MaterializedInputMapStage:
                 self._selected_patch_count, dtype=torch.long, device=self._device,
             )
 
-    def _load_map_batch(self) -> tuple[torch.Tensor, int, int]:
+    def _load_map_batch(self) -> torch.Tensor:
         if self._stream is None:
             return self._read_map_batch()
         if self._prefetched_batch is None:
             self._prefetch_next()
         with profile_range("input_maps/wait_for_prefetch"):
-            maps, valid_rows, valid_columns, ready = self._prefetched_batch.result()
+            maps, ready = self._prefetched_batch.result()
         self._prefetched_batch = None
         current_stream = torch.cuda.current_stream(self._device)
         current_stream.wait_event(ready)
         maps.record_stream(current_stream)
         self._prefetch_next()
-        return maps, valid_rows, valid_columns
+        return maps
 
     def _prefetch_next(self) -> None:
         buffer_index = self._next_buffer_index
@@ -219,13 +217,13 @@ class MaterializedInputMapStage:
         if previous_transfer is not None:
             previous_transfer.synchronize()
         with torch.cuda.stream(self._stream):
-            maps, valid_rows, valid_columns = self._read_map_batch(
+            maps = self._read_map_batch(
                 self._pinned_buffers[buffer_index],
             )
             ready = torch.cuda.Event()
             ready.record(self._stream)
         self._transfer_events[buffer_index] = ready
-        return maps, valid_rows, valid_columns, ready
+        return maps, ready
 
     def close(self) -> None:
         if self._executor is not None:
@@ -240,7 +238,7 @@ class MaterializedInputMapStage:
 
     def _read_map_batch(
             self, pinned_buffers: list[torch.Tensor] | None = None,
-    ) -> tuple[torch.Tensor, int, int]:
+    ) -> torch.Tensor:
         remaining = self._maps_per_batch
         parts = []
         pending_files = []
@@ -255,8 +253,17 @@ class MaterializedInputMapStage:
                 self._file_index = (self._file_index + 1) % len(self._map_paths)
         while remaining:
             path = self._map_paths[self._file_index]
-            maps = np.load(path, mmap_mode="c")
-            self._valid_rows, self._valid_columns = self._validate_maps(path, maps)
+            maps = load_map_batch(path, map_size=self._map_size, mmap_mode="c")
+            if self._map_size is None:
+                map_size = maps.shape[-1]
+                positions = map_size - self._metric_patch_size - 2 * self._context_margin + 1
+                if positions <= 0:
+                    raise ValueError(
+                        f"Cannot sample {self._metric_patch_size}x{self._metric_patch_size} metric patches "
+                        f"with a {self._context_margin}-cell context margin from {path} with shape {maps.shape}"
+                    )
+                self._map_size = map_size
+                self._valid_positions = positions
             cpu_maps = torch.from_numpy(maps)
             staged = None
             if pinned_buffers is not None:
@@ -284,35 +291,16 @@ class MaterializedInputMapStage:
             parts.append(maps[:count])
             if count < maps.shape[0]:
                 self._current_maps = maps
-        maps = parts[0] if len(parts) == 1 else torch.cat(parts, dim=0)
-        return maps, self._valid_rows, self._valid_columns
+        return parts[0] if len(parts) == 1 else torch.cat(parts, dim=0)
 
     @staticmethod
     def _stage_file(cpu_maps: torch.Tensor, pinned_maps: torch.Tensor) -> None:
         with profile_range("input_maps/stage_pinned"):
             pinned_maps.copy_(cpu_maps)
 
-    def _validate_maps(self, path: Path, maps: np.ndarray) -> tuple[int, int]:
-        if maps.ndim != 4 or maps.shape[1] != 1:
-            raise ValueError(f"Expected B1HW maps in {path}, got {maps.shape}")
-        if maps.shape[0] == 0:
-            raise ValueError(f"No maps in {path}")
-        valid_rows = maps.shape[-2] - self._metric_patch_size - 2 * self._context_margin + 1
-        valid_columns = maps.shape[-1] - self._metric_patch_size - 2 * self._context_margin + 1
-        if valid_rows <= 0 or valid_columns <= 0:
-            raise ValueError(
-                f"Cannot sample {self._metric_patch_size}x{self._metric_patch_size} metric patches "
-                f"with a {self._context_margin}-cell context margin from {path} "
-                f"with shape {maps.shape}"
-            )
-
-        return valid_rows, valid_columns
-
-    def _sample_metric_coordinates(
-            self, valid_rows: int, valid_columns: int,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-        rows = torch.randint(valid_rows, (self._maps_per_batch,), device=self._device)
-        columns = torch.randint(valid_columns, (self._maps_per_batch,), device=self._device)
+    def _sample_metric_coordinates(self, valid_positions: int) -> tuple[torch.Tensor, torch.Tensor]:
+        rows = torch.randint(valid_positions, (self._maps_per_batch,), device=self._device)
+        columns = torch.randint(valid_positions, (self._maps_per_batch,), device=self._device)
         return rows + self._context_margin, columns + self._context_margin
 
 

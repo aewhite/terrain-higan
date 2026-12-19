@@ -341,7 +341,7 @@ def materialize_trained_maps(config: ZnUpscalerConfig, device: torch.device) -> 
         level_name=config.level_name,
         total_samples=config.input_map_total_samples,
         batch_size=config.input_map_generation_batch_size,
-        file_batch_size=config.input_maps_per_batch,
+        file_batch_size=config.input_map_file_batch_size,
         map_size=config.input_map_size,
         mode="rebuild",
         output_dir=output_dir,
@@ -371,6 +371,8 @@ def main(argv: list[str] | None = None) -> None:
         help="Selected patches per real/generated population for generator and critic training",
     )
     parser.add_argument("--input-map-loading-workers", type=int, default=defaults.input_map_loading_workers)
+    parser.add_argument("--input-map-file-batch-size", type=int, default=defaults.input_map_file_batch_size,
+                        help="Maximum number of maps per output file after training")
     parser.add_argument(
         "--input-map-generation-batch-size", type=int, default=defaults.input_map_generation_batch_size,
         help="Inference batch size for materializing maps after training",
@@ -425,6 +427,7 @@ def main(argv: list[str] | None = None) -> None:
             input_maps_per_batch=args.input_maps_per_batch,
             patches_per_batch=args.patches_per_batch,
             input_map_loading_workers=args.input_map_loading_workers,
+            input_map_file_batch_size=args.input_map_file_batch_size,
             input_map_generation_batch_size=args.input_map_generation_batch_size,
             z_level=args.z_level,
             augment_real_patches=args.augment_real_patches,

@@ -181,6 +181,7 @@ def test_resource_cli_controls_reach_upscaler_config(monkeypatch):
         "--device", "cuda:1", "--input-maps-per-batch", "1024",
         "--patches-per-batch", "128",
         "--input-map-loading-workers", "1", "--input-map-generation-batch-size", "64",
+        "--input-map-file-batch-size", "48",
         "--model-layer-specs", "c8/k5 c4/k3/d2 c2/k5 c1/k3",
     ])
     config = launch.call_args.args[0]
@@ -189,6 +190,7 @@ def test_resource_cli_controls_reach_upscaler_config(monkeypatch):
     assert config.patches_per_batch == 128
     assert config.input_map_loading_workers == 1
     assert config.input_map_generation_batch_size == 64
+    assert config.input_map_file_batch_size == 48
     assert config.model_layer_specs == "c8/k5 c4/k3/d2 c2/k5 c1/k3"
 
 

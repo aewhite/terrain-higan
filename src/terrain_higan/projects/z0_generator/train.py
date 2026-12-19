@@ -199,7 +199,7 @@ def materialize_trained_z0_maps(
         level_name="z0",
         total_samples=input_map_config.input_map_total_samples,
         batch_size=input_map_config.input_map_generation_batch_size,
-        file_batch_size=input_map_config.input_maps_per_batch,
+        file_batch_size=input_map_config.input_map_file_batch_size,
         map_size=input_map_config.input_map_size,
         mode="rebuild",
         output_dir=output_dir,
