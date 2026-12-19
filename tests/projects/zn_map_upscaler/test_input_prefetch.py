@@ -48,7 +48,7 @@ class MaterializedInputPrefetchTest(unittest.TestCase):
                 return load(path, **kwargs)
 
             stack.enter_context(patch(
-                "terrain_higan.projects.zn_map_upscaler.stages.np.load", side_effect=read_maps,
+                "terrain_higan.training.map_batches.np.load", side_effect=read_maps,
             ))
             stage = self.make_stage(root)
             stack.callback(stage.close)
@@ -57,8 +57,7 @@ class MaterializedInputPrefetchTest(unittest.TestCase):
             pointers = None
             for step in range(24):
                 with torch.cuda.stream(consumer):
-                    maps, valid_rows, valid_columns = stage._load_map_batch()
-                    self.assertEqual((valid_rows, valid_columns), (20, 20))
+                    maps = stage._load_map_batch()
                     batches.append(maps.clone())
                 if step == 1:
                     stage._prefetched_batch.result()
@@ -90,10 +89,10 @@ class MaterializedInputPrefetchTest(unittest.TestCase):
 
                     try:
                         with patch(
-                            "terrain_higan.projects.zn_map_upscaler.stages.np.load", side_effect=read_maps,
+                            "terrain_higan.training.map_batches.np.load", side_effect=read_maps,
                         ):
                             for step in range(13):
-                                maps, _, _ = stage._load_map_batch()
+                                maps = stage._load_map_batch()
                                 indices = (step * batch_size + np.arange(batch_size)) % len(source_maps)
                                 torch.testing.assert_close(maps, torch.from_numpy(source_maps[indices]).to(device))
                                 batches_read = step + 1
@@ -125,13 +124,13 @@ class MaterializedInputPrefetchTest(unittest.TestCase):
                 return load(*args, **kwargs)
 
             stack.enter_context(patch(
-                "terrain_higan.projects.zn_map_upscaler.stages.np.load", side_effect=read_maps,
+                "terrain_higan.training.map_batches.np.load", side_effect=read_maps,
             ))
             with torch.profiler.profile(activities=[
                 torch.profiler.ProfilerActivity.CPU, torch.profiler.ProfilerActivity.CUDA,
             ]) as profiler:
                 for step in range(4):
-                    maps, _, _ = stage._load_map_batch()
+                    maps = stage._load_map_batch()
                     maps.square().sum()
                 stage.close()
                 torch.cuda.synchronize()
@@ -174,7 +173,7 @@ class MaterializedInputPrefetchTest(unittest.TestCase):
 
             try:
                 with patch.object(stage, "_stage_file", side_effect=delayed_stage):
-                    maps, _, _ = stage._load_map_batch()
+                    maps = stage._load_map_batch()
                     torch.testing.assert_close(maps, torch.from_numpy(source_maps[:8]).cuda())
                     stage.close()
             finally:

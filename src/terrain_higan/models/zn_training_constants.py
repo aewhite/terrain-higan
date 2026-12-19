@@ -1,6 +1,7 @@
-"""
-Shared constants for Zn upscaler and patch generator training.
-Used by train_zn_generator and train_zn_patch_generator.
+"""Training patch sizes by zoom.
+
+Upscaler target sizes from z1 onward are even so every 2×2 child block
+corresponds to one parent cell.
 """
 from typing import List
 

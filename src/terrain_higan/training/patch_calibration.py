@@ -5,7 +5,7 @@ import argparse
 import json
 import math
 from collections.abc import Iterable, Iterator
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
@@ -29,7 +29,7 @@ COMPONENT_CHUNK_VALUES = 4_194_304
 ASINH_TARGET_STD = 1.0
 ASINH_TARGET_PEAK = 5.0
 ASINH_PEAK_TOLERANCE = 1e-6
-CALIBRATION_FORMAT_VERSION = 3
+CALIBRATION_FORMAT_VERSION = 4
 
 
 @dataclass(frozen=True)
@@ -44,15 +44,6 @@ class AsinhFit:
 
 
 @dataclass(frozen=True)
-class PatchAsinhFits:
-    structure: AsinhFit | None
-    residual: AsinhFit | None
-    si_residual: AsinhFit | None
-    target_std: float = ASINH_TARGET_STD
-    target_peak: float = ASINH_TARGET_PEAK
-
-
-@dataclass(frozen=True)
 class ValueRange:
     minimum: float
     maximum: float
@@ -61,17 +52,7 @@ class ValueRange:
 @dataclass(frozen=True)
 class PatchValueRanges:
     elevation: ValueRange
-    structure: ValueRange
-    si_structure: ValueRange
     residual: ValueRange
-    si_residual: ValueRange
-
-
-@dataclass(frozen=True)
-class SinCosCalibration:
-    log_pixel_step: float | None
-    high_frequency: float | None
-    nonzero_step_count: int
 
 
 @dataclass(frozen=True)
@@ -82,13 +63,12 @@ class PatchCalibration:
     batch_size: int
     noise_std_m: float
     noise_seed: int
-    asinh: PatchAsinhFits
+    residual_asinh_fit: AsinhFit
     range_patch_count: int
     ranges: PatchValueRanges
-    sin_cos: SinCosCalibration
-    residual_geometric_mean: float | None = None
-    cardinal_difference_asinh_divisor: float | None = None
-    critic_difference_asinh_divisor: float | None = None
+    residual_geometric_mean: float
+    cardinal_difference_asinh_divisor: float
+    critic_difference_asinh_divisor: float
 
 
 def add_patch_noise(
@@ -99,29 +79,15 @@ def add_patch_noise(
     return torch.add(patches, noise, alpha=stddev)
 
 
-def patch_components(patches: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-    """Return the centered 2x2-pooled target and its within-block residual."""
-    pooled = F.avg_pool2d(patches, 2)
-    structure = pooled - pooled.mean(dim=(-2, -1), keepdim=True)
-    residual = patches - F.interpolate(pooled, scale_factor=2, mode="nearest")
-    return structure, residual
+def patch_residual(patches: torch.Tensor, pooled: torch.Tensor) -> torch.Tensor:
+    """Subtract the nearest-upsampled 2x2 patch means."""
+    return patches - F.interpolate(pooled, scale_factor=2, mode="nearest")
 
 
-def pooled_patch_std(structure: torch.Tensor) -> torch.Tensor:
-    """Return each pooled patch's population std from its centered structure."""
-    return structure.std(dim=(-2, -1), correction=0, keepdim=True)
-
-
-def _si_divisor(structure: torch.Tensor) -> torch.Tensor:
-    std = pooled_patch_std(structure)
-    # Frozen refiners expand flat parents without adding detail.
-    return torch.where(std > 0, std, 1)
-
-
-def iter_patch_components(patches: torch.Tensor) -> Iterator[tuple[torch.Tensor, torch.Tensor]]:
+def iter_patch_fit_chunks(patches: torch.Tensor) -> Iterator[torch.Tensor]:
     chunk_size = max(1, COMPONENT_CHUNK_VALUES // patches[0].numel())
     for batch in patches.split(chunk_size):
-        yield patch_components(batch.double())
+        yield batch.double()
 
 
 def fit_asinh(chunks: list[torch.Tensor]) -> AsinhFit | None:
@@ -218,22 +184,6 @@ def fit_asinh(chunks: list[torch.Tensor]) -> AsinhFit | None:
     return AsinhFit(vs, vh, stddev * correction, peak)
 
 
-@torch.inference_mode()
-def fit_patch_asinh(patches: torch.Tensor) -> PatchAsinhFits:
-    """Fit structure, residuals, and SI residuals from perturbed, globally normalized patches."""
-    structures = []
-    residuals = []
-    for structure, residual in iter_patch_components(patches):
-        structures.append(structure)
-        residuals.append(residual)
-    structure_fit = fit_asinh(structures)
-    residual_fit = fit_asinh(residuals)
-    for structure, residual in zip(structures, residuals):
-        residual.div_(_si_divisor(structure))
-    del structures
-    return PatchAsinhFits(structure_fit, residual_fit, fit_asinh(residuals))
-
-
 def save_patch_calibration(calibration: PatchCalibration, *, stats_dir: Path = DEFAULT_STATS_DIR) -> Path:
     path = Path(stats_dir) / f"z{calibration.z_level}" / "calibration.json"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -251,54 +201,16 @@ def save_patch_calibration(calibration: PatchCalibration, *, stats_dir: Path = D
 
 
 def load_patch_calibration(z_level: int, *, stats_dir: Path = DEFAULT_STATS_DIR) -> PatchCalibration:
-    """Read saved calibration for this zoom without opening any dataset shards."""
+    """Read calibration from the zoom directory chosen by the writer."""
     path = Path(stats_dir) / f"z{z_level}" / "calibration.json"
     document = json.loads(path.read_text(encoding="utf-8"))
-    if document.pop("format_version", None) != CALIBRATION_FORMAT_VERSION or document["z_level"] != z_level:
-        raise ValueError(f"Unexpected calibration format or zoom level in {path}. Regenerate calibration for z{z_level}.")
-    asinh = document.pop("asinh")
-    for name in ("structure", "residual", "si_residual"):
-        if asinh[name] is not None:
-            asinh[name] = AsinhFit(**asinh[name])
-    ranges = PatchValueRanges(**{name: ValueRange(**bounds) for name, bounds in document.pop("ranges").items()})
-    sin_cos = SinCosCalibration(**document.pop("sin_cos"))
-    scalars = {field.name: document[field.name] for field in fields(PatchCalibration) if field.name in document}
-    return PatchCalibration(asinh=PatchAsinhFits(**asinh), ranges=ranges, sin_cos=sin_cos, **scalars)
-
-
-def _patch_batch_bounds(
-    patches: torch.Tensor, structure: torch.Tensor, residual: torch.Tensor,
-) -> tuple[torch.Tensor, torch.Tensor]:
-    pooled_std = _si_divisor(structure)
-    # Keep the order aligned with PatchValueRanges.
-    minimums, maximums = zip(*(torch.aminmax(values) for values in (
-        patches, structure, structure / pooled_std, residual, residual / pooled_std,
-    )))
-    return torch.stack(minimums), torch.stack(maximums)
-
-
-class SinCosStepStats:
-    """Accumulate nonzero horizontal and vertical steps across pooled patches."""
-
-    def __init__(self, device: torch.device) -> None:
-        self.log_sum = torch.zeros((), device=device, dtype=torch.float64)
-        self.count = torch.zeros((), device=device, dtype=torch.int64)
-
-    def update(self, parent_maps: torch.Tensor) -> None:
-        dx = (parent_maps[..., 1:] - parent_maps[..., :-1]).abs()
-        dy = (parent_maps[..., 1:, :] - parent_maps[..., :-1, :]).abs()
-        steps = torch.cat((dx.flatten(), dy.flatten()))
-        nonzero = steps > 0
-        self.log_sum += torch.where(nonzero, steps, 1.0).log().sum()
-        self.count += nonzero.sum()
-
-    def calibration(self) -> SinCosCalibration:
-        count = int(self.count.item())
-        if not count:
-            return SinCosCalibration(None, None, 0)
-        log_step = self.log_sum / count
-        high_frequency = 0.25 * (-log_step).exp()
-        return SinCosCalibration(log_step.item(), high_frequency.item(), count)
+    if document.pop("format_version", None) != CALIBRATION_FORMAT_VERSION:
+        raise ValueError(f"Unexpected calibration format in {path}. Regenerate calibration for z{z_level}.")
+    document["residual_asinh_fit"] = AsinhFit(**document["residual_asinh_fit"])
+    document["ranges"] = PatchValueRanges(**{
+        name: ValueRange(**bounds) for name, bounds in document["ranges"].items()
+    })
+    return PatchCalibration(**document)
 
 
 def bilinear_cardinal_steps(parent: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
@@ -394,9 +306,8 @@ def generate_patch_calibration(
     critic_samples = []
     cardinal_remaining = min(sample_size, CARDINAL_SAMPLE_SIZE)
     range_patch_count = 0
-    minimums = torch.full((5,), math.inf, device=device, dtype=torch.float64)
+    minimums = torch.full((2,), math.inf, device=device, dtype=torch.float64)
     maximums = torch.full_like(minimums, -math.inf)
-    sin_cos_stats = SinCosStepStats(device)
     residual_log_sum = torch.zeros((), device=device, dtype=torch.float64)
     residual_count = torch.zeros((), device=device, dtype=torch.int64)
     for reference in batches:
@@ -413,17 +324,14 @@ def generate_patch_calibration(
             cardinal_remaining -= len(sample)
         if from_shards:
             patches = normalize_elevation(add_patch_noise(patches, stddev=noise_std_m, generator=generator))
-        structure, residual = patch_components(patches)
-        batch_minimums, batch_maximums = _patch_batch_bounds(patches, structure, residual)
-        minimums = torch.minimum(minimums, batch_minimums)
-        maximums = torch.maximum(maximums, batch_maximums)
+        residual = patch_residual(patches, F.avg_pool2d(patches, 2))
+        batch_minimums, batch_maximums = zip(torch.aminmax(patches), torch.aminmax(residual))
+        minimums = torch.minimum(minimums, torch.stack(batch_minimums))
+        maximums = torch.maximum(maximums, torch.stack(batch_maximums))
         magnitudes = residual.abs()
         nonzero = magnitudes > 0
         residual_log_sum += magnitudes.masked_fill_(~nonzero, 1).log_().sum()
         residual_count += nonzero.sum()
-        # Centering does not change neighbor steps. The pooled grid matches the
-        # parent resolution used for input features during upscaler training.
-        sin_cos_stats.update(structure)
         range_patch_count += len(patches)
         if remaining:
             sample = patches[:remaining].cpu().clone()
@@ -439,16 +347,24 @@ def generate_patch_calibration(
     magnitudes = _parent_cardinal_magnitudes(torch.cat(cardinal_samples).to(device), cardinal_unit)
     cardinal_divisor = fit_cardinal_asinh_divisor(magnitudes)
     del cardinal_samples, magnitudes
+    if cardinal_divisor is None:
+        raise ValueError(f"No nonzero parent-grid differences found for z{z_level} calibration")
     critic_divisor = fit_critic_difference_asinh_divisor(torch.cat(critic_samples).to(device), cardinal_unit)
     del critic_samples
-    elevation, *components = (
+    elevation, residual_bounds = (
         ValueRange(low, high) for low, high in zip(minimums.tolist(), maximums.tolist())
     )
-    ranges = PatchValueRanges(elevation_bounds if elevation_bounds is not None else elevation, *components)
+    ranges = PatchValueRanges(elevation_bounds if elevation_bounds is not None else elevation, residual_bounds)
+    residual_asinh_fit = fit_asinh([
+        patch_residual(batch, F.avg_pool2d(batch, 2))
+        for batch in iter_patch_fit_chunks(patches.to(device))
+    ])
+    if residual_asinh_fit is None:
+        raise ValueError(f"Missing residual asinh fit for z{z_level}")
     calibration = PatchCalibration(
         z_level=z_level, patch_size=patch_size, sample_count=len(patches), batch_size=batch_size,
-        noise_std_m=noise_std_m, noise_seed=noise_seed, asinh=fit_patch_asinh(patches.to(device)),
-        range_patch_count=range_patch_count, ranges=ranges, sin_cos=sin_cos_stats.calibration(),
+        noise_std_m=noise_std_m, noise_seed=noise_seed, residual_asinh_fit=residual_asinh_fit,
+        range_patch_count=range_patch_count, ranges=ranges,
         residual_geometric_mean=math.exp(residual_log_sum.item() / nonzero_count),
         cardinal_difference_asinh_divisor=cardinal_divisor,
         critic_difference_asinh_divisor=critic_divisor,
@@ -466,7 +382,7 @@ def main() -> None:
     parser.add_argument("--stats-dir", type=Path)
     parser.add_argument("--save-mean-pdf", action="store_true", help="Save the sampling PDF from the fit sample")
     parser.add_argument("--sample-size", type=int, default=DEFAULT_SAMPLE_SIZE,
-                        help="Cap the asinh fit samples. Ranges, sin/cos steps, and residual scale use all patches.")
+                        help="Cap the asinh fit samples. Bounds and residual scale use all patches.")
     parser.add_argument("--batch-size", type=int, default=DEFAULT_BATCH_SIZE)
     parser.add_argument("--device", default="cuda")
     path = generate_patch_calibration(**vars(parser.parse_args()))

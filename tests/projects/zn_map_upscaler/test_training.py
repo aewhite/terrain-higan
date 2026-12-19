@@ -13,7 +13,6 @@ from torch.utils.tensorboard import SummaryWriter
 
 from tests.fixtures.upscaler_calibration import TEST_UPSCALER_CALIBRATION
 
-from terrain_higan.projects.stochastic_patch_refiner.models import PatchRefiner
 from terrain_higan.projects.zn_map_upscaler import stages
 from terrain_higan.projects.zn_map_upscaler.config import ZnUpscalerConfig
 from terrain_higan.projects.zn_map_upscaler.generate_input_maps import MapBatchSource
@@ -21,7 +20,6 @@ from terrain_higan.projects.zn_map_upscaler.geometry import center_crop
 from terrain_higan.models.patch_critic import CriticPatchFeatures, PatchCritic
 from terrain_higan.projects.zn_map_upscaler.models import ZnUpscalerModel
 from terrain_higan.projects.zn_map_upscaler.save import save_zn_map_upscaler
-from terrain_higan.projects.zn_map_upscaler.train import _probe_model_save
 from terrain_higan.training import TrainingContext
 from terrain_higan.training.patch_hyperplanes import RandomHyperplanes, sorted_hyperplane_loss
 from terrain_higan.training.patch_losses import critic_loss_components
@@ -87,7 +85,7 @@ class ZnUpscalerTrainingTest(unittest.TestCase):
                 selected_patch_count=1, inverse_pdf_weight_central_fraction=0.95,
                 inverse_pdf_weight_cap_stddevs=5.0, device=torch.device("cpu"),
             )
-            for shape, message in (((2, 2, 12, 12), "B1HW"), ((2, 1, 10, 12), "margin")):
+            for shape, message in (((2, 2, 12, 12), "square maps"), ((2, 1, 12, 12), "margin")):
                 with self.subTest(shape=shape):
                     np.save(path, np.zeros(shape, dtype=np.float32))
                     with patch.object(stage, "_sample_metric_coordinates") as sample:
@@ -183,14 +181,6 @@ class ZnUpscalerTrainingTest(unittest.TestCase):
         torch.testing.assert_close(patches, expected, rtol=0, atol=0)
         torch.testing.assert_close(torch.autograd.grad(patches.sum(), maps)[0], expected_gradient)
         self.assertTrue(torch.equal(torch.get_rng_state(), expected_rng))
-        for bad_rows, region_size, message in (
-                (rows[:1], 6, "one output-space coordinate"),
-                (rows, 3, "Cannot sample"),
-        ):
-            with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
-                stages.sample_patches_from_regions(
-                    maps, rows=bad_rows, columns=columns, region_size=region_size, patch_size=4,
-                )
 
     def test_cpu_training(self) -> None:
         for z_level in (1, 3, 4, 5, 11, 20):
@@ -305,36 +295,6 @@ class ZnUpscalerTrainingTest(unittest.TestCase):
             self.assertFalse((config.model_dir / "z1/latest").exists())
             self.assertTrue(model.training)
 
-    def test_startup_probe_checks_all_artifacts_and_reloads_checkpoint(self) -> None:
-        config = ZnUpscalerConfig(z_level=11)
-        model = Mock()
-
-        def fake_save(model_arg, config_arg, *, output_dir, update_latest):
-            self.assertIs(model_arg, model)
-            self.assertIs(config_arg, config)
-            self.assertFalse(update_latest)
-            paths = tuple(output_dir / filename for filename in ("upscaler.safetensors", "upscaler.pt2", "upscaler.onnx"))
-            for path in paths:
-                path.write_bytes(b"artifact")
-            return paths
-
-        with patch("terrain_higan.projects.zn_map_upscaler.train.save_zn_map_upscaler", side_effect=fake_save), \
-                patch("terrain_higan.projects.zn_map_upscaler.train.load_zn_map_upscaler") as load:
-            _probe_model_save(model, config)
-            load.assert_called_once()
-            self.assertFalse(load.call_args.args[0].exists())
-
-        def empty_save(*args, **kwargs):
-            paths = fake_save(*args, **kwargs)
-            paths[-1].write_bytes(b"")
-            return paths
-
-        with patch("terrain_higan.projects.zn_map_upscaler.train.save_zn_map_upscaler", side_effect=empty_save), \
-                patch("terrain_higan.projects.zn_map_upscaler.train.load_zn_map_upscaler") as load:
-            with self.assertRaisesRegex(RuntimeError, "did not write"):
-                _probe_model_save(model, config)
-            load.assert_not_called()
-
 
 def _check_training(z_level, device_name):
     torch.manual_seed(7)
@@ -355,12 +315,10 @@ def _check_training(z_level, device_name):
     data.output_metric_rows = torch.zeros(2, dtype=torch.long, device=device)
     data.output_metric_columns = torch.zeros(2, dtype=torch.long, device=device)
     context = TrainingContext(step_number=50_000, step_data=data)
-    reference_upscaler = None
-    if z_level > 10:
+    if config.use_fabdem_references:
         data.input_map.normal_(std=0.01)
         data.input_metric_patches = data.input_map[..., 4:-4, 4:-4]
-        reference_upscaler = PatchRefiner().to(device)
-        stages.RefineReferencePatchesStage(reference_upscaler).run(context)
+        stages.select_reference_parents(data, size // 2)
     real_before = data.real_patches.clone()
     snapshots = []
 
@@ -373,7 +331,7 @@ def _check_training(z_level, device_name):
         patch_features=CriticPatchFeatures(0.25).to(device),
         model_optimizer=torch.optim.AdamW(model.parameters(), lr=1e-4, betas=(0.0, 0.9)),
         critic_optimizer=torch.optim.AdamW(critic.parameters(), lr=1e-4, betas=(0.0, 0.9)),
-        patch_size=size, patches_per_batch=2, hyperplane_loss_weight=0.7,
+        patch_size=size, hyperplane_loss_weight=0.7,
         parent_mean_loss_weight=config.generator_parent_mean_loss_weight,
         critic_center_loss_weight=config.critic_center_loss_weight,
         critic_l1_loss_weight=config.critic_l1_loss_weight,
@@ -415,6 +373,4 @@ def _check_training(z_level, device_name):
         assert any(not torch.equal(old, new) for old, new in zip(initial, module.parameters()))
         assert all(torch.isfinite(parameter).all() and parameter.grad is None for parameter in module.parameters())
     assert not data.output_map.requires_grad
-    if reference_upscaler is not None:
-        assert all(not parameter.requires_grad and parameter.grad is None for parameter in reference_upscaler.parameters())
     return stage, data

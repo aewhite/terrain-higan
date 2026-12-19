@@ -1,8 +1,8 @@
 import argparse
 import json
 from dataclasses import asdict, replace
+from functools import partial
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 from safetensors.torch import load_file, save_file
 import torch
@@ -18,6 +18,7 @@ from terrain_higan.etopo.patch_mean_pdf import load_patch_mean_pdf
 from terrain_higan.etopo.dataloader import _discover_shards, iter_raw_patch_batches
 from terrain_higan.training.patch_calibration import CARDINAL_SAMPLE_SIZE, fit_critic_difference_asinh_divisor
 from terrain_higan.training.checkpoints import BestWeightsCheckpoint
+from terrain_higan.training.export import probe_model_export
 from terrain_higan.training.patch_loader_stage import PatchLoaderStage
 from terrain_higan.training.real_patches import SelectRealPatchesStage
 from terrain_higan.training.patch_hyperplanes import StandardizedHyperplanes
@@ -72,7 +73,7 @@ def train_z0_generator(
     generator = Z0Generator().to(device)
     discriminator = PatchCritic(CRITIC_LAYER_SPECS).to(device)
 
-    _probe_generator_export(generator, config)
+    probe_model_export(partial(export_z0_generator, generator, config))
 
     generator_optimizer = torch.optim.AdamW(
         generator.parameters(),
@@ -175,19 +176,6 @@ def train_z0_generator(
         writer.close()
 
 
-def _probe_generator_export(generator: Z0Generator, config: Z0GeneratorConfig) -> None:
-    with TemporaryDirectory() as temporary_dir:
-        probe_paths = export_z0_generator(
-            generator,
-            config,
-            output_dir=Path(temporary_dir),
-            update_latest=False,
-        )
-        for probe_path in probe_paths:
-            if not probe_path.is_file() or probe_path.stat().st_size == 0:
-                raise RuntimeError(f"Z0 generator export probe did not write {probe_path}")
-
-
 def materialize_trained_z0_maps(
         config: Z0GeneratorConfig,
         input_map_config: ZnUpscalerConfig,
@@ -196,10 +184,9 @@ def materialize_trained_z0_maps(
     output_dir = input_map_config.maps_dir / "z0"
     generated_sample_count = generate_maps(
         z_level=0,
-        level_name="z0",
         total_samples=input_map_config.input_map_total_samples,
         batch_size=input_map_config.input_map_generation_batch_size,
-        file_batch_size=input_map_config.input_maps_per_batch,
+        file_batch_size=input_map_config.input_map_file_batch_size,
         map_size=input_map_config.input_map_size,
         mode="rebuild",
         output_dir=output_dir,

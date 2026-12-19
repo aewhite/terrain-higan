@@ -15,7 +15,6 @@ tests/
   models/                        shared upscaling and noise clipping
   packaging/                     standalone inference release staging
   projects/z0_generator/         generator training and export
-  projects/stochastic_patch_refiner/ independent z10 refinement, frozen inference, CUDA training, PT2 export
   projects/zn_map_upscaler/       input maps, training, logging, profiling, export
   training/                      shared losses and isolated GAN parameter gradients
   fixtures/                      versioned cross-runtime contract data
@@ -49,12 +48,9 @@ python -m pytest tests/inference tests/demos tests/packaging
 python -m pytest tests/projects/zn_map_upscaler
 python -m pytest -m cuda
 python -m pytest -m export
-python -m pytest -m diagnostics
 ```
 
 The default suite runs functional assertions, including ETOPO chart data checks.
-The `diagnostics` marker runs the full raw and residual chart renders on demand.
-Use `-m 'diagnostics or not diagnostics'` to include both in one run.
 CUDA-specific cases skip when CUDA is unavailable. Run the complete suite on the
 CUDA host before handing off shared training/model changes. The `export` group
 checks actual PyTorch/ONNX artifacts, dynamic shapes, and model state preservation.
@@ -103,7 +99,6 @@ Select individual scripts by appending their names:
 ```sh
 npm run test:browser -- test-browser.cjs test-globe-browser.cjs
 npm run test:models -- test-worker.cjs
-SEAM_ONLY=1 npm run test:browser -- test-browser.cjs
 npm run format:check
 ```
 

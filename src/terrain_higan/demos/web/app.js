@@ -1,5 +1,4 @@
-(() => {
-  "use strict";
+export function mountViewer() {
   const { DEFAULT_EXAGGERATION } = TerrainHiGAN;
   const canvas = document.querySelector("#world");
   let walkView = null;
@@ -17,7 +16,6 @@
       "shortcuts-dialog",
       "toggle-shortcuts",
       "model",
-      "bundle",
       "resolution",
       "elevation",
       "view-min",
@@ -112,9 +110,8 @@
       TerrainHiGAN.MAX_ZOOM,
     );
   };
-  let modelWorker = null,
-    modelBundle = TerrainHiGAN.bundle,
-    bundleCheckPending = false;
+  let modelWorker = null;
+  const modelBundle = TerrainHiGAN.bundle;
   let pixelRatio = TerrainHiGAN.displayPixelRatio();
   // Display tiles group cached model samples at one sample per physical canvas pixel.
   const tileSize = TerrainHiGAN.mobileView ? 128 : 256;
@@ -748,24 +745,6 @@
     if (event.key === "+" || event.key === "=") zoomAt(1);
     if (event.key === "-") zoomAt(-1);
   });
-  const readModelBundle = async () => {
-    const response = await fetch("./assets/models/manifest.json", { cache: "no-store" });
-    if (!response.ok) throw new Error(`Model manifest returned HTTP ${response.status}`);
-    const { bundle } = await response.json();
-    if (!/^[0-9a-f]{16}$/.test(bundle)) throw new Error("Invalid model manifest");
-    return bundle;
-  };
-  const checkModelBundle = async () => {
-    if (bundleCheckPending) return;
-    bundleCheckPending = true;
-    try {
-      if ((await readModelBundle()) !== modelBundle) TerrainHiGAN.notifyUpdate();
-    } catch (error) {
-      console.warn("Could not check model bundle:", error);
-    } finally {
-      bundleCheckPending = false;
-    }
-  };
   loadUrl();
   TerrainHiGAN.fillViewOptions(ui.exaggeration, 1, 10, state.exaggeration, (value) =>
     value === 1 ? "Off (1×)" : `${value}×`,
@@ -820,27 +799,16 @@
     }
   });
   addEventListener("resize", resize);
-  (async () => {
-    if ((await readModelBundle()) !== modelBundle) {
-      TerrainHiGAN.notifyUpdate();
-      return;
-    }
-    ui.bundle.textContent = modelBundle.slice(0, 8);
-    ui.bundle.title = `Model bundle ${modelBundle}`;
+  try {
     const workerOptions = new URLSearchParams(location.search);
     workerOptions.set("mobile", TerrainHiGAN.mobileView ? "1" : "0");
-    workerOptions.delete("workers");
-    workerOptions.delete("threads");
     workerOptions.set("bundle", modelBundle);
     modelWorker = new Worker(`./model-worker.js?${workerOptions}`);
     TerrainHiGAN.refinement.setWorker(modelWorker);
     modelWorker.onerror = (event) => failModel(event.message || "Worker initialization failed");
     modelWorker.onmessage = onModelWorkerMessage;
     resize();
-    setInterval(checkModelBundle, 15000);
-    addEventListener("focus", checkModelBundle);
-    document.addEventListener("visibilitychange", () => {
-      if (!document.hidden) checkModelBundle();
-    });
-  })().catch((error) => failModel(error.message || String(error)));
-})();
+  } catch (error) {
+    failModel(error.message || String(error));
+  }
+}

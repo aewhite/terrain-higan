@@ -1,3 +1,4 @@
+import errno
 import glob
 import os
 import re
@@ -12,9 +13,6 @@ from terrain_higan.paths import DEFAULT_RUNS_DIR, setting
 
 # Marker file name to indicate a valid tensorboard run directory
 VALID_RUN_MARKER_FILE = ".tensorboard_valid"
-
-# Marker file name to indicate a training run completed successfully
-TRAINING_COMPLETE_MARKER_FILE = ".tensorboard_training_complete"
 
 # Maximum number of TensorBoard run directories to keep (newest first)
 MAX_RUN_DIRECTORIES = 25
@@ -34,8 +32,10 @@ def is_port_in_use(port: int) -> bool:
         try:
             s.bind(('0.0.0.0', port))
             return False
-        except OSError:
-            return True
+        except OSError as error:
+            if error.errno == errno.EADDRINUSE:
+                return True
+            raise
 
 
 def is_tensorboard_running(port: int = 6006) -> bool:
@@ -129,16 +129,17 @@ def cleanup_invalid_run_directories(log_dir: str) -> None:
 
         try:
             shutil.rmtree(run_dir_path)
+        except OSError as error:
+            print(
+                f"TensorBoard run deletion_failed phase=invalid_cleanup path={run_dir_path} "
+                f"error={error}"
+            )
+        else:
             print(
                 f"TensorBoard run deleted phase=invalid_cleanup path={run_dir_path} "
                 "reason=event_file_without_valid_marker"
             )
             removed_count += 1
-        except Exception as e:
-            print(
-                f"TensorBoard run deletion_failed phase=invalid_cleanup path={run_dir_path} "
-                f"error={e}"
-            )
 
     if removed_count > 0:
         print(f"Cleaned up {removed_count} invalid tensorboard run director{'y' if removed_count == 1 else 'ies'}")
@@ -215,46 +216,35 @@ def start_tensorboard_detached(
         '--reload_interval', '5'
     ]
 
-    try:
-        tensorboard_log_path = os.path.join(log_dir, "tensorboard.log")
-        with open(tensorboard_log_path, "a", encoding="utf-8") as tensorboard_log_file:
-            tensorboard_log_file.write(
-                f"\n\n===== TensorBoard launch attempt {time.strftime('%Y-%m-%d %H:%M:%S')} =====\n"
-            )
-            tensorboard_log_file.write("Command: " + " ".join(cmd) + "\n")
-            tensorboard_log_file.flush()
+    tensorboard_log_path = os.path.join(log_dir, "tensorboard.log")
+    with open(tensorboard_log_path, "a", encoding="utf-8") as tensorboard_log_file:
+        tensorboard_log_file.write(
+            f"\n\n===== TensorBoard launch attempt {time.strftime('%Y-%m-%d %H:%M:%S')} =====\n"
+        )
+        tensorboard_log_file.write("Command: " + " ".join(cmd) + "\n")
+        tensorboard_log_file.flush()
 
-            process = subprocess.Popen(
-                cmd,
-                stdout=tensorboard_log_file,
-                stderr=subprocess.STDOUT,
-                start_new_session=True
-            )
+        process = subprocess.Popen(
+            cmd,
+            stdout=tensorboard_log_file,
+            stderr=subprocess.STDOUT,
+            start_new_session=True
+        )
 
-            # Give it a moment to start
-            time.sleep(2)
+    time.sleep(2)
+    exit_code = process.poll()
+    if exit_code is None:
+        print(f"TensorBoard started successfully (PID: {process.pid})")
+        print(f"TensorBoard logs: {tensorboard_log_path}")
+        print(f"Access TensorBoard at http://{access_host}:{port}")
+        return
 
-            # Check if it's still running
-            if process.poll() is None:
-                print(f"TensorBoard started successfully (PID: {process.pid})")
-                print(f"TensorBoard logs: {tensorboard_log_path}")
-                print(f"Access TensorBoard at http://{access_host}:{port}")
-            else:
-                exit_code = process.returncode
-                print("Warning: TensorBoard process exited immediately. It may have failed to start.")
-                print(f"Exit code: {exit_code}")
-                print(f"Check startup logs: {tensorboard_log_path}")
-                try:
-                    with open(tensorboard_log_path, "r", encoding="utf-8") as f:
-                        log_lines = f.readlines()
-                    tail_lines = "".join(log_lines[-20:]).rstrip()
-                    if tail_lines:
-                        print("Last TensorBoard log lines:")
-                        print(tail_lines)
-                except Exception as log_read_error:
-                    print(f"Could not read TensorBoard log file: {log_read_error}")
-    except FileNotFoundError:
-        print("Error: tensorboard command not found. Make sure TensorBoard is installed:")
-        print("  pip install tensorboard")
-    except Exception as e:
-        print(f"Error starting TensorBoard: {e}")
+    print("Warning: TensorBoard process exited immediately. It may have failed to start.")
+    print(f"Exit code: {exit_code}")
+    print(f"Check startup logs: {tensorboard_log_path}")
+    with open(tensorboard_log_path, "r", encoding="utf-8") as log_file:
+        log_lines = log_file.readlines()
+    tail_lines = "".join(log_lines[-20:]).rstrip()
+    if tail_lines:
+        print("Last TensorBoard log lines:")
+        print(tail_lines)

@@ -47,9 +47,66 @@ async function checkBundleAndProviderRouting() {
   console.log("Bundle integrity and provider routing passed");
 }
 
+async function checkCoastlineTiles(api, runtime) {
+  const generator = new api.TerrainGenerator(runtime);
+  let reply;
+  const receive = api.createWorkerHandler(runtime, generator, (message) => {
+    reply = message;
+  });
+  let id = 0;
+  const tile = async (overrides = {}) => {
+    reply = undefined;
+    await receive({
+      data: {
+        type: "generate",
+        id: ++id,
+        key: String(id),
+        seed: "4829347",
+        zoom: 10,
+        x: 1576960,
+        y: 1064960,
+        width: 256,
+        height: 512,
+        map: "realistic",
+        ...overrides,
+      },
+    });
+    assert.equal(reply?.type, "tile", reply?.message);
+    return { values: new Float32Array(reply.elevations), runs: reply.metrics.tileModelRuns };
+  };
+
+  // Compare both sides of the reported coastline break with one continuous request.
+  const continuous = await tile();
+  const upper = await tile({ height: 256 });
+  const lower = await tile({ y: 1065216, height: 256 });
+  near(upper.values, continuous.values.subarray(0, upper.values.length), 0.001);
+  near(lower.values, continuous.values.subarray(upper.values.length), 0.001);
+  assert.equal(upper.runs + lower.runs, 0, "cropped tiles reuse complete blocks");
+
+  const contour = await tile({ height: 256, map: "contour" });
+  assert.deepEqual(contour.values, upper.values, "colormaps preserve elevations");
+  assert.equal(contour.runs, 0, "recoloring reuses cached elevations");
+
+  generator.cache.clear();
+  const cold = await tile();
+  assert.deepEqual(cold.values, continuous.values, "a fresh cache preserves the coastline");
+  assert.equal(cold.runs, continuous.runs, "cold requests produce the same blocks");
+  const otherSeed = { seed: "4829348" };
+  const warm = await tile(otherSeed);
+  assert(warm.values.some((value, index) => value !== continuous.values[index]));
+  generator.cache.clear();
+  const fresh = await tile(otherSeed);
+  assert.deepEqual(
+    warm.values,
+    fresh.values,
+    "warming a cache with another seed preserves terrain",
+  );
+  console.log("Coastline seams, crop and palette reuse, and warm/cold seed invariance passed");
+}
+
 (async () => {
   await checkBundleAndProviderRouting();
-  const { api, context } = loadModules();
+  const { api, context, load } = loadModules();
   const options = new URLSearchParams("backend=wasm");
   const nodeOrt = {
     env: { wasm: { numThreads: 1 } },
@@ -62,6 +119,8 @@ async function checkBundleAndProviderRouting() {
         }),
     },
   };
+  context.ort = nodeOrt;
+  load("model-worker.js");
   const manifest = JSON.parse(
     fs.readFileSync(path.join(demoDir, "assets/models/manifest.json"), "utf8"),
   );
@@ -184,6 +243,7 @@ async function checkBundleAndProviderRouting() {
   const continuous = await generator.generateUncached(seamRegion, seamRequest);
   near(tiled.values, continuous.values, 0.001);
   console.log("z20 tiled and continuous inference agree across both block boundaries");
+  await checkCoastlineTiles(api, runtime);
 })().catch((error) => {
   console.error(error);
   process.exitCode = 1;

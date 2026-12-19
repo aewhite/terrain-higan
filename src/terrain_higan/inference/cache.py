@@ -25,9 +25,8 @@ class TensorCache:
         self._evictions = 0
 
     def get(self, key: Hashable) -> torch.Tensor | None:
-        try:
-            value = self._entries.pop(key)
-        except KeyError:
+        value = self._entries.pop(key, None)
+        if value is None:
             self._misses += 1
             return None
         self._entries[key] = value

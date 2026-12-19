@@ -57,7 +57,7 @@ def save_zn_map_upscaler_checkpoint(
         _write_upscaler_checkpoint(model, temporary_path, step=str(step), parent_mean_mse=str(score))
         temporary_path.replace(path)
     finally:
-        _remove_if_exists(temporary_path)
+        temporary_path.unlink(missing_ok=True)
 
 
 def save_zn_map_upscaler(
@@ -117,7 +117,7 @@ def save_zn_map_upscaler(
             temporary_path.replace(path)
     finally:
         for path in temporary.values():
-            _remove_if_exists(path)
+            path.unlink(missing_ok=True)
 
     if update_latest:
         update_latest_symlink(config.model_dir / config.level_name, output_dir)
@@ -145,10 +145,3 @@ def load_zn_map_upscaler(model_path: Path) -> ZnUpscalerModel:
 
 def _temporary_path(path: Path) -> Path:
     return path.with_name(f".{path.stem}.{uuid4().hex}{path.suffix}")
-
-
-def _remove_if_exists(path: Path) -> None:
-    try:
-        path.unlink()
-    except FileNotFoundError:
-        pass

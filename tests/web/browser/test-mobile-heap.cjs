@@ -59,10 +59,7 @@ WebAssembly.Memory = class extends TestNativeMemory {
           await route.fulfill({ response, body });
         });
       await page.goto(
-        baseUrl +
-          scenario.view +
-          "?workers=1&backend=wasm#" +
-          (scenario.hash || "seed=4829347&z=0"),
+        baseUrl + scenario.view + "?backend=wasm#" + (scenario.hash || "seed=4829347&z=0"),
       );
       await page.waitForFunction(
         () =>

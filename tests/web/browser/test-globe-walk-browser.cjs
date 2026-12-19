@@ -78,7 +78,7 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
         document.getElementById("experimental").hidden = false;
       }),
     );
-    await page.goto(`${baseUrl}globe.html?backend=wasm&workers=2${walkHash}`);
+    await page.goto(`${baseUrl}globe.html?backend=wasm${walkHash}`);
     await page.waitForFunction(() => document.getElementById("world").dataset.walk === "true");
     assert.equal(await page.locator("#world").getAttribute("data-walk-paused"), "true");
     assert(await page.locator("#toggle-walk").isVisible());

@@ -54,9 +54,9 @@ hierarchy looks like this:
 | **z1–z10** | 262 km → 512 m | Continents to regions regional scale features |
 | **z11-z20** | 256 m → 0.5 m | Local fine details |
 
-The z11+ levels are currently **derived via super scaling**, reusing z10 terrain
-patterns with reduced elevation variation. Their finer sample spacing represents
-generated detail, not measured terrain.
+The upper levels synthesize finer terrain from patterns learned from FABDEM and
+ETOPO. See the [map upscaler guide](src/terrain_higan/projects/zn_map_upscaler/README.md#reference-sources)
+for reference modes and training prerequisites.
 
 ## Explore the demos
 
@@ -83,13 +83,11 @@ the demo guides cover setup.
 For a deeper look:
 
 - [Environment setup](docs/environment.md) — installation, data prerequisites, and local configuration.
-- [Project guide](docs/summary.md) — code layout, data preparation, and training workflows.
+- [Project guide](docs/summary.md) — code and artifact layout, with links to the workflow guides.
 - [Inference releases](docs/inference_releases.md) — building and sharing the standalone inference package.
 - [Testing guide](tests/README.md) — Python and web checks.
 - [AI policy](docs/ai-policy.md) — the project's position on AI and history of AI use.
-- 
+
 ## Future goals
 
 - Publish the models on Hugging Face to make them easier to download and use.
-- Incorporate higher-resolution training data to learn terrain detail down to
-  roughly 30 m resolution.

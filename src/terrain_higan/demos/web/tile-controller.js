@@ -14,7 +14,6 @@
       this.pipelineSize = 1;
       this.requestId = 0;
       this.error = null;
-      this.backend = "";
       this.phase = "idle";
     }
 
@@ -44,14 +43,7 @@
       const tile = waiting[0];
       if (!tile) {
         this.phase = "ready";
-        const provider = this.sequence
-          .map((item) => this.tiles.get(item.key)?.provider)
-          .find(Boolean);
-        if (provider) this.backend = provider.label;
-        this.onStatus(
-          `Model terrain ready · ${this.backend} · ${this.sequence.length} visible tiles`,
-          true,
-        );
+        this.onStatus();
         return;
       }
       const request = { ...this.identity, ...tile, type: "generate", id: ++this.requestId };
@@ -60,8 +52,7 @@
         .map((next) => ({ ...this.identity, ...next, type: "generate", id: request.id }));
       this.active = request;
       this.phase = "generating";
-      const loaded = this.sequence.filter((item) => this.tiles.has(item.key)).length;
-      this.onStatus(`Generating ${loaded + 1} / ${this.sequence.length} · ${this.backend}`);
+      this.onStatus();
       this.send({ ...request, ...(this.queued.length ? { ahead: this.queued } : {}) });
     }
 
@@ -69,7 +60,7 @@
       // Keys can recur after navigation; only the unique request ID owns the active slot.
       if (!this.active || data.id !== this.active.id || data.key !== this.active.key) return;
       if (data.type === "status") {
-        if (!this.active.cancelled) this.onStatus(data.message);
+        if (!this.active.cancelled) this.onStatus();
         return;
       }
       if (!["tile", "cancelled", "error"].includes(data.type)) return;
@@ -82,7 +73,6 @@
       const requested = this.sequence.find((tile) => tile.key === data.key);
       if (data.type === "tile" && !obsolete && requested) {
         this.tiles.set(data.key, this.onTile(data, requested, this.identity));
-        this.backend = data.provider.label;
         this.trim();
       }
       if (dispatch) this.dispatch();

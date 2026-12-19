@@ -13,7 +13,7 @@ import torch.nn.functional as F
 import terrain_higan.research.analyze_patches as analysis
 from terrain_higan.etopo.dataloader import iter_raw_patch_batches
 from terrain_higan.etopo.normalization import normalize_elevation
-from terrain_higan.etopo.sampling import PatchMeanSampler, evaluate_patch_mean_pdf
+from terrain_higan.etopo.sampling import evaluate_patch_mean_pdf
 from terrain_higan.projects.zn_map_upscaler.analyze_input_maps import analyze_input_maps
 from terrain_higan.training import patch_calibration
 
@@ -110,7 +110,7 @@ class AnalyzePatchesTests(unittest.TestCase):
             result.sample.patch_means.distribution.moments.mean, normalize_elevation(noisy).mean().item(), places=12,
         )
         pdf = analysis.load_patch_mean_pdf(self.root / "output/z1_patch_mean_pdf.pt")
-        PatchMeanSampler(pdf)
+        torch.testing.assert_close(pdf, result.sample.patch_means.pdf.cpu())
         components = result.sample.components
         self.assertEqual(components.si_structure.histogram.counts.sum(), 16)
         for name, fit in components.named_asinh_analyses():
@@ -127,7 +127,7 @@ class AnalyzePatchesTests(unittest.TestCase):
         detail = torch.tensor([[3., -3.], [-3., 3.]], dtype=torch.float64).repeat(2, 2)
         varied = 20 + F.interpolate(coarse, scale_factor=2, mode="nearest") + detail
         patches = torch.cat((varied, (20 + (varied - 20) / 1000).expand(255, -1, -1, -1)))
-        structure, residual = patch_calibration.patch_components(patches)
+        structure, residual = analysis._patch_components(patches)
         torch.testing.assert_close(structure[:1], coarse)
         torch.testing.assert_close(residual[:1], detail.reshape(1, 1, 4, 4))
         torch.testing.assert_close(

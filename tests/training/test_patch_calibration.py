@@ -63,6 +63,7 @@ def test_calibration_command_preserves_sample_fits_and_scans_all_shards_for_rang
     existing_stats = level_dir / "stats.json"
     existing_stats.write_text("existing stats")
     calibration_path = level_dir / "calibration.json"
+    monkeypatch.setattr(patch_calibration, "COMPONENT_CHUNK_VALUES", 2 * 16)
     monkeypatch.setattr(analyze_patches, "write_analysis_report", lambda *_: None)
     results = analyze_patches.analyze_patches(
         base_dir=base_dir, output_dir=tmp_path / "analysis", device="cpu", sample_size=3, batch_size=2,
@@ -76,8 +77,13 @@ def test_calibration_command_preserves_sample_fits_and_scans_all_shards_for_rang
     patch_calibration.main()
     assert existing_stats.read_text() == "existing stats"
     document = json.loads(calibration_path.read_text())
-    assert document["format_version"] == 3
-    assert set(document["asinh"]) == {"structure", "residual", "si_residual", "target_std", "target_peak"}
+    assert document["format_version"] == 4
+    assert set(document) == {
+        "format_version", "z_level", "patch_size", "sample_count", "batch_size", "noise_std_m", "noise_seed",
+        "residual_asinh_fit", "range_patch_count", "ranges", "residual_geometric_mean",
+        "cardinal_difference_asinh_divisor", "critic_difference_asinh_divisor",
+    }
+    assert set(document["ranges"]) == {"elevation", "residual"}
     calibration = patch_calibration.load_patch_calibration(1, stats_dir=stats_dir)
     assert calibration.patch_size == 4
     assert calibration.sample_count == 3
@@ -86,8 +92,7 @@ def test_calibration_command_preserves_sample_fits_and_scans_all_shards_for_rang
     assert calibration.noise_std_m == 0.001
     assert calibration.noise_seed == patch_calibration.NOISE_SEED + 1
     components = results.levels[0].sample.components
-    for name in ("structure", "residual", "si_residual"):
-        assert getattr(calibration.asinh, name) == getattr(components, name).fit
+    assert calibration.residual_asinh_fit == components.residual.fit
 
     generator = torch.Generator().manual_seed(calibration.noise_seed)
     noisy = []
@@ -97,11 +102,8 @@ def test_calibration_command_preserves_sample_fits_and_scans_all_shards_for_rang
             noisy.append(batch + 0.001 * noise)
     elevation = normalize_elevation(torch.cat(noisy))
     pooled = elevation.reshape(-1, 1, 2, 2, 2, 2).mean(dim=(3, 5))
-    structure = pooled - pooled.mean(dim=(-2, -1), keepdim=True)
     residual = elevation - pooled.repeat_interleave(2, dim=-2).repeat_interleave(2, dim=-1)
-    pooled_std = pooled.std(dim=(-2, -1), correction=0, keepdim=True)
-    for name, values in (("elevation", elevation), ("structure", structure), ("si_structure", structure / pooled_std),
-                         ("residual", residual), ("si_residual", residual / pooled_std)):
+    for name, values in (("elevation", elevation), ("residual", residual)):
         bounds = getattr(calibration.ranges, name)
         assert bounds.minimum == pytest.approx(values.min().item())
         assert bounds.maximum == pytest.approx(values.max().item())
@@ -113,10 +115,10 @@ def test_calibration_command_preserves_sample_fits_and_scans_all_shards_for_rang
     steps = torch.cat((pooled.diff(dim=-1).flatten(), pooled.diff(dim=-2).flatten())).abs()
     nonzero_steps = steps[steps > 0]
     expected_log_step = nonzero_steps.log().mean().item()
-    assert calibration.sin_cos.nonzero_step_count == nonzero_steps.numel()
-    assert calibration.sin_cos.log_pixel_step == pytest.approx(expected_log_step)
-    assert calibration.sin_cos.high_frequency == pytest.approx(0.25 * np.exp(-expected_log_step))
-    assert results.levels[0].sin_cos == calibration.sin_cos
+    sin_cos = results.levels[0].sin_cos
+    assert sin_cos.nonzero_step_count == nonzero_steps.numel()
+    assert sin_cos.log_pixel_step == pytest.approx(expected_log_step)
+    assert sin_cos.high_frequency == pytest.approx(0.25 * np.exp(-expected_log_step))
 
     clean = torch.from_numpy(patches[:calibration.sample_count]).double().reshape(-1, 1, 4, 4)
     parent = normalize_elevation(clean.reshape(-1, 1, 2, 2, 2, 2).mean(dim=(3, 5)))
@@ -136,18 +138,35 @@ def test_calibration_command_preserves_sample_fits_and_scans_all_shards_for_rang
     assert critic_features[:, 1:].std(correction=0).item() == pytest.approx(1)
     assert calibration.critic_difference_asinh_divisor != pytest.approx(asinh_divisor)
 
-    del document["residual_geometric_mean"]
-    del document["cardinal_difference_asinh_divisor"]
-    document["cardinal_difference_rms"] = 0.1
+    del document["critic_difference_asinh_divisor"]
     calibration_path.write_text(json.dumps(document))
-    older_calibration = patch_calibration.load_patch_calibration(1, stats_dir=stats_dir)
-    assert older_calibration.residual_geometric_mean is None
-    assert older_calibration.cardinal_difference_asinh_divisor is None
+    with pytest.raises(TypeError, match="critic_difference_asinh_divisor"):
+        patch_calibration.load_patch_calibration(1, stats_dir=stats_dir)
+
+
+def test_calibration_requires_nonzero_parent_differences(tmp_path):
+    patches = torch.tensor([[-1., 1.], [1., -1.]]).repeat(2, 2).reshape(1, 1, 4, 4)
+    with pytest.raises(ValueError, match="No nonzero parent-grid differences"):
+        patch_calibration.generate_patch_calibration(
+            1, stats_dir=tmp_path, device="cpu", normalized_batches=[patches],
+        )
+    assert not (tmp_path / "z1/calibration.json").exists()
+
+
+def test_calibration_requires_a_residual_fit_in_the_retained_sample(tmp_path):
+    pooled = torch.arange(4, dtype=torch.float64).reshape(1, 1, 2, 2)
+    first = pooled.repeat_interleave(2, dim=-2).repeat_interleave(2, dim=-1)
+    tail = first + torch.tensor([[-1., 1.], [1., -1.]]).repeat(2, 2)
+    with pytest.raises(ValueError, match="Missing residual asinh fit"):
+        patch_calibration.generate_patch_calibration(
+            1, stats_dir=tmp_path, device="cpu", sample_size=1, normalized_batches=[first, tail],
+        )
+    assert not (tmp_path / "z1/calibration.json").exists()
 
 
 def test_load_rejects_an_unsupported_calibration_format(tmp_path):
     level_dir = tmp_path / "z1"
     level_dir.mkdir()
-    (level_dir / "calibration.json").write_text('{"format_version": 2, "z_level": 1}')
+    (level_dir / "calibration.json").write_text('{"format_version": 3, "z_level": 1}')
     with pytest.raises(ValueError, match="Unexpected calibration format"):
         patch_calibration.load_patch_calibration(1, stats_dir=tmp_path)

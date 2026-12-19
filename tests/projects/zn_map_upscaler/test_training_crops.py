@@ -92,11 +92,12 @@ class ZnUpscalerTrainingCropsTest(unittest.TestCase):
                 root = Path(directory)
                 source = root / f"z{z_level - 1}"
                 source.mkdir()
-                maps = np.random.default_rng(7).normal(0, 0.01, (3, 1, 32, 35)).astype(np.float32)
+                map_size = 35
+                maps = np.random.default_rng(7).normal(0, 0.01, (3, 1, map_size, map_size)).astype(np.float32)
                 np.save(source / "maps_000000.npy", maps)
                 halo = 5
-                rows = torch.tensor([halo, halo + 3, 32 - metric_size - halo])
-                columns = torch.tensor([halo, halo + 5, 35 - metric_size - halo])
+                rows = torch.tensor([halo, halo + 3, map_size - metric_size - halo])
+                columns = torch.tensor([halo, halo + 5, map_size - metric_size - halo])
                 selected = torch.tensor([2, 0])
                 stage = MaterializedInputMapStage(
                     maps_dir=root, z_level=z_level, maps_per_batch=3,
@@ -124,7 +125,7 @@ class ZnUpscalerTrainingCropsTest(unittest.TestCase):
 
                 model = ZnUpscalerModel(layer_specs="c8/k5 c4/k3/d2 c2/k5 c1/k3", calibration=TEST_UPSCALER_CALIBRATION).double()
                 full_maps = torch.from_numpy(maps[selected.numpy()]).double()
-                full_noise = torch.randn(2, 4, 32, 35, dtype=torch.double)
+                full_noise = torch.randn(2, 4, map_size, map_size, dtype=torch.double)
                 cropped_noise = torch.stack([
                     full_noise[index, :, rows[source_index]-halo:rows[source_index]-halo+input_size,
                                columns[source_index]-halo:columns[source_index]-halo+input_size]
@@ -179,7 +180,7 @@ class ZnUpscalerTrainingCropsTest(unittest.TestCase):
             critic_optimizer=torch.optim.SGD(critic.parameters(), lr=0.0),
             probes=probes,
             patch_features=CriticPatchFeatures(0.25),
-            patch_size=4, patches_per_batch=2,
+            patch_size=4,
             hyperplane_loss_weight=0.7,
             critic_center_loss_weight=1., critic_l1_loss_weight=0.01, parent_mean_loss_weight=0.1,
             residual_geometric_mean=0.5,

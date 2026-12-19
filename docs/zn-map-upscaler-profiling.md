@@ -7,11 +7,10 @@ python -m terrain_higan.projects.zn_map_upscaler.train --z-level 3 --profile --p
 ```
 
 Replace `3` with the affected level. Defaults run 20 normal steps, discard 3
-profiler warmup steps, and record steps 24-33. `--profile-only` stops after the
-capture without saving trained checkpoints, updating `latest`, or rebuilding
-output maps. Startup input-PDF analysis and the temporary export probe still run.
-Without `--profile-only`, training continues after the one capture and finishes
-with the usual exports and map generation. Profiling is off unless requested.
+profiler warmup steps, and record steps 24-33. `--profile-only` runs startup
+input-PDF analysis and stops after the capture. Use `--profile` alone for a full
+training run. It checks export at startup, continues training after the capture,
+and finishes with the usual exports and map generation. Profiling is off by default.
 
 | Option | Default | Effect |
 | --- | --- | --- |
@@ -68,8 +67,8 @@ at the pool boundary; the two buffer sets share that cursor. Partially consumed
 files remain on the device until exhausted without another read/upload. Main-thread ranges do not include background worker internals.
 Real patch transfer is attributed to `stage/PatchLoaderStage` and PDF selection to
 `stage/SelectRealPatchesStage`. Canonical normalization uses
-`train/patch_normalization`, and projection/sort work uses `train/hyperplanes`. Startup PDF analysis, export probing, and final exports/materialization
-are outside the capture.
+`train/patch_normalization`, and projection/sort work uses `train/hyperplanes`.
+Startup PDF analysis and any export or map generation work happen outside the capture.
 
 ## Interpretation
 

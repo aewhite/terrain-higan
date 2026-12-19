@@ -96,7 +96,7 @@ def test_trainer_early_stops_and_exports_completed_run(tmp_path):
 
     paths = (config.state_dict_path, config.pt2_path, config.onnx_path, config.metadata_path)
     with (
-        patch.object(train, "_probe_generator_export"),
+        patch.object(train, "probe_model_export") as probe,
         patch("terrain_higan.projects.z0_generator.train.PatchLoaderStage") as loader,
         patch("terrain_higan.projects.z0_generator.train.SelectRealPatchesStage"),
         patch("terrain_higan.projects.z0_generator.train.GANTrainStage", return_value=ConstantLosses()),
@@ -110,6 +110,7 @@ def test_trainer_early_stops_and_exports_completed_run(tmp_path):
     assert state == {"steps": 4, "stopped_early": True, "export_step": 4, "export_elevation_loss": None}
     loader.assert_called_once()
     assert loader.call_args.kwargs["base_dir"] == config.base_dir.resolve()
+    probe.assert_called_once()
     export.assert_called_once()
     materialize.assert_called_once()
 
@@ -150,8 +151,6 @@ def test_zero_elevation_does_not_extend_training_and_small_other_improvements_st
 def test_invalid_elevation_percentage_is_rejected(percent):
     with pytest.raises(ValueError, match="elevation_min_improvement_percent"):
         Z0GeneratorConfig(elevation_min_improvement_percent=percent)
-    with pytest.raises(ValueError, match="elevation_min_improvement_percent"):
-        Z0GeneratorLossTrendStage(elevation_min_improvement_percent=percent)
 
 
 @pytest.mark.cuda
@@ -166,7 +165,7 @@ def test_z0_exports_best_batch_weights_between_window_edges(tmp_path, monkeypatc
         base_dir=tmp_path, patch_mean_pdf_path=tmp_path / "pdf.pt",
     )
     config.patch_mean_pdf_path.touch()
-    for name in ("_probe_generator_export", "PatchLoaderStage",
+    for name in ("probe_model_export", "PatchLoaderStage",
                  "SelectRealPatchesStage", "TensorBoardLogStage", "materialize_trained_z0_maps"):
         monkeypatch.setattr(train, name, Mock())
     shard = config.base_dir / "z0/3x3/shard-0000"

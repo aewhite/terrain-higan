@@ -151,7 +151,7 @@ def test_materialized_stage_gathers_crops_on_device_across_files(tmp_path, devic
         pytest.skip("CUDA host required")
     source = tmp_path / "z0"
     source.mkdir()
-    maps = np.arange(5 * 19 * 21, dtype=np.float32).reshape(5, 1, 19, 21)
+    maps = np.arange(5 * 21 * 21, dtype=np.float32).reshape(5, 1, 21, 21)
     np.save(source / "maps_000000.npy", maps[:3])
     np.save(source / "maps_000001.npy", maps[3:])
     stage = MaterializedInputMapStage(
@@ -175,8 +175,8 @@ def test_materialized_stage_gathers_crops_on_device_across_files(tmp_path, devic
     ), patch(
         "terrain_higan.projects.zn_map_upscaler.stages.select_pdf_weighted_values",
         return_value=selected_indices,
-    ) as selection, patch(
-        "terrain_higan.projects.zn_map_upscaler.stages.np.concatenate",
+    ) as selection, patch.object(
+        np, "concatenate",
         side_effect=AssertionError("Map batches must be assembled on the training device"),
     ), patch.object(
         torch.Tensor, "cpu", side_effect=AssertionError("Selections must stay on device"),

@@ -65,8 +65,20 @@ jobs:
         run: |
           site="$GITHUB_WORKSPACE/runs/pages/site"
           mkdir -p "$site/assets"
-          cp *.html *.js *.css "$site/"
+          cp *.html *.js *.css viewer.webmanifest "$site/"
+          cp assets/viewer-icon.svg "$site/assets/"
           cp -R assets/models assets/runtime "$site/assets/"
+
+      - name: Check staged install assets
+        run: |
+          node - "$GITHUB_WORKSPACE/runs/pages/site/viewer.webmanifest" <<'NODE'
+          const { accessSync, readFileSync } = require("node:fs");
+          const { pathToFileURL } = require("node:url");
+          const manifest = pathToFileURL(process.argv[2]);
+          for (const { src } of JSON.parse(readFileSync(manifest, "utf8")).icons) {
+            accessSync(new URL(src, manifest));
+          }
+          NODE
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v4

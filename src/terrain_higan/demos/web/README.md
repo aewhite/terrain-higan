@@ -15,8 +15,9 @@ from the Actions tab on `main`.
 
 The build downloads the `onnx-weights-v4.tar.gz` release asset from the
 `onnx-weights-v4` tag, verifies its SHA-256, installs the pinned browser runtime,
-synchronizes all 21 ONNX models, and runs the web unit tests. It uploads only
-HTML, JavaScript, CSS, and the generated model/runtime assets. The weights,
+synchronizes all 21 ONNX models, and runs the web unit tests. The uploaded
+site includes HTML, JavaScript, CSS, the install manifest and icon, and the
+generated model and runtime assets. The weights,
 dependencies, and staged site remain generated artifacts outside Git.
 
 To publish new weights, create another release archive with the same directory
@@ -241,8 +242,7 @@ Both viewers use one terrain worker with one ONNX Runtime instance and one seria
 inference queue. WebGPU is preferred for every model, including z0 and mobile.
 There are no nested inference workers or separate runtimes competing for the GPU,
 and model inputs/results stay in the terrain worker instead of being copied or
-transferred between workers. ONNX WASM threading stays at one; the legacy
-`workers` and `threads` query parameters are ignored.
+transferred between workers. ONNX WASM uses one CPU thread.
 
 Desktop WebGPU combines up to four ready canonical blocks with matching models
 and input shapes into one ONNX batch. Calls remain serialized in the terrain
@@ -273,17 +273,13 @@ Compute tooltip reports the actual provider or fallback reason. Switching from
 WASM parents to WebGPU can change the generated world for an existing seed;
 results are reproducible within the chosen backend, not identical across providers.
 
-Z11 through z20 use their corresponding z11s through z20s checkpoints.
-Super-level training references come from the frozen main patch refiner applied
-to selected 5×5 predecessor-map crops. The refiner matches the target zoom
-through z14, and z15–z20 reuse z14.
-Each export embeds its
-own measured residual scale and stats-derived fixed bounds, initialized from the level's
-`data/stats/zN/stats.json`. ONNX receives `input_map` and `noise` in the model's
+Z11 through z20 use their corresponding z11s through z20s checkpoints. See the
+[upscaler training guide](../../projects/zn_map_upscaler/README.md#reference-sources)
+for the measured FABDEM and ETOPO reference workflow. Each export captures its
+residual response and clipping bounds. ONNX receives `input_map` and `noise` in the model's
 declared units; the worker converts its z0-normalized output into meters
 before caching, rendering, or walking.
-Super-level residual statistics compare each generated reference with its
-nearest-upscaled 5x5 parent. New z1 through z20 exports use bilinear parent
+Z1 through z20 exports use bilinear parent
 upsampling and add the learned residual directly. Responsive clipping applies
 fixed dataset-derived residual and pixel bounds.
 
@@ -450,7 +446,6 @@ npm test
 npm run sync-models
 npm run test:models
 npm run test:browser
-SEAM_ONLY=1 npm run test:browser -- test-browser.cjs
 npm run format:check
 ```
 
@@ -458,24 +453,26 @@ Tests live under [`tests/web/`](../../../../tests/web/) and are documented in th
 [testing guide](../../../../tests/README.md). The runner starts and stops the browser
 test server automatically unless `DEMO_URL` is set. Browser tests check native Retina
 dimensions, one serialized ONNX runtime, visible terrain during zoom,
-cached zoom-out, and consistency between neighboring coastline tiles and a
-continuous request. `SEAM_ONLY=1` checks cache-history and halo/colormap
-invariance, cached crops, cancellation, and the coastline regression. Large Retina views can take longer to
-generate than small views.
+cached zoom-out, and worker cancellation followed by a new tile request.
+Large Retina views can take longer to generate than small views.
 The measurement check verifies mouse and touch
 distances at device pixel ratios 1 and 2, meter/kilometer units, anchored endpoints,
 navigation, clearing, and seed changes. Its screenshots go under `runs/demo-measurement/`.
 Set `CHROME_PATH` or `DEMO_URL` to override the local Chrome path or server URL.
-The worker test checks canonical block reuse, history-independent output, and the
-z1–z20 residual formulas and each level's measured scale and stats-derived fixed bounds using the bundled ONNX models, plus z20 routing.
+Run `npm run test:models -- test-worker.cjs` for canonical block and crop reuse,
+cache and colormap invariance, the coastline seam regression, and z1–z20 parity
+with direct inference using the bundled ONNX models.
 On a WebGPU-capable Mac, `MAX_ZOOM=20 node diagnose-backends.cjs` compares raw
 elevations from headed Chrome's WebGPU and WASM workers at each zoom level.
+Use `MODE=ui node diagnose-backends.cjs` to capture a fresh z20 render and its
+status, elevation, and model counters.
 `MODE=warm WARM_ZOOM=0 WARM_SIZE=32 WORLD_X=-293988345 WORLD_Y=31759354 node diagnose-backends.cjs`
 checks that a z10 tile is identical after warming the cache in a separate worker.
 
 ## Source Boundaries
 
-- `index.html` bootstraps bundle-versioned scripts; `styles.css` contains presentation.
+- `index.html` and `globe.html` specify their entry scripts. `viewer-bootstrap.js`
+  loads bundle-versioned assets and checks for updates. `styles.css` contains presentation.
 - `app.js` owns DOM/camera/URL wiring, drawing, and readouts.
 - `tile-controller.js` owns the display cache, visible tile queue, and active
   request group. IDs identify groups and keys identify their ordered replies,
@@ -495,9 +492,10 @@ checks that a z10 tile is identical after warming the cache in a separate worker
 - `noise.js`, `rendering.js`, and `terrain-common.js` contain the numerical
   functions, palette/shading code, and shared region/unit/statistics helpers.
 
-These are scoped classic scripts with explicit APIs on `TerrainHiGAN`, loaded in
-entry-point order. The worker remains a classic worker because the pinned ORT
-integration uses `importScripts`. There is no bundler or server inference.
+The viewer entry modules start after their dependencies load. The shared classic
+scripts expose explicit APIs on `TerrainHiGAN`. The worker remains a classic
+worker because the pinned ORT integration uses `importScripts`. There is no
+bundler or server inference.
 The Node server serves files only; no cache is shared between browser tabs.
 
 Browser requests use safe integer pixel coordinates within +/-2^50 (with room

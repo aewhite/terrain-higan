@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import argparse
 import math
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -28,14 +28,12 @@ from terrain_higan.training.patch_calibration import (
     NOISE_SEED,
     NOISE_STD_M,
     AsinhFit,
-    SinCosCalibration,
-    SinCosStepStats,
     add_patch_noise,
     cardinal_edge_magnitudes,
+    fit_asinh,
     fit_cardinal_asinh_divisor,
-    fit_patch_asinh,
-    iter_patch_components,
-    pooled_patch_std,
+    iter_patch_fit_chunks,
+    patch_residual,
 )
 
 from terrain_higan.etopo.distributions import Moments, Histogram, Distribution, PatchMeanAnalysis, analyze_patch_means, _sample_distribution
@@ -122,6 +120,37 @@ class SampleStats:
     example_patches: tuple[tuple[str, torch.Tensor], ...] = ()
 
 
+@dataclass(frozen=True)
+class SinCosCalibration:
+    log_pixel_step: float | None
+    high_frequency: float | None
+    nonzero_step_count: int
+
+
+class SinCosStepStats:
+    """Accumulate nonzero horizontal and vertical steps across pooled patches."""
+
+    def __init__(self, device: torch.device) -> None:
+        self.log_sum = torch.zeros((), device=device, dtype=torch.float64)
+        self.count = torch.zeros((), device=device, dtype=torch.int64)
+
+    def update(self, parent_maps: torch.Tensor) -> None:
+        dx = (parent_maps[..., 1:] - parent_maps[..., :-1]).abs()
+        dy = (parent_maps[..., 1:, :] - parent_maps[..., :-1, :]).abs()
+        steps = torch.cat((dx.flatten(), dy.flatten()))
+        nonzero = steps > 0
+        self.log_sum += torch.where(nonzero, steps, 1.0).log().sum()
+        self.count += nonzero.sum()
+
+    def calibration(self) -> SinCosCalibration:
+        count = int(self.count.item())
+        if not count:
+            return SinCosCalibration(None, None, 0)
+        log_step = self.log_sum / count
+        high_frequency = 0.25 * (-log_step).exp()
+        return SinCosCalibration(log_step.item(), high_frequency.item(), count)
+
+
 @dataclass
 class LevelStats:
     z_level: int
@@ -171,16 +200,43 @@ def _asinh_analysis(fit: AsinhFit | None) -> AsinhAnalysis | None:
     return AsinhAnalysis(fit, Histogram.empty(np.linspace(-fit.peak, fit.peak, 201)))
 
 
+def _patch_components(patches: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    pooled = F.avg_pool2d(patches, 2)
+    return pooled - pooled.mean(dim=(-2, -1), keepdim=True), patch_residual(patches, pooled)
+
+
+def _iter_patch_components(patches: torch.Tensor) -> Iterator[tuple[torch.Tensor, torch.Tensor]]:
+    for batch in iter_patch_fit_chunks(patches):
+        yield _patch_components(batch)
+
+
+def _pooled_patch_std(structure: torch.Tensor) -> torch.Tensor:
+    return structure.std(dim=(-2, -1), correction=0, keepdim=True)
+
+
+@torch.inference_mode()
+def _fit_patch_asinh(patches: torch.Tensor) -> tuple[AsinhFit | None, AsinhFit | None, AsinhFit | None]:
+    structures = []
+    residuals = []
+    for structure, residual in _iter_patch_components(patches):
+        structures.append(structure)
+        residuals.append(residual)
+    structure_fit = fit_asinh(structures)
+    residual_fit = fit_asinh(residuals)
+    for structure, residual in zip(structures, residuals):
+        std = _pooled_patch_std(structure)
+        residual.div_(torch.where(std > 0, std, 1))
+    del structures
+    return structure_fit, residual_fit, fit_asinh(residuals)
+
+
 def _analyze_patch_components(patches: torch.Tensor) -> PatchComponentAnalysis:
-    fits = fit_patch_asinh(patches)
-    structure_analysis = _asinh_analysis(fits.structure)
-    residual_analysis = _asinh_analysis(fits.residual)
-    si_residual_analysis = _asinh_analysis(fits.si_residual)
+    structure_analysis, residual_analysis, si_residual_analysis = map(_asinh_analysis, _fit_patch_asinh(patches))
     pooled_size = patches.shape[-2] // 2 * (patches.shape[-1] // 2)
     si_structure_peak = math.sqrt(pooled_size - 1)
     si_structure = Distribution.empty(np.linspace(-si_structure_peak, si_structure_peak, 201))
-    for structure, residual in iter_patch_components(patches):
-        pooled_std = pooled_patch_std(structure)
+    for structure, residual in _iter_patch_components(patches):
+        pooled_std = _pooled_patch_std(structure)
         si_structure.update(structure / pooled_std)
         for analysis, values in (
             (structure_analysis, structure),

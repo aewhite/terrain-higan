@@ -1,12 +1,13 @@
-"""Training calibration scans complete shards and preserves physical elevations."""
+"""Measured patch shards and training calibration."""
 import json
-from functools import partial
+from itertools import islice
 
 import numpy as np
 import pytest
 import torch
 
-from terrain_higan.dataset_stats import load_dataset_stats, load_elevation_normalization
+from terrain_higan.dataset_stats import ElevationNormalization, load_dataset_stats, load_elevation_normalization
+from terrain_higan.etopo import dataloader
 from terrain_higan.etopo import generate_dataset_stats as builder
 
 
@@ -31,6 +32,41 @@ def test_generate_stats_scans_tail_and_replaces_artifacts(tmp_path, monkeypatch)
     assert load_dataset_stats(0).elevation_mean_m == pytest.approx(raw.mean() + 100)
     assert (tmp_path / "stats/z0/patch_mean_pdf.pt").is_file()
     load_dataset_stats.cache_clear()
+
+
+def test_analysis_and_training_keep_their_shard_batch_boundaries(tmp_path, monkeypatch):
+    directory = tmp_path / "z0/2x2"
+    directory.mkdir(parents=True)
+    paths = [directory / f"shard-{index:06d}" for index in range(3)]
+    raw = np.arange(36, dtype=np.float32).reshape(9, 1, 2, 2)
+    raw[3:].tofile(paths[2])
+    paths[1].touch()
+    raw[:3].tofile(paths[0])
+
+    analysis = list(dataloader.iter_raw_patch_batches(paths, patch_size=2, batch_size=4))
+    assert [len(batch) for batch in analysis] == [3, 4, 2]
+    torch.testing.assert_close(torch.cat(analysis), torch.from_numpy(raw))
+
+    monkeypatch.setattr(dataloader, "load_elevation_normalization", lambda: ElevationNormalization(2, 4))
+    settings = dict(base_dir=tmp_path, z_level=0, patch_size=2, patches_per_batch=4)
+    expected = (torch.from_numpy(raw).reshape(9, 4) - 2) / 4
+    finite = dataloader.ETOPOShardIterableDataset(**settings, loop=False)
+    assert len(finite) == 2
+    torch.testing.assert_close(torch.stack(list(finite)), expected[:8].reshape(2, -1))
+
+    looping = dataloader.ETOPOShardIterableDataset(**settings)
+    batches = torch.stack(list(islice(looping, 3)))
+    torch.testing.assert_close(batches, expected[torch.arange(12) % len(raw)].reshape(3, -1))
+
+
+def test_training_rejects_a_patch_split_between_shards(tmp_path):
+    directory = tmp_path / "z0/2x2"
+    directory.mkdir(parents=True)
+    for index in range(2):
+        np.zeros(2, dtype=np.float32).tofile(directory / f"shard-{index:06d}")
+
+    with pytest.raises(ValueError, match="partial patch.*shard-000000"):
+        dataloader.ETOPOShardIterableDataset(tmp_path, z_level=0, patch_size=2, patches_per_batch=1)
 
 
 def test_normalization_uses_z0_despite_different_level_moments(tmp_path, monkeypatch):
@@ -115,130 +151,9 @@ def test_level_calibration_matches_raw_population_and_residuals(z, device, calib
     torch.testing.assert_close(torch.load(pdf_path, weights_only=True), pdf, rtol=0, atol=0)
 
 
-@pytest.mark.parametrize("z", [11, 12, 20])
-@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda:0", marks=pytest.mark.cuda)])
-@pytest.mark.parametrize("sample_count", [5, 7])
-def test_generated_calibration_uses_actual_references_and_parents(z, device, sample_count, tmp_path, monkeypatch):
-    from dataclasses import asdict
-    import terrain_higan.dataset_stats as storage
-    import torch.nn.functional as F
-
-    if device.startswith("cuda") and not torch.cuda.is_available():
-        pytest.skip("CUDA unavailable")
-    normalization = load_elevation_normalization()
-    z0_stats = asdict(storage.TERRAIN_STATS[0])
-    monkeypatch.setattr(builder, "DEFAULT_STATS_DIR", tmp_path / "stats")
-    monkeypatch.setattr(storage, "DEFAULT_STATS_DIR", tmp_path / "stats")
-    z0_path = tmp_path / "stats/z0/stats.json"
-    z0_path.parent.mkdir(parents=True)
-    z0_path.write_text(json.dumps({"format_version": 3, "stats": z0_stats}))
-    monkeypatch.setattr(builder, "CALIBRATION_PATCHES", sample_count)
-    monkeypatch.setattr(builder, "BATCH_SIZE", 3)
-    rng = np.random.default_rng(23)
-    parents = torch.tensor(rng.normal(0.2, 0.03, (sample_count, 1, 5, 5)), dtype=torch.float32, device=device)
-    residual = torch.tensor(rng.normal(0, 0.01, (sample_count, 1, 10, 10)), dtype=torch.float32, device=device)
-    residual -= residual.mean((-2, -1), keepdim=True)
-    targets = F.interpolate(parents, scale_factor=2, mode="nearest") + residual
-    calls = []
-
-    def references(config, **kwargs):
-        calls.append((config, kwargs))
-        yield from zip(targets.split(3), parents.split(3))
-
-    def unexpected_shards(*args, **kwargs):
-        raise AssertionError("Generated calibration must not read physical shards or DCT shifts")
-
-    monkeypatch.setattr(builder, "reference_patch_batches", references)
-    monkeypatch.setattr(builder, "_discover_shards", unexpected_shards)
-    teacher = object()
-    monkeypatch.setattr(builder, "load_configured_refiner", lambda config, **_: (teacher, config.refiner_path.resolve()))
-    builder.generate_dataset_stats(z, device=device, maps_dir=tmp_path / "maps")
-    config, kwargs = calls[0]
-    assert len(calls) == 1
-    assert kwargs == dict(sample_count=sample_count, device=torch.device(device), seed=builder.SAMPLE_SEED, refiner=teacher)
-    predecessor = "z10" if z == 11 else f"z{z - 1}s"
-    assert config.input_map_source_dir == tmp_path / "maps" / predecessor
-    stats = storage.load_dataset_stats(z)
-    raw = targets.double() * normalization.std_m + normalization.mean_m
-    deviations = targets.double() - targets.double().mean((-2, -1), keepdim=True)
-    residuals = targets.double() - F.interpolate(parents.double(), scale_factor=2, mode="nearest")
-    assert not torch.allclose(residuals, targets.double() - F.interpolate(F.avg_pool2d(targets.double(), 2), scale_factor=2))
-    assert stats.dataset_sample_count == sample_count
-    assert stats.elevation_mean_m == pytest.approx(raw.mean().item())
-    assert stats.elevation_std_m == pytest.approx(raw.std(correction=0).item())
-    assert stats.dataset_minimum_value == pytest.approx(targets.min().item())
-    assert stats.dataset_maximum_value == pytest.approx(targets.max().item())
-    assert stats.dataset_minimum_raw_residual == pytest.approx(residuals.min().item())
-    assert stats.dataset_maximum_raw_residual == pytest.approx(residuals.max().item())
-    assert stats.dataset_minimum_patch_deviation == pytest.approx(deviations.min().item())
-    assert stats.dataset_maximum_patch_deviation == pytest.approx(deviations.max().item())
-    assert torch.asinh(residuals / stats.residual_divisor).std(correction=0).item() == pytest.approx(1)
-    assert torch.asinh(deviations / stats.patch_deviation_divisor).std(correction=0).item() == pytest.approx(1)
-    pdf = torch.load(tmp_path / f"stats/z{z}/patch_mean_pdf.pt", weights_only=True)
-    torch.testing.assert_close(pdf, builder._pdf(targets.double().mean((-2, -1)).flatten()))
-    document = json.loads((tmp_path / f"stats/z{z}/stats.json").read_text())
-    assert document["reference_source"] == "stochastic_patch_refiner"
-    assert document["source_z_level"] == z - 1
-    checkpoint = config.model_dir.parent / f"stochastic_patch_refiner/z{min(z, 14)}/latest/generator.pt"
-    assert document["refiner_path"] == str(checkpoint.resolve())
-    assert document["input_map_source_dir"] == str(config.input_map_source_dir.resolve())
-    assert document["reference_sampling"] == "mean_balanced_5x5"
-    assert document["reference_training_z_level"] == min(z, 14)
-    assert document["reference_z_level"] == z
-    assert document["residual_baseline"] == "nearest(selected 5x5 parent)"
-    assert "input_maps_per_batch" not in document
-    assert document["calibration_patch_count"] == sample_count
-
-
-@pytest.mark.parametrize("z", [11, 12, 20])
-@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda:0", marks=pytest.mark.cuda)])
-def test_generated_stats_bootstrap_from_predecessor_maps_without_target_stats(z, device, tmp_path, monkeypatch):
-    from dataclasses import asdict
-    import terrain_higan.dataset_stats as storage
-    from terrain_higan.projects.stochastic_patch_refiner.models import PatchRefiner, frozen_refinement
-    from terrain_higan.projects.stochastic_patch_refiner.export import save_generator
-    from terrain_higan.projects.zn_map_upscaler.config import ZnUpscalerConfig
-    from terrain_higan.projects.zn_map_upscaler.reference_patches import load_reference_refiner
-
-    if device.startswith("cuda") and not torch.cuda.is_available():
-        pytest.skip("CUDA unavailable")
-    normalization = load_elevation_normalization()
-    z0_stats = asdict(storage.TERRAIN_STATS[0])
-    root = tmp_path / "stats"
-    monkeypatch.setattr(storage, "DEFAULT_STATS_DIR", root)
-    monkeypatch.setattr(builder, "DEFAULT_STATS_DIR", root)
-    monkeypatch.setattr(builder, "CALIBRATION_PATCHES", 7)
-    monkeypatch.setattr(builder, "BATCH_SIZE", 3)
-    storage.load_dataset_stats.cache_clear()
-    z0_path = root / "z0" / "stats.json"
-    z0_path.parent.mkdir(parents=True)
-    z0_path.write_text(json.dumps({"format_version": 3, "stats": z0_stats}))
-    model_dir = tmp_path / "models/zn_map_upscaler"
-    monkeypatch.setattr(builder, "ZnUpscalerConfig", partial(ZnUpscalerConfig, model_dir=model_dir))
-    config = ZnUpscalerConfig(z_level=z, maps_dir=tmp_path / "maps", analysis_dir=root, model_dir=model_dir,
-                              use_fabdem_references=False)
-    config.input_map_source_dir.mkdir(parents=True)
-    maps = np.random.default_rng(42).normal(0.2, 0.03, (4, 1, 8, 8)).astype(np.float32)
-    np.save(config.input_map_source_dir / "maps_000000.npy", maps)
-    save_generator(PatchRefiner(min(z, 14)), config.refiner_path,
-                              normalization=asdict(normalization))
-    target_stats = root / f"z{z}" / "stats.json"
-    assert not target_stats.exists()
-
-    builder.generate_dataset_stats(z, device=device, maps_dir=config.maps_dir)
-
-    document = json.loads(target_stats.read_text())
-    assert document["calibration_patch_count"] == 7
-    assert document["stats"]["residual_divisor"] > 0
-    assert document["stats"]["patch_deviation_divisor"] > 0
-    # The refiner can load and run with only the z0 normalization.
-    target_stats.unlink()
-    generator = load_reference_refiner(config.refiner_path, device=device)
-    parents = torch.from_numpy(maps[:2, :, :5, :5]).to(device)
-    noise = torch.zeros(2, *generator.noise_shape, device=device)
-    with torch.inference_mode():
-        result = frozen_refinement(generator, parents, noise=noise)
-    torch.testing.assert_close(torch.nn.functional.avg_pool2d(result, 2), parents)
+def test_dataset_stats_are_limited_to_etopo_levels():
+    with pytest.raises(ValueError, match="available for z0–z10"):
+        builder.generate_dataset_stats(11, device="cpu")
 
 
 def test_existing_old_stats_are_rejected_without_automatic_migration(tmp_path, monkeypatch):

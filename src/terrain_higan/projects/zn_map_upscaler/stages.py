@@ -6,21 +6,18 @@ from contextvars import copy_context
 from dataclasses import dataclass, field
 from pathlib import Path
 
-import numpy as np
 import torch
 import torch.nn.functional as F
 from torch.utils.tensorboard import SummaryWriter
 
 from terrain_higan.etopo.sampling import select_pdf_weighted_values
-from terrain_higan.etopo.dct_scaling import MAGNITUDE_FLOOR, dct_basis
 from terrain_higan.etopo.normalization import denormalize_elevation
 from terrain_higan.inference.units import meters_per_pixel
 from terrain_higan.models.cardinal_differences import CardinalDifferences
 from terrain_higan.models.patch_critic import CriticPatchFeatures, PatchCritic
 from terrain_higan.projects.z0_generator.config import GENERATOR_SHRINK
 from terrain_higan.projects.z0_generator.export import EXPORT_MINIMUM_INPUT_SIZE
-from terrain_higan.projects.stochastic_patch_refiner.models import PatchRefiner, frozen_refinement
-from terrain_higan.training.real_patches import random_crops, random_rotate_and_flip
+from terrain_higan.training.real_patches import random_crops
 from terrain_higan.projects.zn_map_upscaler.config import (
     LARGE_MAP_PREVIEW_TARGET_SIZE,
     METRIC_CONTEXT_MARGIN,
@@ -40,6 +37,7 @@ from terrain_higan.training.patch_losses import critic_loss_components, generato
 from terrain_higan.training.checkpoints import BestWeightsCheckpoint
 from terrain_higan.training.gradients import assign_gradients
 from terrain_higan.training.loss_trend import LossTrendStage
+from terrain_higan.training.map_batches import load_map_batch, map_batch_paths
 from terrain_higan.visualization import make_logging_image_grid
 from terrain_higan.visualization.terrain import DEFAULT_MAX_ELEV_M, DEFAULT_MIN_ELEV_M
 
@@ -124,13 +122,7 @@ class MaterializedInputMapStage:
     ) -> None:
         self._z_level = z_level
         source_dir = maps_dir / (source_level_name or f"z{z_level - 1}")
-        self._map_paths = tuple(sorted(source_dir.glob("maps_*.npy")))
-        if not self._map_paths:
-            raise FileNotFoundError(f"No materialized map batches found in {source_dir}")
-        if selected_patch_count > maps_per_batch:
-            raise ValueError(
-                f"selected_patch_count {selected_patch_count} exceeds maps_per_batch {maps_per_batch}"
-            )
+        self._map_paths = map_batch_paths(source_dir)
         self._maps_per_batch = maps_per_batch
         self._metric_patch_size = metric_patch_size
         # Bilinear interpolation needs a neighboring parent cell beyond the convolution halo.
@@ -156,14 +148,14 @@ class MaterializedInputMapStage:
         self._file_index = 0
         self._map_offset = 0
         self._current_maps = None
-        self._valid_rows = None
-        self._valid_columns = None
+        self._map_size = None
+        self._valid_positions = None
 
     def run(self, context: TrainingContext[ZnUpscalerStepData]) -> None:
         with profile_range("input_maps/load_to_device"):
-            maps, valid_rows, valid_columns = self._load_map_batch()
+            maps = self._load_map_batch()
         with profile_range("input_maps/sample_metric_crops"):
-            rows, columns = self._sample_metric_coordinates(valid_rows, valid_columns)
+            rows, columns = self._sample_metric_coordinates(self._valid_positions)
             map_indices = torch.arange(self._maps_per_batch, device=self._device)
             metric_patches = _extract_patches(
                 maps, map_indices, rows, columns, self._metric_patch_size,
@@ -194,19 +186,19 @@ class MaterializedInputMapStage:
                 self._selected_patch_count, dtype=torch.long, device=self._device,
             )
 
-    def _load_map_batch(self) -> tuple[torch.Tensor, int, int]:
+    def _load_map_batch(self) -> torch.Tensor:
         if self._stream is None:
             return self._read_map_batch()
         if self._prefetched_batch is None:
             self._prefetch_next()
         with profile_range("input_maps/wait_for_prefetch"):
-            maps, valid_rows, valid_columns, ready = self._prefetched_batch.result()
+            maps, ready = self._prefetched_batch.result()
         self._prefetched_batch = None
         current_stream = torch.cuda.current_stream(self._device)
         current_stream.wait_event(ready)
         maps.record_stream(current_stream)
         self._prefetch_next()
-        return maps, valid_rows, valid_columns
+        return maps
 
     def _prefetch_next(self) -> None:
         buffer_index = self._next_buffer_index
@@ -220,13 +212,13 @@ class MaterializedInputMapStage:
         if previous_transfer is not None:
             previous_transfer.synchronize()
         with torch.cuda.stream(self._stream):
-            maps, valid_rows, valid_columns = self._read_map_batch(
+            maps = self._read_map_batch(
                 self._pinned_buffers[buffer_index],
             )
             ready = torch.cuda.Event()
             ready.record(self._stream)
         self._transfer_events[buffer_index] = ready
-        return maps, valid_rows, valid_columns, ready
+        return maps, ready
 
     def close(self) -> None:
         if self._executor is not None:
@@ -241,7 +233,7 @@ class MaterializedInputMapStage:
 
     def _read_map_batch(
             self, pinned_buffers: list[torch.Tensor] | None = None,
-    ) -> tuple[torch.Tensor, int, int]:
+    ) -> torch.Tensor:
         remaining = self._maps_per_batch
         parts = []
         pending_files = []
@@ -256,8 +248,17 @@ class MaterializedInputMapStage:
                 self._file_index = (self._file_index + 1) % len(self._map_paths)
         while remaining:
             path = self._map_paths[self._file_index]
-            maps = np.load(path, mmap_mode="c")
-            self._valid_rows, self._valid_columns = self._validate_maps(path, maps)
+            maps = load_map_batch(path, map_size=self._map_size, mmap_mode="c")
+            if self._map_size is None:
+                map_size = maps.shape[-1]
+                positions = map_size - self._metric_patch_size - 2 * self._context_margin + 1
+                if positions <= 0:
+                    raise ValueError(
+                        f"Cannot sample {self._metric_patch_size}x{self._metric_patch_size} metric patches "
+                        f"with a {self._context_margin}-cell context margin from {path} with shape {maps.shape}"
+                    )
+                self._map_size = map_size
+                self._valid_positions = positions
             cpu_maps = torch.from_numpy(maps)
             staged = None
             if pinned_buffers is not None:
@@ -285,35 +286,16 @@ class MaterializedInputMapStage:
             parts.append(maps[:count])
             if count < maps.shape[0]:
                 self._current_maps = maps
-        maps = parts[0] if len(parts) == 1 else torch.cat(parts, dim=0)
-        return maps, self._valid_rows, self._valid_columns
+        return parts[0] if len(parts) == 1 else torch.cat(parts, dim=0)
 
     @staticmethod
     def _stage_file(cpu_maps: torch.Tensor, pinned_maps: torch.Tensor) -> None:
         with profile_range("input_maps/stage_pinned"):
             pinned_maps.copy_(cpu_maps)
 
-    def _validate_maps(self, path: Path, maps: np.ndarray) -> tuple[int, int]:
-        if maps.ndim != 4 or maps.shape[1] != 1:
-            raise ValueError(f"Expected B1HW maps in {path}, got {maps.shape}")
-        if maps.shape[0] == 0:
-            raise ValueError(f"No maps in {path}")
-        valid_rows = maps.shape[-2] - self._metric_patch_size - 2 * self._context_margin + 1
-        valid_columns = maps.shape[-1] - self._metric_patch_size - 2 * self._context_margin + 1
-        if valid_rows <= 0 or valid_columns <= 0:
-            raise ValueError(
-                f"Cannot sample {self._metric_patch_size}x{self._metric_patch_size} metric patches "
-                f"with a {self._context_margin}-cell context margin from {path} "
-                f"with shape {maps.shape}"
-            )
-
-        return valid_rows, valid_columns
-
-    def _sample_metric_coordinates(
-            self, valid_rows: int, valid_columns: int,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-        rows = torch.randint(valid_rows, (self._maps_per_batch,), device=self._device)
-        columns = torch.randint(valid_columns, (self._maps_per_batch,), device=self._device)
+    def _sample_metric_coordinates(self, valid_positions: int) -> tuple[torch.Tensor, torch.Tensor]:
+        rows = torch.randint(valid_positions, (self._maps_per_batch,), device=self._device)
+        columns = torch.randint(valid_positions, (self._maps_per_batch,), device=self._device)
         return rows + self._context_margin, columns + self._context_margin
 
 
@@ -484,33 +466,15 @@ def select_reference_parents(data: ZnUpscalerStepData, parent_size: int) -> torc
     return parents
 
 
-class RefineReferencePatchesStage:
-    """Create z11+ references from parent-aligned crops of the selected inputs."""
-
-    def __init__(self, refiner: PatchRefiner, *, augment_real_patches: bool = False) -> None:
-        self._augment_real_patches = augment_real_patches
-        self.refiner = refiner.eval().requires_grad_(False)
-
-    @torch.no_grad()
-    def run(self, context: TrainingContext[ZnUpscalerStepData]) -> None:
-        data = context.step_data
-        patches = select_reference_parents(data, self.refiner.parent_size)
-        with profile_range("references/refiner_forward"):
-            refined = frozen_refinement(self.refiner, patches)
-        with profile_range("references/augmentation"):
-            data.real_patches = random_rotate_and_flip(refined) if self._augment_real_patches else refined
-
-
 class ZnUpscalerTrainStage:
     def __init__(
         self, *, model: ZnUpscalerModel, critic: PatchCritic,
         probes: RandomHyperplanes, patch_features: CriticPatchFeatures, model_optimizer: torch.optim.Optimizer,
-        critic_optimizer: torch.optim.Optimizer, patch_size: int, patches_per_batch: int,
+        critic_optimizer: torch.optim.Optimizer, patch_size: int,
         hyperplane_loss_weight: float,
         critic_center_loss_weight: float, critic_l1_loss_weight: float,
         parent_mean_loss_weight: float,
         critic_interpolation_loss_weight: float = 0.0,
-        refiner: PatchRefiner | None = None,
         interpolation_targets: Callable[[ZnUpscalerStepData, torch.Tensor], tuple[torch.Tensor, torch.Tensor]] | None = None,
         residual_geometric_mean: float = 1.0,
         checkpoint: BestWeightsCheckpoint | None = None,
@@ -520,27 +484,15 @@ class ZnUpscalerTrainStage:
         self._critic_parameters = tuple(critic.parameters())
         self._probes = probes
         self._model_optimizer, self._critic_optimizer = model_optimizer, critic_optimizer
-        self._patch_size, self._patches_per_batch = patch_size, patches_per_batch
+        self._patch_size = patch_size
         self._hyperplane_loss_weight = hyperplane_loss_weight
         self._patch_features = patch_features
         self._parent_mean_loss_weight = parent_mean_loss_weight
         self._residual_scale_squared = residual_geometric_mean ** 2
         self._checkpoint = checkpoint
         self._critic_center_loss_weight, self._critic_l1_loss_weight = critic_center_loss_weight, critic_l1_loss_weight
-        if critic_interpolation_loss_weight and refiner is None and interpolation_targets is None:
-            raise ValueError("Critic interpolation requires a frozen patch refiner or measured targets")
         self._critic_interpolation_loss_weight = critic_interpolation_loss_weight
-        self._refiner = refiner
         self._interpolation_targets = interpolation_targets
-
-    def _refiner_interpolation_loss(
-        self, generated_patches: torch.Tensor, fake_scores: torch.Tensor,
-        refiner_noise: torch.Tensor,
-    ) -> tuple[torch.Tensor, CriticInterpolationScoreChanges]:
-        with torch.no_grad():
-            pooled = F.avg_pool2d(generated_patches.detach(), 2)
-            refined = frozen_refinement(self._refiner, pooled, noise=refiner_noise)
-        return self._critic_interpolation_loss(generated_patches, fake_scores, refined)
 
     def _critic_interpolation_loss(
         self, generated_patches: torch.Tensor, fake_scores: torch.Tensor, targets: torch.Tensor,
@@ -588,7 +540,7 @@ class ZnUpscalerTrainStage:
             rows = data.output_metric_rows + row_offset
             columns = data.output_metric_columns + column_offset
             if data.output_patch_offsets is None:
-                output_patches, patch_rows, patch_columns = sample_patches_from_regions(
+                output_patches, _, _ = sample_patches_from_regions(
                     output_maps, rows=rows, columns=columns,
                     region_size=output_region_size, patch_size=self._patch_size,
                 )
@@ -600,17 +552,14 @@ class ZnUpscalerTrainStage:
                     patch_rows, patch_columns, self._patch_size,
                 )
             residual_patches, generated_patches = output_patches[:, :2].split(1, dim=1)
-            if data.fabdem_matched is None and generated_patches.shape[0] != self._patches_per_batch:
-                raise ValueError("Selected input count must match patches_per_batch")
-        if real_patches.shape != generated_patches.shape:
-            raise ValueError("Real and generated patch shapes/counts must match")
         with profile_range("train/generated_residual_losses"):
             parent_output = metric_outputs[:, 1:]
             parent_mse = parent_mean_loss(parent_output, data.input_metric_patches)
             parent_mean = parent_mse / self._residual_scale_squared
             parent_contribution = self._parent_mean_loss_weight * parent_mean
         with profile_range("train/patch_normalization"):
-            features = self._patch_features(torch.cat((real_patches, generated_patches)))
+            paired_patches = torch.stack((real_patches, generated_patches)).flatten(0, 1)
+            features = self._patch_features(paired_patches)
             real_features, generated_features = features.chunk(2)
         with profile_range("train/critic_forward"):
             self._critic_optimizer.zero_grad(set_to_none=True)
@@ -630,19 +579,11 @@ class ZnUpscalerTrainStage:
         interpolation = critic_loss.new_zeros(())
         if self._critic_interpolation_loss_weight:
             with profile_range("train/critic_interpolation"):
-                if self._interpolation_targets is not None:
-                    with torch.no_grad():
-                        slots, targets = self._interpolation_targets(data, generated_patches.detach())
-                    interpolation, data.interpolation_score_changes = self._critic_interpolation_loss(
-                        generated_patches[slots], fake_scores[slots], targets,
-                    )
-                else:
-                    noise_rows = patch_rows + (2 * noise.shape[-2] - output_maps.shape[-2]) // 2
-                    noise_columns = patch_columns + (2 * noise.shape[-1] - output_maps.shape[-1]) // 2
-                    refiner_noise = _extract_refiner_noise(noise, noise_rows, noise_columns, self._patch_size)
-                    interpolation, data.interpolation_score_changes = self._refiner_interpolation_loss(
-                        generated_patches, fake_scores, refiner_noise,
-                    )
+                with torch.no_grad():
+                    slots, targets = self._interpolation_targets(data, generated_patches.detach())
+                interpolation, data.interpolation_score_changes = self._critic_interpolation_loss(
+                    generated_patches[slots], fake_scores[slots], targets,
+                )
                 critic_loss = critic_loss + self._critic_interpolation_loss_weight * interpolation
         with profile_range("train/generator_gradients"):
             model_gradients = torch.autograd.grad(generator_loss, self._model_parameters, retain_graph=True)
@@ -696,14 +637,12 @@ class ZnUpscalerTensorBoardStage:
             log_every_steps: int,
             image_every_steps: int,
             critic_extreme_patch_count: int = 16,
-            dct_patch_size: int | None = None,
     ) -> None:
         self._writer = writer
         self._log_every_steps = log_every_steps
         self._image_every_steps = image_every_steps
         self._critic_extreme_patch_count = critic_extreme_patch_count
         self._cardinal_differences = CardinalDifferences()
-        self._dct_basis = torch.from_numpy(dct_basis(dct_patch_size)) if dct_patch_size is not None else None
 
     def run(self, context: TrainingContext[ZnUpscalerStepData]) -> None:
         data = context.step_data
@@ -724,8 +663,6 @@ class ZnUpscalerTensorBoardStage:
         if context.step_number % self._log_every_steps == 0:
             with profile_range("logging/scalars"):
                 self._log_scalars(context.step_data, context.step_number)
-                if self._dct_basis is not None:
-                    self._log_dct(context.step_data, context.step_number)
             with profile_range("logging/histograms"):
                 self._log_histograms(context.step_data, context.step_number)
 
@@ -784,19 +721,6 @@ class ZnUpscalerTensorBoardStage:
         for tag, value in diagnostics:
             self._writer.add_scalar(tag, value.item(), step_number)
 
-    @torch.no_grad()
-    def _log_dct(self, data: ZnUpscalerStepData, step: int) -> None:
-        patches = torch.cat((data.real_patches, data.generated_patches)).double().squeeze(1)
-        basis = self._dct_basis.to(device=patches.device)
-        centered = patches - patches.mean(dim=(-2, -1), keepdim=True)
-        coefficients = (basis @ centered @ basis.T).flatten(1)[:, 1:]
-        logs = coefficients.abs().clamp_min(MAGNITUDE_FLOOR).log()
-        batch_means = logs.reshape(2, len(data.real_patches), -1).mean(dim=1).tolist()
-        for population, values in zip(("real", "generated"), batch_means):
-            for index, value in enumerate(values, start=1):
-                row, column = divmod(index, len(basis))
-                self._writer.add_scalar(f"dct/{population}/r{row}_c{column}", value, step)
-
     def _log_histograms(self, step_data: ZnUpscalerStepData, step_number: int) -> None:
         histograms = (
             ("residuals/denormalized", step_data.denormalized_residuals),
@@ -827,8 +751,7 @@ class ZnUpscalerTensorBoardStage:
                     self._writer.add_histogram(f"critic_interpolation/{source}_range_scale", scales, step_number)
         if (changes := step_data.interpolation_score_changes) is not None:
             if changes.target.numel():
-                source = "refiner" if step_data.fabdem_matched is None else "target"
-                self._writer.add_histogram(f"critic_interpolation/{source}_delta", changes.target, step_number)
+                self._writer.add_histogram("critic_interpolation/target_delta", changes.target, step_number)
             if changes.toward.numel():
                 self._writer.add_histogram("critic_interpolation/toward_delta", changes.toward, step_number)
                 self._writer.add_histogram("critic_interpolation/away_delta", changes.away, step_number)
@@ -952,13 +875,8 @@ def sample_patches_from_regions(
         region_size: int,
         patch_size: int,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    if rows.shape != (maps.shape[0],) or columns.shape != (maps.shape[0],):
-        raise ValueError("rows and columns must provide one output-space coordinate per map")
+    """Sample one patch per map from the metric regions selected by the input stage."""
     valid_offsets = region_size - patch_size + 1
-    if valid_offsets <= 0:
-        raise ValueError(
-            f"Cannot sample {patch_size}x{patch_size} patches from {region_size}x{region_size} regions"
-        )
     output_rows = rows + torch.randint(valid_offsets, rows.shape, device=maps.device)
     output_columns = columns + torch.randint(valid_offsets, columns.shape, device=maps.device)
     batch_indices = torch.arange(maps.shape[0], device=maps.device)
@@ -983,31 +901,6 @@ def _extract_patches(
         patch_rows,
         patch_columns,
     ]
-
-
-def _extract_refiner_noise(
-        noise: torch.Tensor, rows: torch.Tensor, columns: torch.Tensor, patch_size: int,
-) -> torch.Tensor:
-    """Pack the patch's 2x2 noise and its surrounding samples into 3x3 groups."""
-    parent_size = patch_size // 2
-    window_size = 3 * parent_size
-    start = (window_size - patch_size) // 2
-    end = start + patch_size
-    # Unpack before cropping so odd patch offsets retain the correct pixel phase.
-    window = _extract_patches(
-        F.pixel_shuffle(noise, 2), torch.arange(noise.shape[0], device=noise.device),
-        rows - start, columns - start, window_size,
-    ).clamp(-5.0, 5.0)
-    core = F.pixel_unshuffle(window[..., start:end, start:end], 2)
-    border = torch.cat((
-        window[..., :start, :].flatten(1),
-        window[..., start:end, :start].flatten(1),
-        window[..., start:end, end:].flatten(1),
-        window[..., end:, :].flatten(1),
-    ), dim=1).reshape(noise.shape[0], 5, parent_size, parent_size)
-    nw, ne, sw, se = core.unbind(dim=1)
-    n, w, center, e, s = border.unbind(dim=1)
-    return torch.stack((nw, n, ne, w, center, e, sw, s, se), dim=1)
 
 
 def _display_height(normalized_height: torch.Tensor) -> torch.Tensor:

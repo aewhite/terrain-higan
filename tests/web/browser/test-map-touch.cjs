@@ -185,16 +185,6 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
         progressBounds.y + progressBounds.height <= scaleBounds.y,
         "progress sits above the distance scale",
       );
-      await page.locator("#toggle-fullscreen").click();
-      await page.waitForFunction(() => document.fullscreenElement);
-      assert.equal(await page.locator("#toggle-fullscreen").getAttribute("aria-pressed"), "true");
-      await page.locator("#toggle-fullscreen").click();
-      await page.waitForFunction(() => !document.fullscreenElement);
-      await page.evaluate(() => {
-        document.documentElement.requestFullscreen = () => Promise.reject(new Error("Unsupported"));
-      });
-      await page.locator("#toggle-fullscreen").click();
-      assert(!(await page.locator("#toggle-fullscreen").isVisible()));
       assert.deepEqual(errors, []);
       await page.close();
     }

@@ -5,7 +5,6 @@ import math
 from dataclasses import asdict
 from functools import partial
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 import torch
 from safetensors.torch import load_file
@@ -24,11 +23,11 @@ from terrain_higan.projects.zn_map_upscaler.fabdem_references import (
 from terrain_higan.projects.zn_map_upscaler.generate_input_maps import generate_maps
 from terrain_higan.models.patch_critic import CRITIC_PATCH_CHANNELS, CriticPatchFeatures, PatchCritic
 from terrain_higan.projects.zn_map_upscaler.models import UpscalerCalibration, ZnUpscalerModel
-from terrain_higan.projects.zn_map_upscaler.reference_patches import load_configured_refiner, reference_patch_batches
 from terrain_higan.training.patch_calibration import (
     DEFAULT_SAMPLE_SIZE, NOISE_SEED, generate_patch_calibration, load_patch_calibration,
 )
 from terrain_higan.training.checkpoints import BestWeightsCheckpoint
+from terrain_higan.training.export import probe_model_export
 from terrain_higan.training.patch_loader_stage import PatchLoaderStage
 from terrain_higan.training.real_patches import SelectRealPatchesStage
 from terrain_higan.training.patch_hyperplanes import RandomHyperplanes
@@ -42,7 +41,6 @@ from terrain_higan.projects.zn_map_upscaler.save import (
 )
 from terrain_higan.projects.zn_map_upscaler.stages import (
     MaterializedInputMapStage,
-    RefineReferencePatchesStage,
     ZnUpscalerLargeMapPreviewStage,
     ZnUpscalerLossTrendStage,
     ZnUpscalerStepData,
@@ -70,10 +68,6 @@ def _train_and_save(config: ZnUpscalerConfig) -> None:
     validate_profile_device(config)
     device = torch.device(config.device)
     reference_config = {}
-    refiner = None
-    if config.uses_main_refiner or (config.critic_interpolation_loss_weight and not config.use_fabdem_references):
-        refiner, refiner_path = load_configured_refiner(config, device=device)
-        reference_config.update(refiner_path=refiner_path, refiner_z_level=config.refiner_z_level)
     probes = RandomHyperplanes(patch_size=config.patch_size, channels=CRITIC_PATCH_CHANNELS).to(device)
 
     patch_mean_pdf = None
@@ -94,18 +88,6 @@ def _train_and_save(config: ZnUpscalerConfig) -> None:
                                 fabdem_coverage_path=coverage_dir / "coverage.json")
         _calibrate_fabdem(config, input_map_patch_mean_pdf, device, coverage_dir)
         calibration = load_patch_calibration(config.z_level, stats_dir=config.analysis_dir)
-    elif config.uses_main_refiner:
-        reference_config["reference_source"] = "refiner"
-        references = reference_patch_batches(
-            config, sample_count=DEFAULT_SAMPLE_SIZE, device=device,
-            seed=NOISE_SEED + config.z_level + 100, refiner=refiner,
-        )
-        print(f"Generating patch calibration from the z{config.refiner_z_level} main refiner for z{config.z_level}", flush=True)
-        generate_patch_calibration(
-            config.z_level, stats_dir=config.analysis_dir, device=device, batch_size=config.patches_per_batch,
-            normalized_batches=(patches for patches, _ in references),
-        )
-        calibration = load_patch_calibration(config.z_level, stats_dir=config.analysis_dir)
     else:
         base_dir = config.base_dir.resolve(strict=True)
         pdf_path = config.patch_mean_pdf_path.resolve(strict=True)
@@ -115,19 +97,11 @@ def _train_and_save(config: ZnUpscalerConfig) -> None:
         try:
             calibration = load_patch_calibration(config.z_level, stats_dir=config.analysis_dir)
         except FileNotFoundError:
-            calibration = None
-        if (calibration is None or calibration.residual_geometric_mean is None
-                or calibration.cardinal_difference_asinh_divisor is None
-                or calibration.critic_difference_asinh_divisor is None):
             print(f"Generating patch calibration for z{config.z_level}", flush=True)
             generate_patch_calibration(config.z_level, base_dir=config.base_dir, stats_dir=config.analysis_dir, device=device)
             calibration = load_patch_calibration(config.z_level, stats_dir=config.analysis_dir)
     critic_divisor = calibration.critic_difference_asinh_divisor
-    if calibration.patch_size != config.patch_size or critic_divisor is None or calibration.asinh.residual is None:
-        raise ValueError(f"Expected calibrated {config.patch_size}x{config.patch_size} critic differences and residuals for z{config.z_level}")
     residual_geometric_mean = calibration.residual_geometric_mean
-    if residual_geometric_mean is None or not 0 < residual_geometric_mean < float("inf"):
-        raise ValueError(f"Expected a positive finite residual geometric mean for z{config.z_level}")
     model = ZnUpscalerModel(
         layer_specs=config.model_layer_specs,
         calibration=UpscalerCalibration.from_patch_calibration(calibration),
@@ -135,7 +109,8 @@ def _train_and_save(config: ZnUpscalerConfig) -> None:
     if input_map_patch_mean_pdf is None:
         analyze_training_input_maps(config, device)
         input_map_patch_mean_pdf = load_patch_mean_pdf(config.input_map_patch_mean_pdf_path, device=device)
-    _probe_model_save(model, config)
+    if not config.profile_only:
+        probe_model_export(partial(save_zn_map_upscaler, model, config), load_checkpoint=load_zn_map_upscaler)
     critic = PatchCritic(config.critic_layer_specs).to(device)
     patch_features = CriticPatchFeatures(critic_divisor).to(device)
     model_optimizer = torch.optim.AdamW(model.parameters(), lr=config.learning_rate, betas=config.adam_betas)
@@ -167,8 +142,6 @@ def _train_and_save(config: ZnUpscalerConfig) -> None:
             *loaders, references = _make_fabdem_stages(config, device)
             stages.extend((*loaders, references))
             interpolation_targets = references.interpolation_targets
-        elif config.uses_main_refiner:
-            stages.append(RefineReferencePatchesStage(refiner, augment_real_patches=config.augment_real_patches))
         else:
             stages.extend([
                 PatchLoaderStage(
@@ -191,12 +164,10 @@ def _train_and_save(config: ZnUpscalerConfig) -> None:
                 critic_optimizer=critic_optimizer,
                 probes=probes,
                 patch_size=config.patch_size,
-                patches_per_batch=config.patches_per_batch,
                 hyperplane_loss_weight=config.generator_hyperplane_loss_weight,
                 critic_center_loss_weight=config.critic_center_loss_weight,
                 critic_l1_loss_weight=config.critic_l1_loss_weight,
                 critic_interpolation_loss_weight=config.critic_interpolation_loss_weight,
-                refiner=refiner,
                 interpolation_targets=interpolation_targets,
                 parent_mean_loss_weight=config.generator_parent_mean_loss_weight,
                 patch_features=patch_features,
@@ -209,7 +180,6 @@ def _train_and_save(config: ZnUpscalerConfig) -> None:
                 log_every_steps=config.log_every_steps,
                 image_every_steps=config.image_every_steps,
                 critic_extreme_patch_count=config.critic_extreme_patch_count,
-                dct_patch_size=config.patch_size if config.uses_main_refiner or config.use_fabdem_references else None,
             ),
             ZnUpscalerLargeMapPreviewStage(
                 writer,
@@ -333,20 +303,6 @@ def _calibrate_fabdem(config, pdf, device, coverage_dir):
         inputs.close()
 
 
-def _probe_model_save(model: ZnUpscalerModel, config: ZnUpscalerConfig) -> None:
-    with TemporaryDirectory() as temporary_dir:
-        probe_paths = save_zn_map_upscaler(
-            model,
-            config,
-            output_dir=Path(temporary_dir),
-            update_latest=False,
-        )
-        for probe_path in probe_paths:
-            if not probe_path.is_file() or probe_path.stat().st_size == 0:
-                raise RuntimeError(f"Zn upscaler save probe did not write {probe_path}")
-        load_zn_map_upscaler(probe_paths[0])
-
-
 def analyze_training_input_maps(config: ZnUpscalerConfig, device: torch.device) -> None:
     analysis = analyze_input_maps(
         z_level=config.z_level,
@@ -365,10 +321,9 @@ def materialize_trained_maps(config: ZnUpscalerConfig, device: torch.device) -> 
     source_dir = config.input_map_source_dir
     generated_sample_count = generate_maps(
         z_level=config.z_level,
-        level_name=config.level_name,
         total_samples=config.input_map_total_samples,
         batch_size=config.input_map_generation_batch_size,
-        file_batch_size=config.input_maps_per_batch,
+        file_batch_size=config.input_map_file_batch_size,
         map_size=config.input_map_size,
         mode="rebuild",
         output_dir=output_dir,
@@ -398,6 +353,8 @@ def main(argv: list[str] | None = None) -> None:
         help="Selected patches per real/generated population for generator and critic training",
     )
     parser.add_argument("--input-map-loading-workers", type=int, default=defaults.input_map_loading_workers)
+    parser.add_argument("--input-map-file-batch-size", type=int, default=defaults.input_map_file_batch_size,
+                        help="Maximum number of maps per output file after training")
     parser.add_argument(
         "--input-map-generation-batch-size", type=int, default=defaults.input_map_generation_batch_size,
         help="Inference batch size for materializing maps after training",
@@ -425,8 +382,6 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--profile-only", action="store_true", help="Stop after capture without saving trained models or rebuilding maps")
     parser.add_argument("--base-dir", type=Path, default=defaults.base_dir)
     parser.add_argument("--fabdem-base-dir", type=Path, default=defaults.fabdem_base_dir)
-    parser.add_argument("--fabdem-references", action=argparse.BooleanOptionalAction,
-                        help="Match FABDEM and z10 ETOPO references at z11–z20. Use --no-fabdem-references for main-refiner targets.")
     parser.add_argument("--reference-mean-tolerance-m", type=float, default=defaults.reference_mean_tolerance_m,
                         help="Maximum absolute parent-to-reference mean elevation difference in meters")
     parser.add_argument("--reference-match-temperature-m", type=float, default=defaults.reference_match_temperature_m,
@@ -435,7 +390,6 @@ def main(argv: list[str] | None = None) -> None:
                         help="Minimum mean elevation in meters for both FABDEM and its matched parent")
     parser.add_argument("--etopo-max-mean-m", type=float, default=defaults.etopo_max_mean_m,
                         help="Maximum mean elevation in meters for both ETOPO and its matched parent")
-    parser.add_argument("--refiner-path", type=Path, help="Override the critic interpolation refiner at z1–z10")
     parser.add_argument("--patch-mean-pdf-path", type=Path)
     parser.add_argument("--analysis-dir", type=Path, default=defaults.analysis_dir,
                         help="Stats root containing zN/calibration.json")
@@ -443,8 +397,8 @@ def main(argv: list[str] | None = None) -> None:
     for name in ("generator_hyperplane_loss_weight", "critic_center_loss_weight", "critic_l1_loss_weight"):
         parser.add_argument("--" + name.replace("_", "-"), type=float, default=getattr(defaults, name))
     parser.add_argument("--critic-interpolation-loss-weight", type=float,
-                        help=f"Defaults to {DEFAULT_MEASURED_INTERPOLATION_LOSS_WEIGHT} for measured references "
-                             "at z11–z20 and zero otherwise")
+                        help=f"Defaults to {DEFAULT_MEASURED_INTERPOLATION_LOSS_WEIGHT} at z11–z20. "
+                             "Must be zero at z1–z10.")
     parser.add_argument("--augment-real-patches", action=argparse.BooleanOptionalAction, default=defaults.augment_real_patches)
     args = parser.parse_args(argv)
 
@@ -455,17 +409,16 @@ def main(argv: list[str] | None = None) -> None:
             input_maps_per_batch=args.input_maps_per_batch,
             patches_per_batch=args.patches_per_batch,
             input_map_loading_workers=args.input_map_loading_workers,
+            input_map_file_batch_size=args.input_map_file_batch_size,
             input_map_generation_batch_size=args.input_map_generation_batch_size,
             z_level=args.z_level,
             augment_real_patches=args.augment_real_patches,
             base_dir=args.base_dir,
             fabdem_base_dir=args.fabdem_base_dir,
-            use_fabdem_references=args.fabdem_references,
             reference_mean_tolerance_m=args.reference_mean_tolerance_m,
             reference_match_temperature_m=args.reference_match_temperature_m,
             fabdem_min_mean_m=args.fabdem_min_mean_m,
             etopo_max_mean_m=args.etopo_max_mean_m,
-            refiner_path=args.refiner_path,
             patch_mean_pdf_path=args.patch_mean_pdf_path,
             analysis_dir=args.analysis_dir,
             model_layer_specs=args.model_layer_specs,

@@ -2,8 +2,6 @@ import argparse
 
 import torch
 
-from terrain_higan.projects.stochastic_patch_refiner.config import PatchRefinerConfig
-from terrain_higan.projects.stochastic_patch_refiner.train import train_patch_refiner
 from terrain_higan.projects.z0_generator.train import train_z0_generator
 from terrain_higan.projects.zn_map_upscaler.config import ZnUpscalerConfig
 from terrain_higan.projects.zn_map_upscaler.train import train_zn_map_upscaler
@@ -22,7 +20,7 @@ def setup_pytorch():
 
 
 def main(argv: list[str] | None = None):
-    parser = argparse.ArgumentParser(description="Train the terrain generation chain through z12")
+    parser = argparse.ArgumentParser(description="Run the upscaler training sequence configured in this script")
     parser.add_argument("--tensorboard-host")
     parser.add_argument("--tensorboard-port", type=int)
     args = parser.parse_args(argv)
@@ -33,7 +31,6 @@ def main(argv: list[str] | None = None):
     # for z in range(1, 11):
     #     train_zn_map_upscaler(ZnUpscalerConfig(z_level=z))
     #
-    # train_patch_refiner(PatchRefinerConfig(z_level=10, source="etopo"))
     # for z in (13, 14):
     #      train_zn_map_upscaler(ZnUpscalerConfig(z_level=z))
 

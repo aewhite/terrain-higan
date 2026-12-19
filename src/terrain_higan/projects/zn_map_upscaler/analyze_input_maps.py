@@ -15,6 +15,7 @@ from terrain_higan.visualization.distributions import save_patch_mean_chart
 from terrain_higan.models.zn_training_constants import PATCH_SIZES
 from terrain_higan.paths import DEFAULT_DATA_DIR
 from terrain_higan.projects.zn_map_upscaler.config import ZnUpscalerConfig
+from terrain_higan.training.map_batches import load_map_batch, map_batch_paths
 
 DEFAULT_PATCHES_PER_MAP = 4
 DEFAULT_MAPS_DIR = DEFAULT_DATA_DIR / "maps"
@@ -53,15 +54,12 @@ def analyze_input_maps(
         raise ValueError(f"patches_per_map must be positive, got {patches_per_map}")
 
     source_dir = maps_dir / (source_level_name or f"z{z_level - 1}")
-    map_paths = sorted(source_dir.glob("maps_*.npy"))
-    if not map_paths:
-        raise FileNotFoundError(f"No materialized map batches found in {source_dir}")
 
     patch_size = patch_size if patch_size is not None else PATCH_SIZES[z_level] // 2 + 1
     if patch_size <= 0:
         raise ValueError("patch_size must be positive")
     patch_means, source_map_count = _sample_patch_means(
-        map_paths,
+        source_dir,
         patch_size=patch_size,
         patches_per_map=patches_per_map,
         random_generator=np.random.default_rng(seed),
@@ -90,7 +88,7 @@ def analyze_input_maps(
 
 
 def _sample_patch_means(
-    map_paths: list[Path],
+    source_dir: Path,
     *,
     patch_size: int,
     patches_per_map: int,
@@ -99,24 +97,18 @@ def _sample_patch_means(
     mean_batches: list[np.ndarray] = []
     source_map_count = 0
     patch_offsets = np.arange(patch_size)
-    for path in map_paths:
-        maps = np.load(path, mmap_mode="r")
-        if maps.ndim != 4 or maps.shape[1] != 1:
-            raise ValueError(f"Expected B1HW maps in {path}, got {maps.shape}")
-        height, width = maps.shape[-2:]
-        if height < patch_size or width < patch_size:
+    map_size = None
+    for path in map_batch_paths(source_dir):
+        maps = load_map_batch(path, map_size=map_size)
+        map_size = maps.shape[-1]
+        positions = map_size - patch_size + 1
+        if positions <= 0:
             raise ValueError(
                 f"Cannot sample {patch_size}x{patch_size} patches from {path} with shape {maps.shape}"
             )
         map_count = maps.shape[0]
-        rows = random_generator.integers(
-            height - patch_size + 1,
-            size=(map_count, patches_per_map),
-        )
-        columns = random_generator.integers(
-            width - patch_size + 1,
-            size=(map_count, patches_per_map),
-        )
+        rows = random_generator.integers(positions, size=(map_count, patches_per_map))
+        columns = random_generator.integers(positions, size=(map_count, patches_per_map))
         patches = maps[
             np.arange(map_count)[:, None, None, None],
             0,

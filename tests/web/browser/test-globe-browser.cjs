@@ -82,7 +82,7 @@ async function ready(page) {
       console.error("Globe browser error:", error.message);
     });
     const started = Date.now();
-    await page.goto(`${baseUrl}globe.html?workers=2&backend=wasm#seed=4829347`);
+    await page.goto(`${baseUrl}globe.html?backend=wasm#seed=4829347`);
     await ready(page);
     report.overviewMs = Date.now() - started;
     assert(
@@ -225,7 +225,7 @@ async function ready(page) {
       viewport: { width: 320, height: 240 },
       deviceScaleFactor: 2,
     });
-    await retina.goto(`${baseUrl}globe.html?workers=1#lat=89.99&lon=179.99`);
+    await retina.goto(`${baseUrl}globe.html#lat=89.99&lon=179.99`);
     await ready(retina);
     assert.equal(await retina.locator("#world").getAttribute("width"), "640");
     assert(Number(await retina.locator("#world").getAttribute("data-sample-pixels")) <= 1.00001);
@@ -242,9 +242,7 @@ async function ready(page) {
       };
     });
     for (const latitude of [-90, -89.9999, 89.9999, 90]) {
-      await polar.goto(
-        `${baseUrl}globe.html?workers=1&backend=wasm#lat=${latitude}&lon=37&altitude=1000`,
-      );
+      await polar.goto(`${baseUrl}globe.html?backend=wasm#lat=${latitude}&lon=37&altitude=1000`);
       await polar.waitForFunction(() => globeURLWrites > 0);
       assert(Math.abs(Number(new URL(polar.url()).hash.match(/lat=([^&]+)/)[1]) - latitude) < 1e-6);
       await polar.reload();
@@ -259,7 +257,7 @@ async function ready(page) {
 
     const failure = await browser.newPage();
     await failure.route("**/assets/models/*.onnx*", (route) => route.abort());
-    await failure.goto(`${baseUrl}globe.html?workers=1`);
+    await failure.goto(`${baseUrl}globe.html`);
     await failure.waitForFunction(
       () => document.getElementById("render-indicator").dataset.state === "failed",
       {},

@@ -2,6 +2,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
+import pytest
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -119,7 +120,6 @@ def test_generate_maps_uses_super_checkpoint(tmp_path, monkeypatch) -> None:
 
     count = input_maps.generate_maps(
         z_level=11,
-        level_name="z11s",
         total_samples=2,
         batch_size=2,
         file_batch_size=2,
@@ -141,16 +141,15 @@ def test_generate_maps_uses_super_checkpoint(tmp_path, monkeypatch) -> None:
     )
 
 
-def test_generate_maps_rejects_mismatched_level_name_before_rebuild(tmp_path) -> None:
+def test_generate_maps_rejects_invalid_zoom_before_rebuild(tmp_path) -> None:
     output_dir = tmp_path / "existing"
     output_dir.mkdir()
     marker = output_dir / "keep.txt"
     marker.write_text("keep")
 
-    try:
+    with pytest.raises(ValueError, match=r"z_level must be in 0\.\.20"):
         input_maps.generate_maps(
-            z_level=11,
-            level_name="z11",
+            z_level=21,
             total_samples=1,
             batch_size=1,
             file_batch_size=1,
@@ -163,9 +162,5 @@ def test_generate_maps_rejects_mismatched_level_name_before_rebuild(tmp_path) ->
             device=torch.device("cpu"),
             progress=False,
         )
-    except ValueError:
-        pass
-    else:
-        raise AssertionError("Accepted a normal-series name for z11s")
 
     assert marker.read_text() == "keep"

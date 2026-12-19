@@ -1,5 +1,4 @@
-"use strict";
-(() => {
+export function mountViewer() {
   const { DEFAULT_EXAGGERATION } = TerrainHiGAN;
   const {
     GlobeRenderer,
@@ -388,8 +387,6 @@
     worker?.terminate();
     const options = new URLSearchParams(location.search);
     options.set("mobile", TerrainHiGAN.mobileView ? "1" : "0");
-    options.delete("workers");
-    options.delete("threads");
     options.set("bundle", TerrainHiGAN.bundle);
     worker = new Worker(`./globe-worker.js?${options}`);
     TerrainHiGAN.refinement.setWorker(worker);
@@ -692,26 +689,8 @@
     renderer.resize();
     queueView();
   });
-  element("bundle").textContent = TerrainHiGAN.bundle.slice(0, 8);
-  let checkingBundle = false;
-  const checkBundle = async () => {
-    if (checkingBundle) return;
-    checkingBundle = true;
-    try {
-      const response = await fetch("./assets/models/manifest.json", { cache: "no-store" });
-      if (!response.ok) throw new Error(`Model manifest returned HTTP ${response.status}`);
-      if ((await response.json()).bundle !== TerrainHiGAN.bundle) TerrainHiGAN.notifyUpdate();
-    } catch (error) {
-      console.warn("Could not check globe bundle", error);
-    } finally {
-      checkingBundle = false;
-    }
-  };
-  setInterval(checkBundle, 15000);
-  addEventListener("focus", checkBundle);
   document.addEventListener("visibilitychange", () => {
     if (document.hidden && walk.active) walk.pause();
-    if (!document.hidden) checkBundle();
   });
   addEventListener("blur", () => {
     if (walk.active) walk.pause();
@@ -750,4 +729,4 @@
   }
   startWorker();
   updateView();
-})();
+}

@@ -32,12 +32,7 @@ def load_dataset_stats(z_level: int) -> TerrainStats:
     if not 0 <= z_level <= 20:
         raise ValueError("z_level must be in 0..20")
     path = DEFAULT_STATS_DIR / f"z{z_level}" / "stats.json"
-    try:
-        document = json.loads(path.read_text())
-    except FileNotFoundError:
-        raise FileNotFoundError(
-            f"Missing {path}; run python -m terrain_higan.etopo.generate_dataset_stats {z_level}"
-        ) from None
+    document = json.loads(path.read_text())
     if document["format_version"] != 3:
         raise ValueError(f"Regenerate dataset stats for z{z_level} with stats-derived clipping bounds")
     return TerrainStats(**document["stats"])

@@ -184,7 +184,7 @@ class ZnUpscalerProfilingTest(unittest.TestCase):
             stack.enter_context(patch(prefix + "load_patch_mean_pdf", return_value=torch.tensor(((-1.0, 1.0), (1.0, 1.0)))))
             mocked_stages = {}
             for name in (
-                "analyze_training_input_maps", "_probe_model_save", "MaterializedInputMapStage",
+                "analyze_training_input_maps", "MaterializedInputMapStage",
                 "PatchLoaderStage", "SelectRealPatchesStage", "ZnUpscalerTrainStage", "ZnUpscalerTensorBoardStage",
                 "ZnUpscalerLargeMapPreviewStage", "run_training_loop",
             ):
@@ -196,11 +196,13 @@ class ZnUpscalerProfilingTest(unittest.TestCase):
             train_zn_map_upscaler(config)
             self.assertTrue((config.analysis_dir / "z1/calibration.json").is_file())
             map_settings = mocked_stages["MaterializedInputMapStage"].call_args.kwargs
+            selection_settings = mocked_stages["SelectRealPatchesStage"].call_args.kwargs
             train_settings = mocked_stages["ZnUpscalerTrainStage"].call_args.kwargs
             self.assertEqual(map_settings["maps_per_batch"], config.input_maps_per_batch)
             self.assertIs(train_settings["critic"].__class__, PatchCritic)
             self.assertEqual(map_settings["selected_patch_count"], config.patches_per_batch)
-            self.assertEqual(train_settings["patches_per_batch"], config.patches_per_batch)
+            self.assertEqual(selection_settings["patches_per_batch"], config.patches_per_batch)
+            mocked_stages["run_training_loop"].assert_called_once()
             save.assert_not_called()
             materialize.assert_not_called()
             writer.close.assert_called_once()
@@ -243,7 +245,7 @@ class ZnUpscalerProfilingTest(unittest.TestCase):
                 ZnUpscalerTrainStage(
                     model=model, critic=critic,
                     model_optimizer=torch.optim.AdamW(model.parameters()), critic_optimizer=torch.optim.AdamW(critic.parameters()),
-                    probes=probes, patch_size=4, patches_per_batch=4,
+                    probes=probes, patch_size=4,
                     patch_features=CriticPatchFeatures(0.25).to(device),
                     hyperplane_loss_weight=1.0,
                     critic_center_loss_weight=config.critic_center_loss_weight,

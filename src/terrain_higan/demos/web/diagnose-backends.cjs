@@ -2,6 +2,7 @@ const { chromium } = require("playwright");
 const fs = require("node:fs");
 const path = require("node:path");
 const { browserOptions } = require("./browser-options.cjs");
+const { waitForViewerReady } = require("./viewer-status.cjs");
 const { parseArgs } = require("node:util");
 const { root, resolvePath } = require("./project-paths.cjs");
 
@@ -37,18 +38,14 @@ const warmSize = Number(process.env.WARM_SIZE ?? 256);
       await page.goto(
         `${baseUrl}?backend=webgpu#seed=${seed}&z=20&x=${worldX}&y=${worldY}&map=realistic`,
       );
-      await page.waitForFunction(
-        () => document.querySelector("#status").textContent.includes("Model terrain ready"),
-        null,
-        { timeout: 600000 },
-      );
+      const status = await waitForViewerReady(page, { timeout: 600000 });
       await page.mouse.move(Math.round(viewWidth / 2 + 52), Math.round(viewHeight / 2 - 52));
       console.log(
         JSON.stringify({
           comparison: "fresh-ui",
-          status: await page.locator("#status").innerText(),
-          elevation: await page.locator("#elevation").innerText(),
-          bundle: await page.locator("#bundle").innerText(),
+          status,
+          elevation: await page.locator("#elevation").textContent(),
+          bundle: await page.locator("#bundle").textContent(),
           modelRuns: await page.locator("#world").getAttribute("data-model-runs"),
           cacheHits: await page.locator("#world").getAttribute("data-cache-hits"),
         }),

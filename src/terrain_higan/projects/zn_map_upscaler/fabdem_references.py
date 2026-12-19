@@ -42,15 +42,11 @@ def _shard_elevation_bounds(shards, patch_size, mean_minimum=-math.inf, mean_max
 def _fabdem_elevation_bounds(config):
     shards = _discover_shards(config.fabdem_base_dir, config.fabdem_reference_z_level, config.patch_size)
     metadata_path = shards[0].with_name("sampling.json")
-    metadata = json.loads(metadata_path.read_text()) if metadata_path.is_file() else {}
-    extrema = metadata.get("candidate_elevation_extrema_m")
-    limit = config.fabdem_min_mean_m
-    if extrema is None:
-        return _shard_elevation_bounds(shards, config.patch_size, mean_minimum=limit)
-
-    bands = {int(start): bounds for start, bounds in extrema.items()}
-    eligible = [tuple(bounds) for start, bounds in bands.items() if start >= limit]
+    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
     band_width = metadata["mean_elevation_band_m"]
+    bands = {int(start): bounds for start, bounds in metadata["candidate_elevation_extrema_m"].items()}
+    limit = config.fabdem_min_mean_m
+    eligible = [tuple(bounds) for start, bounds in bands.items() if start >= limit]
     partial_band = math.floor(limit / band_width) * band_width
     if partial_band < limit and partial_band in bands:
         # Whole-band metadata is exact. A cutoff within a band needs the
@@ -360,11 +356,8 @@ class FabdemCoverage:
             self.fabdem_std_sum.scatter_add_(0, bins, fabdem_std)
 
     def _uniform_counts(self, maps_dir: Path, level_name: str, seed: int) -> torch.Tensor:
-        paths = sorted((maps_dir / level_name).glob("maps_*.npy"))
-        if not paths:
-            raise FileNotFoundError(f"No materialized map batches found in {maps_dir / level_name}")
         means, _ = _sample_patch_means(
-            paths, patch_size=self.stage.parent_size, patches_per_map=1,
+            maps_dir / level_name, patch_size=self.stage.parent_size, patches_per_map=1,
             random_generator=np.random.default_rng(seed),
         )
         norm = self.stage.normalization

@@ -142,6 +142,17 @@ def test_tensorboard_uses_current_interpreter_and_explicit_overrides(tmp_path, m
     assert command[command.index("--port") + 1] == "6011"
 
 
+def test_tensorboard_launch_propagates_process_creation_failure(tmp_path, monkeypatch):
+    from terrain_higan.tensorboard_utils import tensorboard_helpers as helpers
+
+    monkeypatch.setattr(helpers, "is_tensorboard_running", lambda port: False)
+    launch = Mock(side_effect=PermissionError("cannot start subprocess"))
+    monkeypatch.setattr(helpers.subprocess, "Popen", launch)
+
+    with pytest.raises(PermissionError, match="cannot start subprocess"):
+        helpers.start_tensorboard_detached(tmp_path)
+
+
 def test_preprocessing_cli_passes_vrt_to_workers_and_respects_gdal_override(tmp_path, monkeypatch):
     pytest.importorskip("rasterio", reason="preprocessing checks require the geospatial dependencies")
     pytest.importorskip("pyproj", reason="preprocessing checks require the geospatial dependencies")
@@ -151,7 +162,6 @@ def test_preprocessing_cli_passes_vrt_to_workers_and_respects_gdal_override(tmp_
     opened = Mock()
     monkeypatch.setattr(process.rasterio, "open", opened)
     monkeypatch.setattr(process, "_worker_vrt", None)
-    monkeypatch.setattr(process, "_worker_call_count", 0)
     monkeypatch.setattr(process, "ELEVATION_DATA", None)
     monkeypatch.setattr(process.random, "seed", Mock())
     monkeypatch.setattr(process.np.random, "seed", Mock())
@@ -182,6 +192,7 @@ def test_resource_cli_controls_reach_upscaler_config(monkeypatch):
         "--device", "cuda:1", "--input-maps-per-batch", "1024",
         "--patches-per-batch", "128",
         "--input-map-loading-workers", "1", "--input-map-generation-batch-size", "64",
+        "--input-map-file-batch-size", "48",
         "--model-layer-specs", "c8/k5 c4/k3/d2 c2/k5 c1/k3",
     ])
     config = launch.call_args.args[0]
@@ -190,6 +201,7 @@ def test_resource_cli_controls_reach_upscaler_config(monkeypatch):
     assert config.patches_per_batch == 128
     assert config.input_map_loading_workers == 1
     assert config.input_map_generation_batch_size == 64
+    assert config.input_map_file_batch_size == 48
     assert config.model_layer_specs == "c8/k5 c4/k3/d2 c2/k5 c1/k3"
 
 
@@ -237,19 +249,16 @@ def test_training_cli_forwards_tensorboard_options_and_builds_chain_in_order(mon
     from terrain_higan import main
 
     monkeypatch.setattr(main, "setup_pytorch", Mock())
-    training = Mock()
-    monkeypatch.setattr(main, "train_z0_generator", training.z0)
-    monkeypatch.setattr(main, "train_zn_map_upscaler", training.upscaler)
-    monkeypatch.setattr(main, "train_patch_refiner", training.refiner)
+    train = Mock()
+    monkeypatch.setattr(main, "train_zn_map_upscaler", train)
     launch = Mock()
     monkeypatch.setattr(main.tensorboard_helpers, "start_tensorboard_detached", launch)
     main.main(["--tensorboard-host", "127.0.0.1", "--tensorboard-port", "6013"])
     launch.assert_called_once_with(host="127.0.0.1", port=6013)
-    assert [(call[0], call.args[0].z_level) for call in training.mock_calls if call[0] != "z0"] == (
-        [("upscaler", z) for z in range(1, 11)] + [("refiner", 10), ("upscaler", 11), ("upscaler", 12)]
-    )
-    assert training.refiner.call_args.args[0].source == "etopo"
-    assert all(call.args[0].use_fabdem_references for call in training.upscaler.call_args_list[-2:])
+    configs = [call.args[0] for call in train.call_args_list]
+    levels = [config.z_level for config in configs]
+    assert levels and levels == list(range(levels[0], levels[-1] + 1))
+    assert all(config.use_fabdem_references for config in configs)
 
 
 def test_tensorboard_prunes_to_25_runs_across_project_directories(tmp_path):
@@ -259,7 +268,7 @@ def test_tensorboard_prunes_to_25_runs_across_project_directories(tmp_path):
     for index in range(30):
         timestamp = f"20261124_1200{index:02}"
         path = (tmp_path / f"zn_map_upscaler_z1_{timestamp}" if index % 2 == 0 else
-                tmp_path / "stochastic_patch_refiner/z1" / f"{timestamp}_123456")
+                tmp_path / "zn_map_upscaler/z1" / f"{timestamp}_123456")
         path.mkdir(parents=True)
         (path / "events.out.tfevents.test").touch()
         runs.append(path)

@@ -120,7 +120,7 @@ module.exports = async function checkBlocks() {
     const phases = [];
     context.navigator.gpu = {};
     const gpu = new api.InferenceRuntime(
-      new URLSearchParams("mobile=1&workers=8"),
+      new URLSearchParams("mobile=1"),
       (data) => phases.push(data),
       fakeOrt,
     );

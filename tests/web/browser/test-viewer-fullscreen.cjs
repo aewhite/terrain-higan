@@ -3,6 +3,22 @@ const assert = require("node:assert/strict");
 const { chromium } = demoRequire("playwright");
 const { browserOptions } = demoRequire("./browser-options.cjs");
 const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan/demos/web/";
+
+async function checkFullscreenToggle(page, activeProperty) {
+  const button = page.locator("#toggle-fullscreen");
+  assert.equal(await button.getAttribute("aria-pressed"), "false");
+  for (const active of [true, false]) {
+    await button.click();
+    await page.waitForFunction(
+      ({ activeProperty, active }) =>
+        document[activeProperty] === (active ? document.documentElement : null) &&
+        document.getElementById("toggle-fullscreen").getAttribute("aria-pressed") ===
+          String(active),
+      { activeProperty, active },
+    );
+  }
+}
+
 (async () => {
   const browser = await chromium.launch(
     browserOptions({
@@ -48,12 +64,13 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
       assert.deepEqual(errors, []);
       await page.close();
     }
-    for (const mode of ["webkit", "standalone"]) {
-      const page = await browser.newPage();
+    for (const mode of ["standard", "webkit", "standalone"]) {
+      const page = await browser.newPage({ viewport: { width: 375, height: 812 }, hasTouch: true });
       await page.addInitScript((mode) => {
         globalThis.Worker = class {
           postMessage() {}
         };
+        if (mode === "standard") return;
         Element.prototype.requestFullscreen = undefined;
         Object.defineProperty(document, "fullscreenEnabled", { value: undefined });
         if (mode === "webkit") {
@@ -77,24 +94,28 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
         }
       }, mode);
       await page.goto(baseUrl);
-      await page.waitForFunction(() => TerrainHiGAN.setRenderProgress);
+      await page.waitForFunction(() => globalThis.TerrainHiGAN?.setRenderProgress);
+      const button = page.locator("#toggle-fullscreen");
       if (mode === "webkit") {
-        await page.locator("#toggle-fullscreen").click();
-        assert.equal(await page.locator("#toggle-fullscreen").getAttribute("aria-pressed"), "true");
-        await page.locator("#toggle-fullscreen").click();
-        assert.equal(
-          await page.locator("#toggle-fullscreen").getAttribute("aria-pressed"),
-          "false",
-        );
-      } else
+        await checkFullscreenToggle(page, "webkitFullscreenElement");
+      } else if (mode === "standard") {
+        await checkFullscreenToggle(page, "fullscreenElement");
+        await page.evaluate(() => {
+          document.documentElement.requestFullscreen = () =>
+            Promise.reject(new Error("Unsupported"));
+        });
+        await button.click();
+        await button.waitFor({ state: "hidden" });
+      } else {
         assert(
-          !(await page.locator("#toggle-fullscreen").isVisible()),
+          !(await button.isVisible()),
           "installed app does not offer an unavailable fullscreen toggle",
         );
+      }
       await page.close();
     }
     console.log(
-      "Fullscreen: unavailable mobile API stays hidden in both views, valid standalone manifest, WebKit API entry/exit, installed-app state",
+      "Fullscreen: native and WebKit entry/exit, pressed state, rejected requests, unavailable mobile API, and standalone mode",
     );
   } finally {
     await browser.close();
