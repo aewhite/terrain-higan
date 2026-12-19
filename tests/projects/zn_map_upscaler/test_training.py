@@ -20,7 +20,6 @@ from terrain_higan.projects.zn_map_upscaler.geometry import center_crop
 from terrain_higan.models.patch_critic import CriticPatchFeatures, PatchCritic
 from terrain_higan.projects.zn_map_upscaler.models import ZnUpscalerModel
 from terrain_higan.projects.zn_map_upscaler.save import save_zn_map_upscaler
-from terrain_higan.projects.zn_map_upscaler.train import _probe_model_save
 from terrain_higan.training import TrainingContext
 from terrain_higan.training.patch_hyperplanes import RandomHyperplanes, sorted_hyperplane_loss
 from terrain_higan.training.patch_losses import critic_loss_components
@@ -303,36 +302,6 @@ class ZnUpscalerTrainingTest(unittest.TestCase):
             self.assertEqual(list(config.model_run_dir.iterdir()), [])
             self.assertFalse((config.model_dir / "z1/latest").exists())
             self.assertTrue(model.training)
-
-    def test_startup_probe_checks_all_artifacts_and_reloads_checkpoint(self) -> None:
-        config = ZnUpscalerConfig(z_level=11)
-        model = Mock()
-
-        def fake_save(model_arg, config_arg, *, output_dir, update_latest):
-            self.assertIs(model_arg, model)
-            self.assertIs(config_arg, config)
-            self.assertFalse(update_latest)
-            paths = tuple(output_dir / filename for filename in ("upscaler.safetensors", "upscaler.pt2", "upscaler.onnx"))
-            for path in paths:
-                path.write_bytes(b"artifact")
-            return paths
-
-        with patch("terrain_higan.projects.zn_map_upscaler.train.save_zn_map_upscaler", side_effect=fake_save), \
-                patch("terrain_higan.projects.zn_map_upscaler.train.load_zn_map_upscaler") as load:
-            _probe_model_save(model, config)
-            load.assert_called_once()
-            self.assertFalse(load.call_args.args[0].exists())
-
-        def empty_save(*args, **kwargs):
-            paths = fake_save(*args, **kwargs)
-            paths[-1].write_bytes(b"")
-            return paths
-
-        with patch("terrain_higan.projects.zn_map_upscaler.train.save_zn_map_upscaler", side_effect=empty_save), \
-                patch("terrain_higan.projects.zn_map_upscaler.train.load_zn_map_upscaler") as load:
-            with self.assertRaisesRegex(RuntimeError, "did not write"):
-                _probe_model_save(model, config)
-            load.assert_not_called()
 
 
 def _check_training(z_level, device_name):

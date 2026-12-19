@@ -41,7 +41,7 @@ def test_training_exports_absolute_best_and_archives_qualifying_checkpoints(tmp_
     config.run_dir.mkdir()
     config.patch_mean_pdf_path.touch()
     for name in (
-        "_discover_shards", "_probe_model_save", "analyze_training_input_maps",
+        "_discover_shards", "probe_model_export", "analyze_training_input_maps",
         "SummaryWriter", "MaterializedInputMapStage", "PatchLoaderStage", "SelectRealPatchesStage",
         "ZnUpscalerTensorBoardStage", "ZnUpscalerLargeMapPreviewStage", "materialize_trained_maps",
     ):
@@ -66,6 +66,7 @@ def test_training_exports_absolute_best_and_archives_qualifying_checkpoints(tmp_
         return Stage()
 
     def run_from_near_checkpoint(loop, config, **kwargs):
+        train.probe_model_export.assert_called_once()
         loop.context.step_number = 49_997
         run_training_loop(loop, config, **kwargs)
 

@@ -310,7 +310,7 @@ def test_training_calibrates_and_trains_with_mixed_measured_references(tmp_path,
 
     monkeypatch.setattr(train, "ZnUpscalerTrainStage", RecordingStage)
     monkeypatch.setattr(train, "DEFAULT_SAMPLE_SIZE", 12)
-    monkeypatch.setattr(train, "_probe_model_save", Mock())
+    monkeypatch.setattr(train, "probe_model_export", Mock())
     monkeypatch.setattr(train, "ZnUpscalerLargeMapPreviewStage", Mock())
     monkeypatch.setattr(train, "save_zn_map_upscaler", Mock(return_value=(config.model_path, config.pt2_path, config.onnx_path)))
     train._train_and_save(config)

@@ -5,7 +5,6 @@ import math
 from dataclasses import asdict
 from functools import partial
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 import torch
 from safetensors.torch import load_file
@@ -28,6 +27,7 @@ from terrain_higan.training.patch_calibration import (
     DEFAULT_SAMPLE_SIZE, NOISE_SEED, generate_patch_calibration, load_patch_calibration,
 )
 from terrain_higan.training.checkpoints import BestWeightsCheckpoint
+from terrain_higan.training.export import probe_model_export
 from terrain_higan.training.patch_loader_stage import PatchLoaderStage
 from terrain_higan.training.real_patches import SelectRealPatchesStage
 from terrain_higan.training.patch_hyperplanes import RandomHyperplanes
@@ -111,7 +111,8 @@ def _train_and_save(config: ZnUpscalerConfig) -> None:
     if input_map_patch_mean_pdf is None:
         analyze_training_input_maps(config, device)
         input_map_patch_mean_pdf = load_patch_mean_pdf(config.input_map_patch_mean_pdf_path, device=device)
-    _probe_model_save(model, config)
+    if not config.profile_only:
+        probe_model_export(partial(save_zn_map_upscaler, model, config), load_checkpoint=load_zn_map_upscaler)
     critic = PatchCritic(config.critic_layer_specs).to(device)
     patch_features = CriticPatchFeatures(critic_divisor).to(device)
     model_optimizer = torch.optim.AdamW(model.parameters(), lr=config.learning_rate, betas=config.adam_betas)
@@ -304,20 +305,6 @@ def _calibrate_fabdem(config, pdf, device, coverage_dir):
         coverage.save(coverage_dir, config.maps_dir, config.predecessor_level_name, seed=NOISE_SEED)
     finally:
         inputs.close()
-
-
-def _probe_model_save(model: ZnUpscalerModel, config: ZnUpscalerConfig) -> None:
-    with TemporaryDirectory() as temporary_dir:
-        probe_paths = save_zn_map_upscaler(
-            model,
-            config,
-            output_dir=Path(temporary_dir),
-            update_latest=False,
-        )
-        for probe_path in probe_paths:
-            if not probe_path.is_file() or probe_path.stat().st_size == 0:
-                raise RuntimeError(f"Zn upscaler save probe did not write {probe_path}")
-        load_zn_map_upscaler(probe_paths[0])
 
 
 def analyze_training_input_maps(config: ZnUpscalerConfig, device: torch.device) -> None:

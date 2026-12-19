@@ -213,7 +213,7 @@ def test_training_etopo_references_use_calibration(tmp_path, z_level, write_cali
         patch.object(train, "analyze_training_input_maps", side_effect=analyze),
         patch("terrain_higan.projects.zn_map_upscaler.train.MaterializedInputMapStage", return_value=inputs),
         patch("terrain_higan.projects.zn_map_upscaler.train.PatchLoaderStage", return_value=Candidates()) as load,
-        patch.object(train, "_probe_model_save"),
+        patch.object(train, "probe_model_export"),
         patch("terrain_higan.projects.zn_map_upscaler.train.ZnUpscalerTrainStage", wraps=ZnUpscalerTrainStage) as train_stage,
         patch("terrain_higan.projects.zn_map_upscaler.train.ZnUpscalerLargeMapPreviewStage"),
         patch("terrain_higan.projects.zn_map_upscaler.train.save_zn_map_upscaler", return_value=(config.model_path, config.pt2_path, config.onnx_path)) as save,

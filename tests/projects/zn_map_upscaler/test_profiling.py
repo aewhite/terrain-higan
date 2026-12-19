@@ -184,7 +184,7 @@ class ZnUpscalerProfilingTest(unittest.TestCase):
             stack.enter_context(patch(prefix + "load_patch_mean_pdf", return_value=torch.tensor(((-1.0, 1.0), (1.0, 1.0)))))
             mocked_stages = {}
             for name in (
-                "analyze_training_input_maps", "_probe_model_save", "MaterializedInputMapStage",
+                "analyze_training_input_maps", "MaterializedInputMapStage",
                 "PatchLoaderStage", "SelectRealPatchesStage", "ZnUpscalerTrainStage", "ZnUpscalerTensorBoardStage",
                 "ZnUpscalerLargeMapPreviewStage", "run_training_loop",
             ):
@@ -201,6 +201,7 @@ class ZnUpscalerProfilingTest(unittest.TestCase):
             self.assertIs(train_settings["critic"].__class__, PatchCritic)
             self.assertEqual(map_settings["selected_patch_count"], config.patches_per_batch)
             self.assertEqual(train_settings["patches_per_batch"], config.patches_per_batch)
+            mocked_stages["run_training_loop"].assert_called_once()
             save.assert_not_called()
             materialize.assert_not_called()
             writer.close.assert_called_once()

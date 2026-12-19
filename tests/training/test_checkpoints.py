@@ -1,9 +1,12 @@
+from unittest.mock import Mock
+
 import pytest
 import torch
 from safetensors import safe_open
 from safetensors.torch import load_file, save_file
 
 from terrain_higan.training.checkpoints import BestWeightsCheckpoint
+from terrain_higan.training.export import probe_model_export
 
 
 @pytest.mark.parametrize("start", [30_000, 50_000])
@@ -34,3 +37,29 @@ def test_best_weights_and_cumulative_archive_improvement(tmp_path, start):
     checkpoint.consider(start + 8, torch.tensor(0.))
     assert checkpoint.selected_checkpoint == (start + 7, 0.)
     assert checkpoint.archived_checkpoint == (start + 7, 0.)
+
+
+@pytest.mark.parametrize("contents", [b"onnx", b"", None], ids=["complete", "empty", "missing"])
+def test_export_probe_validates_artifacts_and_cleans_up_without_publishing(contents):
+    def write_export(*, output_dir, update_latest):
+        assert not update_latest
+        checkpoint = output_dir / "model.safetensors"
+        onnx = output_dir / "model.onnx"
+        checkpoint.write_bytes(b"checkpoint")
+        if contents is not None:
+            onnx.write_bytes(contents)
+        return checkpoint, onnx
+
+    def read_checkpoint(path):
+        assert path.read_bytes() == b"checkpoint"
+
+    export = Mock(side_effect=write_export)
+    load_checkpoint = Mock(side_effect=read_checkpoint)
+    if contents:
+        probe_model_export(export, load_checkpoint=load_checkpoint)
+        load_checkpoint.assert_called_once()
+    else:
+        with pytest.raises(RuntimeError, match=r"Export probe did not write .*model\.onnx"):
+            probe_model_export(export, load_checkpoint=load_checkpoint)
+        load_checkpoint.assert_not_called()
+    assert not export.call_args.kwargs["output_dir"].exists()

@@ -15,7 +15,6 @@ from onnx.reference import ReferenceEvaluator
 from terrain_higan.projects.z0_generator.config import Z0GeneratorConfig
 from terrain_higan.projects.z0_generator.export import export_z0_generator
 from terrain_higan.projects.z0_generator.models import Z0Generator
-from terrain_higan.projects.z0_generator.train import _probe_generator_export
 
 
 pytestmark = pytest.mark.export
@@ -174,27 +173,3 @@ class Z0GeneratorExportTest(unittest.TestCase):
         baseline = onnx_model.run(None, {"noise": noise.numpy()})[0]
         perturbed = onnx_model.run(None, {"noise": changed.numpy()})[0]
         assert baseline[0, 0, 7, 9] == perturbed[0, 0, 7, 9]
-
-    def test_probe_checks_artifacts_without_publishing_latest(self) -> None:
-        for empty_artifact in (False, True):
-            with self.subTest(empty_artifact=empty_artifact):
-                written_paths = []
-
-                def write_probe(generator, config, *, output_dir, update_latest):
-                    assert generator is self.generator
-                    assert config is self.config
-                    assert update_latest is False
-                    for name in ("generator.safetensors", "generator.pt2", "generator.onnx", "metadata.json"):
-                        path = output_dir / name
-                        path.write_bytes(b"" if empty_artifact else b"probe")
-                        written_paths.append(path)
-                    return tuple(written_paths)
-
-                with patch("terrain_higan.projects.z0_generator.train.export_z0_generator", side_effect=write_probe):
-                    if empty_artifact:
-                        with self.assertRaisesRegex(RuntimeError, "export probe did not write"):
-                            _probe_generator_export(self.generator, self.config)
-                    else:
-                        _probe_generator_export(self.generator, self.config)
-                assert len(written_paths) == 4
-                assert not written_paths[0].parent.exists()
