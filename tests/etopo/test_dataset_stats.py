@@ -1,11 +1,13 @@
-"""Training calibration scans complete shards and preserves physical elevations."""
+"""Measured patch shards and training calibration."""
 import json
+from itertools import islice
 
 import numpy as np
 import pytest
 import torch
 
-from terrain_higan.dataset_stats import load_dataset_stats, load_elevation_normalization
+from terrain_higan.dataset_stats import ElevationNormalization, load_dataset_stats, load_elevation_normalization
+from terrain_higan.etopo import dataloader
 from terrain_higan.etopo import generate_dataset_stats as builder
 
 
@@ -30,6 +32,41 @@ def test_generate_stats_scans_tail_and_replaces_artifacts(tmp_path, monkeypatch)
     assert load_dataset_stats(0).elevation_mean_m == pytest.approx(raw.mean() + 100)
     assert (tmp_path / "stats/z0/patch_mean_pdf.pt").is_file()
     load_dataset_stats.cache_clear()
+
+
+def test_analysis_and_training_keep_their_shard_batch_boundaries(tmp_path, monkeypatch):
+    directory = tmp_path / "z0/2x2"
+    directory.mkdir(parents=True)
+    paths = [directory / f"shard-{index:06d}" for index in range(3)]
+    raw = np.arange(36, dtype=np.float32).reshape(9, 1, 2, 2)
+    raw[3:].tofile(paths[2])
+    paths[1].touch()
+    raw[:3].tofile(paths[0])
+
+    analysis = list(dataloader.iter_raw_patch_batches(paths, patch_size=2, batch_size=4))
+    assert [len(batch) for batch in analysis] == [3, 4, 2]
+    torch.testing.assert_close(torch.cat(analysis), torch.from_numpy(raw))
+
+    monkeypatch.setattr(dataloader, "load_elevation_normalization", lambda: ElevationNormalization(2, 4))
+    settings = dict(base_dir=tmp_path, z_level=0, patch_size=2, patches_per_batch=4)
+    expected = (torch.from_numpy(raw).reshape(9, 4) - 2) / 4
+    finite = dataloader.ETOPOShardIterableDataset(**settings, loop=False)
+    assert len(finite) == 2
+    torch.testing.assert_close(torch.stack(list(finite)), expected[:8].reshape(2, -1))
+
+    looping = dataloader.ETOPOShardIterableDataset(**settings)
+    batches = torch.stack(list(islice(looping, 3)))
+    torch.testing.assert_close(batches, expected[torch.arange(12) % len(raw)].reshape(3, -1))
+
+
+def test_training_rejects_a_patch_split_between_shards(tmp_path):
+    directory = tmp_path / "z0/2x2"
+    directory.mkdir(parents=True)
+    for index in range(2):
+        np.zeros(2, dtype=np.float32).tofile(directory / f"shard-{index:06d}")
+
+    with pytest.raises(ValueError, match="partial patch.*shard-000000"):
+        dataloader.ETOPOShardIterableDataset(tmp_path, z_level=0, patch_size=2, patches_per_batch=1)
 
 
 def test_normalization_uses_z0_despite_different_level_moments(tmp_path, monkeypatch):
