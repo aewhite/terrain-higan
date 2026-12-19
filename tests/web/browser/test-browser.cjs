@@ -4,17 +4,13 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { chromium } = demoRequire("playwright");
 const { browserOptions } = demoRequire("./browser-options.cjs");
+const { waitForViewerReady } = demoRequire("./viewer-status.cjs");
 const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan/demos/web/";
 const screenshots = path.join(rootDir, "runs/demo-inference-refactor");
 fs.mkdirSync(screenshots, { recursive: true });
 
 async function ready(page, timeout = 120000) {
-  await page.waitForFunction(
-    () => /Ready|Model failed/.test(document.querySelector("#render-indicator").title),
-    {},
-    { timeout },
-  );
-  assert.equal(await page.locator("#render-indicator").getAttribute("title"), "Ready");
+  assert.equal(await waitForViewerReady(page, { timeout }), "Ready");
 }
 
 async function inspectCanvas(page, name) {
@@ -254,7 +250,7 @@ async function checkWorkerMessages(page) {
     await failurePage.waitForFunction(() =>
       document.querySelector("#render-indicator").title.startsWith("Model failed:"),
     );
-    await assert.rejects(ready(failurePage));
+    await assert.rejects(ready(failurePage), /Model failed:/);
     await failurePage.close();
     assert.deepEqual(errors, []);
     console.log(

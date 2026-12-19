@@ -10,6 +10,7 @@ const root = path.resolve(__dirname, "../..");
 const demo = path.join(root, "src/terrain_higan/demos/web");
 const demoRequire = createRequire(path.join(demo, "package.json"));
 const { chromium } = demoRequire("playwright");
+const { waitForViewerReady } = demoRequire("./viewer-status.cjs");
 const bootstrap = fs.readFileSync(path.join(__dirname, "profile-instrumentation.js"), "utf8");
 const { values } = parseArgs({
   options: {
@@ -358,7 +359,7 @@ const percentile = (values, q) => {
 };
 async function state(page) {
   return page.evaluate(() => ({
-    status: document.querySelector("#status").textContent,
+    status: document.getElementById("render-indicator").title,
     backend: document.querySelector("#backend").textContent,
     backendDetail: document.querySelector("#backend").title,
     canvas: { width: world.width, height: world.height, ...world.dataset },
@@ -366,14 +367,8 @@ async function state(page) {
   }));
 }
 async function ready(page) {
-  await page.waitForFunction(
-    () => /Ready|Model failed|Error/.test(document.querySelector("#status").textContent),
-    {},
-    { timeout: 300000 },
-  );
-  const s = await state(page);
-  if (s.status !== "Ready") throw Error(JSON.stringify(s));
-  return s;
+  await waitForViewerReady(page, { timeout: 300000 });
+  return state(page);
 }
 async function runControl(config, view, base) {
   const browser = await chromium.launch({

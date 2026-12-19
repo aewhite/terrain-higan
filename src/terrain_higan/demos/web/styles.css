@@ -488,11 +488,6 @@ kbd {
   min-width: 0;
   text-align: right;
 }
-.globe-view #status {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
 @media (max-width: 620px) {
   .controls {
     --panel-padding: 10px;

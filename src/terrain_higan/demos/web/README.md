@@ -15,8 +15,9 @@ from the Actions tab on `main`.
 
 The build downloads the `onnx-weights-v4.tar.gz` release asset from the
 `onnx-weights-v4` tag, verifies its SHA-256, installs the pinned browser runtime,
-synchronizes all 21 ONNX models, and runs the web unit tests. It uploads only
-HTML, JavaScript, CSS, and the generated model/runtime assets. The weights,
+synchronizes all 21 ONNX models, and runs the web unit tests. The uploaded
+site includes HTML, JavaScript, CSS, the install manifest and icon, and the
+generated model and runtime assets. The weights,
 dependencies, and staged site remain generated artifacts outside Git.
 
 To publish new weights, create another release archive with the same directory
@@ -463,6 +464,8 @@ cache and colormap invariance, the coastline seam regression, and z1–z20 parit
 with direct inference using the bundled ONNX models.
 On a WebGPU-capable Mac, `MAX_ZOOM=20 node diagnose-backends.cjs` compares raw
 elevations from headed Chrome's WebGPU and WASM workers at each zoom level.
+Use `MODE=ui node diagnose-backends.cjs` to capture a fresh z20 render and its
+status, elevation, and model counters.
 `MODE=warm WARM_ZOOM=0 WARM_SIZE=32 WORLD_X=-293988345 WORLD_Y=31759354 node diagnose-backends.cjs`
 checks that a z10 tile is identical after warming the cache in a separate worker.
 
