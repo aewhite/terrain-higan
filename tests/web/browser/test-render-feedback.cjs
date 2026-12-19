@@ -3,6 +3,75 @@ const assert = require("node:assert/strict");
 const { chromium } = demoRequire("playwright");
 const { browserOptions } = demoRequire("./browser-options.cjs");
 const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan/demos/web/";
+
+async function checkBundleReload(browser, view, failureLabel) {
+  const page = await browser.newPage({ viewport: { width: 320, height: 240 } });
+  try {
+    let bundle = "invalid";
+    const initial = "1111111111111111";
+    const duringStartup = "2222222222222222";
+    const afterStartup = "3333333333333333";
+    await page.route("**/assets/models/manifest.json*", async (route) => {
+      const reply = bundle;
+      if (bundle === initial) bundle = duringStartup;
+      await route.fulfill({ json: { bundle: reply } });
+    });
+    await page.addInitScript(() => {
+      window.workerUrls = [];
+      window.Worker = class {
+        constructor(url) {
+          workerUrls.push(new URL(url, location.href).href);
+          window.viewerWorker = this;
+        }
+        postMessage() {}
+        terminate() {}
+      };
+    });
+    await page.goto(baseUrl + view);
+    await page.locator('#render-progress[data-state="failed"]').waitFor();
+    assert.equal(await page.locator("#render-indicator").getAttribute("aria-label"), failureLabel);
+    assert.match(
+      await page.locator("#render-progress-label").innerText(),
+      /Invalid model manifest/,
+    );
+
+    bundle = initial;
+    await page.reload();
+    const reload = page.getByRole("button", { name: "Reload", exact: true });
+    await reload.waitFor();
+    assert.deepEqual(await page.evaluate(() => workerUrls), [], "wait for reload before mounting");
+    await reload.click();
+    const shownBundle = (bundle) =>
+      page.waitForFunction(
+        (id) => document.getElementById("bundle").textContent === id,
+        bundle.slice(0, 8),
+      );
+    await shownBundle(duringStartup);
+    const workerUrl = new URL(await page.evaluate(() => workerUrls[0]));
+    assert.equal(workerUrl.searchParams.get("bundle"), duringStartup);
+    assert.match(
+      await page.locator("#styles").getAttribute("href"),
+      new RegExp(`bundle=${duringStartup}$`),
+    );
+
+    await page.evaluate(() => (window.navigationSentinel = 1));
+    bundle = afterStartup;
+    await page.evaluate((globe) => {
+      if (globe) document.dispatchEvent(new Event("visibilitychange"));
+      else window.dispatchEvent(new Event("focus"));
+    }, Boolean(view));
+    await reload.waitFor();
+    assert.equal(await page.evaluate(() => window.navigationSentinel), 1);
+    assert.equal(await page.locator("#render-progress-label").innerText(), "Update available");
+    await reload.click();
+    await shownBundle(afterStartup);
+    await page.evaluate(() => viewerWorker.onmessage({ data: { type: "bundle-changed" } }));
+    await reload.waitFor();
+  } finally {
+    await page.close();
+  }
+}
+
 (async () => {
   const browser = await chromium.launch(
     browserOptions({
@@ -362,8 +431,10 @@ const baseUrl = process.env.DEMO_URL || "http://127.0.0.1:4173/src/terrain_higan
       assert.equal(new URLSearchParams(new URL(page.url()).hash.slice(1)).get("seed"), "4829347");
       await page.close();
     }
+    await checkBundleReload(browser, "", "Terrain failed");
+    await checkBundleReload(browser, "globe.html", "Globe failed");
     console.log(
-      "Render feedback: download/runtime phases, coarse globe preview before fine tiles on desktop/mobile, tile counts, model cap/cancellation, live share round trips, panel collapse, mobile errors and retry",
+      "Render feedback: download/runtime phases, coarse globe preview before fine tiles on desktop/mobile, tile counts, model cap/cancellation, live share round trips, panel collapse, mobile errors, retry and bundle reload",
     );
   } finally {
     await browser.close();

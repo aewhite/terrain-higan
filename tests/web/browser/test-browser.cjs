@@ -321,34 +321,6 @@ async function checkCoastlineSeam(browser) {
       "cached zoom-out should submit no generation requests",
     );
     assert.deepEqual(errors, []);
-    const bundlePage = await browser.newPage();
-    let changedBundle = false;
-    await bundlePage.route("**/assets/models/manifest.json*", async (route) => {
-      const response = await route.fetch();
-      const manifest = await response.json();
-      if (changedBundle) manifest.bundle = "0000000000000000";
-      await route.fulfill({ response, body: JSON.stringify(manifest) });
-    });
-    await bundlePage.goto(baseUrl + "?backend=wasm");
-    await bundlePage.waitForFunction(() =>
-      /^[0-9a-f]{8}$/.test(document.querySelector("#bundle").textContent),
-    );
-    await bundlePage.evaluate(() => (window.navigationSentinel = 1));
-    changedBundle = true;
-    await bundlePage.evaluate(() => dispatchEvent(new Event("focus")));
-    await bundlePage.locator("#reload-viewer").waitFor({ state: "visible" });
-    assert.equal(
-      await bundlePage.evaluate(() => window.navigationSentinel),
-      1,
-      "bundle updates cannot reset an active view",
-    );
-    await bundlePage.locator("#reload-viewer").click();
-    await bundlePage.waitForFunction(
-      () => document.querySelector("#bundle").textContent === "00000000",
-      {},
-      { timeout: 30000 },
-    );
-    await bundlePage.close();
     await page.setViewportSize({ width: 375, height: 812 });
     await page.waitForFunction(() => world.width === 750 && world.height === 1624);
     await ready(page);

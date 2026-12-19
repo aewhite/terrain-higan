@@ -297,47 +297,13 @@
         beneath water. Minimum and maximum elevations sample the visible surface.
       </p>
     </dialog>
-    <script>
-      (async () => {
-        const response = await fetch("./assets/models/manifest.json", { cache: "no-store" });
-        if (!response.ok) throw new Error("Model manifest returned HTTP " + response.status);
-        const { bundle } = await response.json();
-        if (!/^[0-9a-f]{16}$/.test(bundle)) throw new Error("Invalid model manifest");
-        globalThis.TerrainHiGAN = { bundle };
-        document.getElementById("styles").href = "./styles.css?bundle=" + bundle;
-        for (const file of [
-          "terrain-common.js",
-          "refinement.js",
-          "viewer-ui.js",
-          "rendering.js",
-          "globe-topology.js",
-          "globe-mesh.js",
-          "globe-tile-controller.js",
-        ]) {
-          await new Promise((resolve, reject) => {
-            const script = document.createElement("script");
-            script.src = "./" + file + "?bundle=" + bundle;
-            script.onload = resolve;
-            script.onerror = () => reject(new Error("Could not load " + file));
-            document.body.append(script);
-          });
-        }
-        await import("./globe-renderer.js?bundle=" + bundle);
-        await import("./globe-walk.js?bundle=" + bundle);
-        await import("./walk-minimap.js?bundle=" + bundle);
-        await import("./globe-app.js?bundle=" + bundle);
-      })().catch((error) => {
-        const progress = document.getElementById("render-progress");
-        progress.hidden = false;
-        progress.dataset.state = "failed";
-        progress.title = error.message;
-        document.getElementById("render-progress-label").textContent =
-          "Render failed: " + error.message;
-        const indicator = document.getElementById("render-indicator");
-        indicator.dataset.state = "failed";
-        indicator.setAttribute("aria-label", "Globe failed");
-        indicator.title = error.message;
-        console.error(error);
+    <script type="module">
+      import { startViewer } from "./viewer-bootstrap.js";
+
+      startViewer({
+        modules: ["globe-renderer.js", "globe-walk.js", "walk-minimap.js"],
+        entry: "globe-app.js",
+        failureLabel: "Globe failed",
       });
     </script>
   </body>

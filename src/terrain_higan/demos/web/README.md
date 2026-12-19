@@ -470,7 +470,8 @@ checks that a z10 tile is identical after warming the cache in a separate worker
 
 ## Source Boundaries
 
-- `index.html` bootstraps bundle-versioned scripts; `styles.css` contains presentation.
+- `index.html` and `globe.html` specify their entry scripts. `viewer-bootstrap.js`
+  loads bundle-versioned assets and checks for updates. `styles.css` contains presentation.
 - `app.js` owns DOM/camera/URL wiring, drawing, and readouts.
 - `tile-controller.js` owns the display cache, visible tile queue, and active
   request group. IDs identify groups and keys identify their ordered replies,
@@ -490,9 +491,10 @@ checks that a z10 tile is identical after warming the cache in a separate worker
 - `noise.js`, `rendering.js`, and `terrain-common.js` contain the numerical
   functions, palette/shading code, and shared region/unit/statistics helpers.
 
-These are scoped classic scripts with explicit APIs on `TerrainHiGAN`, loaded in
-entry-point order. The worker remains a classic worker because the pinned ORT
-integration uses `importScripts`. There is no bundler or server inference.
+The viewer entry modules start after their dependencies load. The shared classic
+scripts expose explicit APIs on `TerrainHiGAN`. The worker remains a classic
+worker because the pinned ORT integration uses `importScripts`. There is no
+bundler or server inference.
 The Node server serves files only; no cache is shared between browser tabs.
 
 Browser requests use safe integer pixel coordinates within +/-2^50 (with room

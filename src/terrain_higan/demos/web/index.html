@@ -300,46 +300,13 @@
         </tbody>
       </table>
     </dialog>
-    <script>
-      (async () => {
-        const response = await fetch("./assets/models/manifest.json", { cache: "no-store" });
-        if (!response.ok) throw new Error("Model manifest returned HTTP " + response.status);
-        const { bundle } = await response.json();
-        if (!/^[0-9a-f]{16}$/.test(bundle)) throw new Error("Invalid model manifest");
-        globalThis.TerrainHiGAN = { bundle };
-        document.getElementById("styles").href = "./styles.css?bundle=" + bundle;
-        for (const file of [
-          "terrain-common.js",
-          "refinement.js",
-          "viewer-ui.js",
-          "rendering.js",
-          "tile-controller.js",
-          "map-renderer.js",
-          "globe-topology.js",
-          "globe-mesh.js",
-          "globe-tile-controller.js",
-          "app.js",
-        ]) {
-          await new Promise((resolve, reject) => {
-            const script = document.createElement("script");
-            script.src = "./" + file + "?bundle=" + bundle;
-            script.onload = resolve;
-            script.onerror = () => reject(new Error("Could not load " + file));
-            document.body.append(script);
-          });
-        }
-      })().catch((error) => {
-        const progress = document.getElementById("render-progress");
-        progress.hidden = false;
-        progress.dataset.state = "failed";
-        progress.title = error.message;
-        document.getElementById("render-progress-label").textContent =
-          "Render failed: " + error.message;
-        const indicator = document.getElementById("render-indicator");
-        indicator.dataset.state = "failed";
-        indicator.setAttribute("aria-label", "Terrain failed");
-        indicator.title = error.message;
-        console.error(error);
+    <script type="module">
+      import { startViewer } from "./viewer-bootstrap.js";
+
+      startViewer({
+        scripts: ["tile-controller.js", "map-renderer.js"],
+        entry: "app.js",
+        failureLabel: "Terrain failed",
       });
     </script>
   </body>

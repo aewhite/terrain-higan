@@ -244,6 +244,7 @@ const { bundleManifest } = demoRequire("./sync-models.cjs");
   const manifest = bundleManifest({});
   for (const file of [
     "globe.html",
+    "viewer-bootstrap.js",
     "globe-app.js",
     "globe-renderer.js",
     "globe-walk.js",
